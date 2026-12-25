@@ -816,6 +816,9 @@ pub mod pallet {
         PrecompileRegistry,
         /// Gamma precompile
         Gamma,
+        /// Retired: the canonical rails precompile. The hub needs no contract on
+        /// Bittensor's EVM; the variant keeps its index.
+        Rails,
     }
 
     #[pallet::type_value]

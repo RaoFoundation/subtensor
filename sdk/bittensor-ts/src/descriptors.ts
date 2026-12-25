@@ -288,6 +288,7 @@ export const storage = Object.freeze({
     LiquidAlphaConsensusMode: ["SubtensorModule", "LiquidAlphaConsensusMode"] as const,
     SubnetEpochConsensus: ["SubtensorModule", "SubnetEpochConsensus"] as const,
     SubtokenEnabled: ["SubtensorModule", "SubtokenEnabled"] as const,
+    RailsDissolvedTao: ["SubtensorModule", "RailsDissolvedTao"] as const,
     DissolveCleanupQueue: ["SubtensorModule", "DissolveCleanupQueue"] as const,
     CurrentDissolveCleanupStatus: ["SubtensorModule", "CurrentDissolveCleanupStatus"] as const,
     NetworkRegistrationQueue: ["SubtensorModule", "NetworkRegistrationQueue"] as const,
@@ -408,6 +409,11 @@ export const storage = Object.freeze({
     ColdkeyGammaHotkeys: ["SubtensorModule", "ColdkeyGammaHotkeys"] as const,
     GammaSpent: ["SubtensorModule", "GammaSpent"] as const,
     GammaBalances: ["SubtensorModule", "GammaBalances"] as const,
+    GammaSpentByPayer: ["SubtensorModule", "GammaSpentByPayer"] as const,
+    TaoIndexOpen: ["SubtensorModule", "TaoIndexOpen"] as const,
+    IndexSubnets: ["SubtensorModule", "IndexSubnets"] as const,
+    IndexRefreshedAt: ["SubtensorModule", "IndexRefreshedAt"] as const,
+    LongestParentKeys: ["SubtensorModule", "LongestParentKeys"] as const,
     SubnetGammaPrice: ["SubtensorModule", "SubnetGammaPrice"] as const,
     SubnetGammaEmission: ["SubtensorModule", "SubnetGammaEmission"] as const,
     PendingGammaEmission: ["SubtensorModule", "PendingGammaEmission"] as const,
@@ -650,6 +656,103 @@ export const storage = Object.freeze({
     ColdkeySwapCost: ["TransactionFeeParameters", "ColdkeySwapCost"] as const,
     HotkeySwapCost: ["TransactionFeeParameters", "HotkeySwapCost"] as const,
   }),
+  Tusd: Object.freeze({
+    Balances: ["Tusd", "Balances"] as const,
+    TotalIssuance: ["Tusd", "TotalIssuance"] as const,
+    Bridges: ["Tusd", "Bridges"] as const,
+    BridgeOutstanding: ["Tusd", "BridgeOutstanding"] as const,
+    BridgeByPortal: ["Tusd", "BridgeByPortal"] as const,
+  }),
+  LiquidityBook: Object.freeze({
+    Enabled: ["LiquidityBook", "Enabled"] as const,
+    ReserveTao: ["LiquidityBook", "ReserveTao"] as const,
+    ReserveTusd: ["LiquidityBook", "ReserveTusd"] as const,
+    ActiveId: ["LiquidityBook", "ActiveId"] as const,
+    Bins: ["LiquidityBook", "Bins"] as const,
+    BinIds: ["LiquidityBook", "BinIds"] as const,
+    Positions: ["LiquidityBook", "Positions"] as const,
+    Fees: ["LiquidityBook", "Fees"] as const,
+    Volatility: ["LiquidityBook", "Volatility"] as const,
+    Caps: ["LiquidityBook", "Caps"] as const,
+    RecentFlow: ["LiquidityBook", "RecentFlow"] as const,
+    Accumulator: ["LiquidityBook", "Accumulator"] as const,
+    OracleGuard: ["LiquidityBook", "OracleGuard"] as const,
+    CapReserves: ["LiquidityBook", "CapReserves"] as const,
+  }),
+  Rails: Object.freeze({
+    Guardian: ["Rails", "Guardian"] as const,
+    Paused: ["Rails", "Paused"] as const,
+    NextOrder: ["Rails", "NextOrder"] as const,
+    Receipts: ["Rails", "Receipts"] as const,
+    NextMessage: ["Rails", "NextMessage"] as const,
+    Outbox: ["Rails", "Outbox"] as const,
+    Pending: ["Rails", "Pending"] as const,
+    Signatures: ["Rails", "Signatures"] as const,
+    Deliveries: ["Rails", "Deliveries"] as const,
+    Tree: ["Rails", "Tree"] as const,
+    BridgeAuthorities: ["Rails", "BridgeAuthorities"] as const,
+    PqKeys: ["Rails", "PqKeys"] as const,
+    AttestationPolicyOf: ["Rails", "AttestationPolicyOf"] as const,
+    BridgeThreshold: ["Rails", "BridgeThreshold"] as const,
+    AuthorityEpoch: ["Rails", "AuthorityEpoch"] as const,
+    AuthoritySets: ["Rails", "AuthoritySets"] as const,
+    PendingSetChanges: ["Rails", "PendingSetChanges"] as const,
+    RetiredEpochs: ["Rails", "RetiredEpochs"] as const,
+    OrderVoters: ["Rails", "OrderVoters"] as const,
+    OrderVotes: ["Rails", "OrderVotes"] as const,
+    OrderBodies: ["Rails", "OrderBodies"] as const,
+    ReadyOrders: ["Rails", "ReadyOrders"] as const,
+    AttestationsInBlock: ["Rails", "AttestationsInBlock"] as const,
+    ChainConfirmations: ["Rails", "ChainConfirmations"] as const,
+    BridgeMailbox: ["Rails", "BridgeMailbox"] as const,
+    OrderLimit: ["Rails", "OrderLimit"] as const,
+    MaxOrderSlots: ["Rails", "MaxOrderSlots"] as const,
+    Tokens: ["Rails", "Tokens"] as const,
+    TaoSupply: ["Rails", "TaoSupply"] as const,
+    TaoCap: ["Rails", "TaoCap"] as const,
+    TaoShares: ["Rails", "TaoShares"] as const,
+    TaoLocked: ["Rails", "TaoLocked"] as const,
+    TaoHarvestPeriod: ["Rails", "TaoHarvestPeriod"] as const,
+    TaoHarvestedAt: ["Rails", "TaoHarvestedAt"] as const,
+    BetaAllowlistEnabled: ["Rails", "BetaAllowlistEnabled"] as const,
+    BetaAllowlist: ["Rails", "BetaAllowlist"] as const,
+    TotalsPolicyOf: ["Rails", "TotalsPolicyOf"] as const,
+    ReportedTotals: ["Rails", "ReportedTotals"] as const,
+    PendingTotals: ["Rails", "PendingTotals"] as const,
+    TotalsWalk: ["Rails", "TotalsWalk"] as const,
+    TotalsBasketWalk: ["Rails", "TotalsBasketWalk"] as const,
+    Markets: ["Rails", "Markets"] as const,
+    MarketSubnet: ["Rails", "MarketSubnet"] as const,
+    CurrentMarket: ["Rails", "CurrentMarket"] as const,
+    NextMarketId: ["Rails", "NextMarketId"] as const,
+    DissolvedPot: ["Rails", "DissolvedPot"] as const,
+    AlphaSupply: ["Rails", "AlphaSupply"] as const,
+    BridgeLimits: ["Rails", "BridgeLimits"] as const,
+    NetuidLimits: ["Rails", "NetuidLimits"] as const,
+    LimitsVersion: ["Rails", "LimitsVersion"] as const,
+    ChainWindows: ["Rails", "ChainWindows"] as const,
+    NetuidWindows: ["Rails", "NetuidWindows"] as const,
+    ChainPortals: ["Rails", "ChainPortals"] as const,
+    BridgeEscrow: ["Rails", "BridgeEscrow"] as const,
+    Baskets: ["Rails", "Baskets"] as const,
+    BasketSupply: ["Rails", "BasketSupply"] as const,
+    BasketWindows: ["Rails", "BasketWindows"] as const,
+    MarketRulesOf: ["Rails", "MarketRulesOf"] as const,
+    MarketBlocklist: ["Rails", "MarketBlocklist"] as const,
+    EarlyMarketBlocks: ["Rails", "EarlyMarketBlocks"] as const,
+    EarlyNetuidLimits: ["Rails", "EarlyNetuidLimits"] as const,
+    MarketWalk: ["Rails", "MarketWalk"] as const,
+    TokenRenamedAt: ["Rails", "TokenRenamedAt"] as const,
+    AlphaTokenCode: ["Rails", "AlphaTokenCode"] as const,
+    BasketRulesOf: ["Rails", "BasketRulesOf"] as const,
+    ValidatorBaskets: ["Rails", "ValidatorBaskets"] as const,
+    RootUidBaskets: ["Rails", "RootUidBaskets"] as const,
+    BasketBlocklist: ["Rails", "BasketBlocklist"] as const,
+    BasketSymbols: ["Rails", "BasketSymbols"] as const,
+    NextBasketId: ["Rails", "NextBasketId"] as const,
+    BasketWalk: ["Rails", "BasketWalk"] as const,
+    BasketTokenCode: ["Rails", "BasketTokenCode"] as const,
+  }),
 })
 
 export const constants = Object.freeze({
@@ -847,6 +950,27 @@ export const constants = Object.freeze({
     PalletId: ["Lending", "PalletId"] as const,
     MaxPositionsPerHolder: ["Lending", "MaxPositionsPerHolder"] as const,
   }),
+  Tusd: Object.freeze({
+    MinBalance: ["Tusd", "MinBalance"] as const,
+  }),
+  LiquidityBook: Object.freeze({
+    PalletId: ["LiquidityBook", "PalletId"] as const,
+    BinStep: ["LiquidityBook", "BinStep"] as const,
+    MaxBinsPerSwap: ["LiquidityBook", "MaxBinsPerSwap"] as const,
+    MaxBins: ["LiquidityBook", "MaxBins"] as const,
+    MaxBinsPerCall: ["LiquidityBook", "MaxBinsPerCall"] as const,
+    TwapPeriod: ["LiquidityBook", "TwapPeriod"] as const,
+  }),
+  Rails: Object.freeze({
+    PalletId: ["Rails", "PalletId"] as const,
+    MaxOutbox: ["Rails", "MaxOutbox"] as const,
+    HubDomain: ["Rails", "HubDomain"] as const,
+    MaxAttestationsPerBlock: ["Rails", "MaxAttestationsPerBlock"] as const,
+    ReceiptsKept: ["Rails", "ReceiptsKept"] as const,
+    LimitPeriod: ["Rails", "LimitPeriod"] as const,
+    BasketPeriod: ["Rails", "BasketPeriod"] as const,
+    MinHarvest: ["Rails", "MinHarvest"] as const,
+  }),
 })
 
 export const runtimeApi = Object.freeze({
@@ -966,6 +1090,12 @@ export const runtimeApi = Object.freeze({
     quote_open_buy_long: ["LendingRuntimeApi", "quote_open_buy_long"] as const,
     quote_close_buy_long: ["LendingRuntimeApi", "quote_close_buy_long"] as const,
   }),
+  LiquidityBookApi: Object.freeze({
+    quote_tusd_for_tao: ["LiquidityBookApi", "quote_tusd_for_tao"] as const,
+    quote_tao_for_tusd: ["LiquidityBookApi", "quote_tao_for_tusd"] as const,
+    spot_price: ["LiquidityBookApi", "spot_price"] as const,
+    twap_price: ["LiquidityBookApi", "twap_price"] as const,
+  }),
   Metadata: Object.freeze({
     metadata: ["Metadata", "metadata"] as const,
     metadata_at_version: ["Metadata", "metadata_at_version"] as const,
@@ -993,6 +1123,25 @@ export const runtimeApi = Object.freeze({
   ProxyFilterRuntimeApi: Object.freeze({
     get_proxy_types: ["ProxyFilterRuntimeApi", "get_proxy_types"] as const,
     get_proxy_filters: ["ProxyFilterRuntimeApi", "get_proxy_filters"] as const,
+  }),
+  RailsApi: Object.freeze({
+    quote_order: ["RailsApi", "quote_order"] as const,
+    quote_bridge_out: ["RailsApi", "quote_bridge_out"] as const,
+    alpha_rate: ["RailsApi", "alpha_rate"] as const,
+    relayable: ["RailsApi", "relayable"] as const,
+    hub_identity: ["RailsApi", "hub_identity"] as const,
+    bridge_authorities: ["RailsApi", "bridge_authorities"] as const,
+    bridge_limits: ["RailsApi", "bridge_limits"] as const,
+    bridge_limit_available: ["RailsApi", "bridge_limit_available"] as const,
+    chain_escrow: ["RailsApi", "chain_escrow"] as const,
+    bridge_escrow: ["RailsApi", "bridge_escrow"] as const,
+    basket_rate: ["RailsApi", "basket_rate"] as const,
+    basket_stakes: ["RailsApi", "basket_stakes"] as const,
+    basket_idle: ["RailsApi", "basket_idle"] as const,
+    markets: ["RailsApi", "markets"] as const,
+    baskets: ["RailsApi", "baskets"] as const,
+    tao_vault: ["RailsApi", "tao_vault"] as const,
+    basket_limit_available: ["RailsApi", "basket_limit_available"] as const,
   }),
   SessionKeys: Object.freeze({
     generate_session_keys: ["SessionKeys", "generate_session_keys"] as const,
@@ -1571,6 +1720,67 @@ export const calls = Object.freeze({
     set_short_funding(kind: ScaleValue): GeneratedCall { return ["Lending", "set_short_funding", { "kind": kind }] },
     set_short_params(params: ScaleValue): GeneratedCall { return ["Lending", "set_short_params", { "params": params }] },
     set_short_yield_per_root_proportion(multiplier: number): GeneratedCall { return ["Lending", "set_short_yield_per_root_proportion", { "multiplier": multiplier }] },
+  }),
+  Tusd: Object.freeze({
+    set_bridge(id: number, route: ScaleValue, mint_cap: ScaleValue, window_limit: ScaleValue, window_period: number): GeneratedCall { return ["Tusd", "set_bridge", { "id": id, "route": route, "mint_cap": mint_cap, "window_limit": window_limit, "window_period": window_period }] },
+    set_bridge_enabled(id: number, enabled: boolean): GeneratedCall { return ["Tusd", "set_bridge_enabled", { "id": id, "enabled": enabled }] },
+    transfer(dest: ScaleValue, amount: ScaleValue): GeneratedCall { return ["Tusd", "transfer", { "dest": dest, "amount": amount }] },
+  }),
+  LiquidityBook: Object.freeze({
+    add_liquidity(bins: ScaleValue, expected_active: number, max_drift: number): GeneratedCall { return ["LiquidityBook", "add_liquidity", { "bins": bins, "expected_active": expected_active, "max_drift": max_drift }] },
+    remove_liquidity(bins: ScaleValue, min_tao: bigint | number | string, min_tusd: ScaleValue): GeneratedCall { return ["LiquidityBook", "remove_liquidity", { "bins": bins, "min_tao": min_tao, "min_tusd": min_tusd }] },
+    remove_protocol_liquidity(bins: ScaleValue, to: string | Uint8Array): GeneratedCall { return ["LiquidityBook", "remove_protocol_liquidity", { "bins": bins, "to": to }] },
+    set_enabled(enabled: boolean): GeneratedCall { return ["LiquidityBook", "set_enabled", { "enabled": enabled }] },
+    set_fee_parameters(fees: ScaleValue): GeneratedCall { return ["LiquidityBook", "set_fee_parameters", { "fees": fees }] },
+    set_oracle_guard(guard: ScaleValue): GeneratedCall { return ["LiquidityBook", "set_oracle_guard", { "guard": guard }] },
+    set_swap_caps(caps: ScaleValue): GeneratedCall { return ["LiquidityBook", "set_swap_caps", { "caps": caps }] },
+    swap_tao_for_tusd(amount_in: bigint | number | string, min_out: ScaleValue): GeneratedCall { return ["LiquidityBook", "swap_tao_for_tusd", { "amount_in": amount_in, "min_out": min_out }] },
+    swap_tusd_for_tao(amount_in: ScaleValue, min_out: bigint | number | string): GeneratedCall { return ["LiquidityBook", "swap_tusd_for_tao", { "amount_in": amount_in, "min_out": min_out }] },
+  }),
+  Rails: Object.freeze({
+    add_bridge_authority(key: string | Uint8Array): GeneratedCall { return ["Rails", "add_bridge_authority", { "key": key }] },
+    adopt_tao_reserve(): GeneratedCall { return ["Rails", "adopt_tao_reserve", {  }] },
+    attest(attestation: ScaleValue, signature: ScaleValue): GeneratedCall { return ["Rails", "attest", { "attestation": attestation, "signature": signature }] },
+    attest_with_proof(attestation: ScaleValue, proof: ScaleValue): GeneratedCall { return ["Rails", "attest_with_proof", { "attestation": attestation, "proof": proof }] },
+    bridge_lock_gamma(hotkey: string | Uint8Array, netuid: number, dest_chain: ScaleValue, recipient: ScaleValue, amount: ScaleValue): GeneratedCall { return ["Rails", "bridge_lock_gamma", { "hotkey": hotkey, "netuid": netuid, "dest_chain": dest_chain, "recipient": recipient, "amount": amount }] },
+    bridge_out(bridge: number, source: ScaleValue, amount: bigint | number | string, destination: ScaleValue, min_out: bigint | number | string): GeneratedCall { return ["Rails", "bridge_out", { "bridge": bridge, "source": source, "amount": amount, "destination": destination, "min_out": min_out }] },
+    grant_slots(bridge: number): GeneratedCall { return ["Rails", "grant_slots", { "bridge": bridge }] },
+    harvest_basket(basket: number, validator: string | Uint8Array): GeneratedCall { return ["Rails", "harvest_basket", { "basket": basket, "validator": validator }] },
+    harvest_tao(): GeneratedCall { return ["Rails", "harvest_tao", {  }] },
+    list_basket(basket: number, bridge: number, address: string | Uint8Array): GeneratedCall { return ["Rails", "list_basket", { "basket": basket, "bridge": bridge, "address": address }] },
+    list_market(netuid: number, bridge: number, address: string | Uint8Array): GeneratedCall { return ["Rails", "list_market", { "netuid": netuid, "bridge": bridge, "address": address }] },
+    open_market(netuid: number, cap: bigint | number | string): GeneratedCall { return ["Rails", "open_market", { "netuid": netuid, "cap": cap }] },
+    rebalance_basket(basket: number): GeneratedCall { return ["Rails", "rebalance_basket", { "basket": basket }] },
+    register_token(bridge: number, asset: ScaleValue, address: string | Uint8Array): GeneratedCall { return ["Rails", "register_token", { "bridge": bridge, "asset": asset, "address": address }] },
+    remove_bridge_authority(key: string | Uint8Array): GeneratedCall { return ["Rails", "remove_bridge_authority", { "key": key }] },
+    replace_bridge_authority(old: string | Uint8Array, new_: string | Uint8Array): GeneratedCall { return ["Rails", "replace_bridge_authority", { "old": old, "new": new_ }] },
+    retire_epochs(bridge: number, below: number, heir: number): GeneratedCall { return ["Rails", "retire_epochs", { "bridge": bridge, "below": below, "heir": heir }] },
+    send_bridge_limits(bridge: number, netuid: ScaleValue): GeneratedCall { return ["Rails", "send_bridge_limits", { "bridge": bridge, "netuid": netuid }] },
+    set_alpha_token_code(bridge: number, code: string | Uint8Array): GeneratedCall { return ["Rails", "set_alpha_token_code", { "bridge": bridge, "code": code }] },
+    set_attestation_policy(policy: ScaleValue): GeneratedCall { return ["Rails", "set_attestation_policy", { "policy": policy }] },
+    set_basket_blocked(validator: string | Uint8Array, blocked: boolean): GeneratedCall { return ["Rails", "set_basket_blocked", { "validator": validator, "blocked": blocked }] },
+    set_basket_cap(basket: number, cap: bigint | number | string): GeneratedCall { return ["Rails", "set_basket_cap", { "basket": basket, "cap": cap }] },
+    set_basket_rules(rules: ScaleValue): GeneratedCall { return ["Rails", "set_basket_rules", { "rules": rules }] },
+    set_basket_token_code(bridge: number, code: string | Uint8Array): GeneratedCall { return ["Rails", "set_basket_token_code", { "bridge": bridge, "code": code }] },
+    set_beta_allowlist(enabled: boolean): GeneratedCall { return ["Rails", "set_beta_allowlist", { "enabled": enabled }] },
+    set_beta_payers(payers: ScaleValue, allowed: boolean): GeneratedCall { return ["Rails", "set_beta_payers", { "payers": payers, "allowed": allowed }] },
+    set_bridge_limits(chain: ScaleValue, limits: ScaleValue): GeneratedCall { return ["Rails", "set_bridge_limits", { "chain": chain, "limits": limits }] },
+    set_bridge_mailbox(bridge: number, mailbox: string | Uint8Array): GeneratedCall { return ["Rails", "set_bridge_mailbox", { "bridge": bridge, "mailbox": mailbox }] },
+    set_bridge_netuid_limit(chain: ScaleValue, netuid: number, hourly: ScaleValue): GeneratedCall { return ["Rails", "set_bridge_netuid_limit", { "chain": chain, "netuid": netuid, "hourly": hourly }] },
+    set_bridge_threshold(threshold: number): GeneratedCall { return ["Rails", "set_bridge_threshold", { "threshold": threshold }] },
+    set_chain_confirmations(chain: ScaleValue, confirmations: ScaleValue): GeneratedCall { return ["Rails", "set_chain_confirmations", { "chain": chain, "confirmations": confirmations }] },
+    set_guardian(guardian: ScaleValue): GeneratedCall { return ["Rails", "set_guardian", { "guardian": guardian }] },
+    set_market_blocked(netuid: number, blocked: boolean): GeneratedCall { return ["Rails", "set_market_blocked", { "netuid": netuid, "blocked": blocked }] },
+    set_market_cap(netuid: number, cap: bigint | number | string): GeneratedCall { return ["Rails", "set_market_cap", { "netuid": netuid, "cap": cap }] },
+    set_market_rules(rules: ScaleValue): GeneratedCall { return ["Rails", "set_market_rules", { "rules": rules }] },
+    set_max_order_slots(bridge: number, max: number): GeneratedCall { return ["Rails", "set_max_order_slots", { "bridge": bridge, "max": max }] },
+    set_paused(paused: boolean): GeneratedCall { return ["Rails", "set_paused", { "paused": paused }] },
+    set_pq_key(validator: string | Uint8Array, key: ScaleValue): GeneratedCall { return ["Rails", "set_pq_key", { "validator": validator, "key": key }] },
+    set_tao_cap(bridge: number, cap: bigint | number | string): GeneratedCall { return ["Rails", "set_tao_cap", { "bridge": bridge, "cap": cap }] },
+    set_tao_harvest_period(period: number): GeneratedCall { return ["Rails", "set_tao_harvest_period", { "period": period }] },
+    set_totals_policy(policy: ScaleValue): GeneratedCall { return ["Rails", "set_totals_policy", { "policy": policy }] },
+    skip_order(bridge: number, nonce: bigint | number | string): GeneratedCall { return ["Rails", "skip_order", { "bridge": bridge, "nonce": nonce }] },
+    start(target: ScaleValue): GeneratedCall { return ["Rails", "start", { "target": target }] },
   }),
 })
 
@@ -5176,6 +5386,438 @@ export const callDescriptors = [
     "function": "set_short_yield_per_root_proportion",
     "args": [
       "multiplier"
+    ]
+  },
+  {
+    "pallet": "Tusd",
+    "function": "set_bridge",
+    "args": [
+      "id",
+      "route",
+      "mint_cap",
+      "window_limit",
+      "window_period"
+    ]
+  },
+  {
+    "pallet": "Tusd",
+    "function": "set_bridge_enabled",
+    "args": [
+      "id",
+      "enabled"
+    ]
+  },
+  {
+    "pallet": "Tusd",
+    "function": "transfer",
+    "args": [
+      "dest",
+      "amount"
+    ]
+  },
+  {
+    "pallet": "LiquidityBook",
+    "function": "add_liquidity",
+    "args": [
+      "bins",
+      "expected_active",
+      "max_drift"
+    ]
+  },
+  {
+    "pallet": "LiquidityBook",
+    "function": "remove_liquidity",
+    "args": [
+      "bins",
+      "min_tao",
+      "min_tusd"
+    ]
+  },
+  {
+    "pallet": "LiquidityBook",
+    "function": "remove_protocol_liquidity",
+    "args": [
+      "bins",
+      "to"
+    ]
+  },
+  {
+    "pallet": "LiquidityBook",
+    "function": "set_enabled",
+    "args": [
+      "enabled"
+    ]
+  },
+  {
+    "pallet": "LiquidityBook",
+    "function": "set_fee_parameters",
+    "args": [
+      "fees"
+    ]
+  },
+  {
+    "pallet": "LiquidityBook",
+    "function": "set_oracle_guard",
+    "args": [
+      "guard"
+    ]
+  },
+  {
+    "pallet": "LiquidityBook",
+    "function": "set_swap_caps",
+    "args": [
+      "caps"
+    ]
+  },
+  {
+    "pallet": "LiquidityBook",
+    "function": "swap_tao_for_tusd",
+    "args": [
+      "amount_in",
+      "min_out"
+    ]
+  },
+  {
+    "pallet": "LiquidityBook",
+    "function": "swap_tusd_for_tao",
+    "args": [
+      "amount_in",
+      "min_out"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "add_bridge_authority",
+    "args": [
+      "key"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "adopt_tao_reserve",
+    "args": []
+  },
+  {
+    "pallet": "Rails",
+    "function": "attest",
+    "args": [
+      "attestation",
+      "signature"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "attest_with_proof",
+    "args": [
+      "attestation",
+      "proof"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "bridge_lock_gamma",
+    "args": [
+      "hotkey",
+      "netuid",
+      "dest_chain",
+      "recipient",
+      "amount"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "bridge_out",
+    "args": [
+      "bridge",
+      "source",
+      "amount",
+      "destination",
+      "min_out"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "grant_slots",
+    "args": [
+      "bridge"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "harvest_basket",
+    "args": [
+      "basket",
+      "validator"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "harvest_tao",
+    "args": []
+  },
+  {
+    "pallet": "Rails",
+    "function": "list_basket",
+    "args": [
+      "basket",
+      "bridge",
+      "address"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "list_market",
+    "args": [
+      "netuid",
+      "bridge",
+      "address"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "open_market",
+    "args": [
+      "netuid",
+      "cap"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "rebalance_basket",
+    "args": [
+      "basket"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "register_token",
+    "args": [
+      "bridge",
+      "asset",
+      "address"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "remove_bridge_authority",
+    "args": [
+      "key"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "replace_bridge_authority",
+    "args": [
+      "old",
+      "new"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "retire_epochs",
+    "args": [
+      "bridge",
+      "below",
+      "heir"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "send_bridge_limits",
+    "args": [
+      "bridge",
+      "netuid"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_alpha_token_code",
+    "args": [
+      "bridge",
+      "code"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_attestation_policy",
+    "args": [
+      "policy"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_basket_blocked",
+    "args": [
+      "validator",
+      "blocked"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_basket_cap",
+    "args": [
+      "basket",
+      "cap"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_basket_rules",
+    "args": [
+      "rules"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_basket_token_code",
+    "args": [
+      "bridge",
+      "code"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_beta_allowlist",
+    "args": [
+      "enabled"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_beta_payers",
+    "args": [
+      "payers",
+      "allowed"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_bridge_limits",
+    "args": [
+      "chain",
+      "limits"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_bridge_mailbox",
+    "args": [
+      "bridge",
+      "mailbox"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_bridge_netuid_limit",
+    "args": [
+      "chain",
+      "netuid",
+      "hourly"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_bridge_threshold",
+    "args": [
+      "threshold"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_chain_confirmations",
+    "args": [
+      "chain",
+      "confirmations"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_guardian",
+    "args": [
+      "guardian"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_market_blocked",
+    "args": [
+      "netuid",
+      "blocked"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_market_cap",
+    "args": [
+      "netuid",
+      "cap"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_market_rules",
+    "args": [
+      "rules"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_max_order_slots",
+    "args": [
+      "bridge",
+      "max"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_paused",
+    "args": [
+      "paused"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_pq_key",
+    "args": [
+      "validator",
+      "key"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_tao_cap",
+    "args": [
+      "bridge",
+      "cap"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_tao_harvest_period",
+    "args": [
+      "period"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_totals_policy",
+    "args": [
+      "policy"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "skip_order",
+    "args": [
+      "bridge",
+      "nonce"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "start",
+    "args": [
+      "target"
     ]
   }
 ] as const

@@ -533,5 +533,10 @@ mod errors {
         InvalidStakerYieldHalfLife,
         /// The subnet owner remark exceeds the maximum allowed byte length (256 bytes).
         SubnetOwnerRemarkTooLong,
+        /// No more subnets can have an index hotkey.
+        TooManyIndexSubnets,
+        /// The chain has a list of parents that is longer than an index hotkey can read,
+        /// or its lists were not measured yet, so no index can open.
+        ParentKeysTooLong,
     }
 }

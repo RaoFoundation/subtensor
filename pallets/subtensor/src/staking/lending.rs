@@ -1292,6 +1292,9 @@ pub trait LendingInterface<AccountId> {
         old_hotkey: &AccountId,
         new_hotkey: &AccountId,
     );
+    /// The root slot of `old_hotkey` moved to `new_hotkey`. Called once per swap on root,
+    /// whatever stake moved with it: also with `keep_stake`, and with no staker at all.
+    fn on_root_slot_swap(_old_hotkey: &AccountId, _new_hotkey: &AccountId) {}
     /// Keep buy-long collateral accounting attached to a conviction lock after its
     /// natural expiry or an explicit move to another hotkey.
     fn on_lock_change(coldkey: &AccountId, netuid: NetUid, hotkey: &AccountId);

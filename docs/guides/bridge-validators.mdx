@@ -1,0 +1,145 @@
+---
+title: Run a bridge validator
+description: "For validator node operators. The bridge validator runs inside the node, with a bridge key and the RPC of Base. A node can also relay the hub's messages to Base, with one flag."
+---
+
+The [bridge](/docs/guides/rails) needs no program beside the node. A Bittensor
+validator node is a **bridge validator** when its keystore holds a bridge key that root
+registered. Its offchain worker then does the bridge's work. This page is for the
+operator of such a node.
+
+## What a bridge validator does
+
+After each block, for each bridge key in its keystore, the node's offchain worker:
+
+1. **signs the hub's messages.** Once the block that queued a message is final
+   (GRANDPA), it signs the message's checkpoint, as a Hyperlane validator does.
+2. **attests the orders.** It reads the orders that each bridge's portal emitted on Base,
+   once 10 blocks of Base passed, and attests each to the hub.
+3. **attests the deliveries.** It asks the Mailbox on Base whether the signed messages
+   were delivered, and attests each delivery, so that the hub can drop them.
+
+Each attestation is a free unsigned transaction of the hub (`Rails.attest`), signed with
+the bridge key. The hub takes only attestations of registered keys.
+
+**The threshold.** An order settles, and a message is valid on Base, with the
+signatures of the threshold of the validators. Root sets the validators and the
+threshold (`Rails.add_bridge_authority`, `Rails.remove_bridge_authority`,
+`Rails.set_bridge_threshold`). The recommended threshold is more than two thirds: the
+same fault assumption as GRANDPA. Each change of the set goes to every portal, signed by
+the set before it.
+
+## Set it up
+
+### 1. The bridge key
+
+The bridge key is a secp256k1 (ECDSA) key of type `brdg`. Its Ethereum address is what
+root registers. Use a key that does nothing else: not a session key, a hotkey or a
+coldkey.
+
+```bash
+node-subtensor key insert --base-path /var/lib/subtensor --chain CHAIN \
+  --scheme ecdsa --key-type brdg
+```
+
+The command asks for the secret. Keep a copy of it offline. Send the key's Ethereum
+address to the bridge's operators: root adds it with `Rails.add_bridge_authority`.
+
+### 2. The RPC of Base
+
+The node reads Base through a JSON-RPC endpoint of your choice. It is the node's own
+setting, in its offchain database, under `rails/rpc/<chain id>`: `8453` for Base,
+`84532` for Base Sepolia. A chain without an endpoint is not watched. Use a provider that
+you trust, or your own Base node.
+
+Set it with the node's unsafe RPC, on the loopback address only. The value is the URL as
+SCALE bytes: its compact length, then the URL.
+
+```bash
+URL=https://base-rpc.example.org
+KEY=$(printf 'rails/rpc/8453' | xxd -p | tr -d '\n')
+VALUE=$(python3 -c "import sys;u=sys.argv[1].encode();print((bytes([len(u)*4]) if len(u)<64 else (len(u)*4+1).to_bytes(2,'little')).hex()+u.hex())" "$URL")
+curl -s -H 'Content-Type: application/json' http://127.0.0.1:9944 -d \
+  "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"offchain_localStorageSet\",\"params\":[\"PERSISTENT\",\"0x$KEY\",\"0x$VALUE\"]}"
+```
+
+The setting survives a restart. Set it again to change the endpoint.
+
+The node keeps where it read up to, per bridge and key, under
+`rails/cursor/<bridge>/<key address>` (a SCALE `u64`, little-endian: a block of Base).
+A node without that entry starts a day behind the newest safe block. After a longer
+outage with its database lost, an order older than that can wait for votes: set the
+cursor to a block before the oldest order that waits (`Rails.NextOrder` of the bridge,
+`OrderSent` on the portal), the same way as the RPC, and the node reads forward from it.
+
+```bash
+KEY=$(printf 'rails/cursor/4/0x<key address, lowercase>' | xxd -p | tr -d '\n')
+VALUE=$(python3 -c "import sys;print(int(sys.argv[1]).to_bytes(8,'little').hex())" 12345678)
+curl -s -H 'Content-Type: application/json' http://127.0.0.1:9944 -d \
+  "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"offchain_localStorageSet\",\"params\":[\"PERSISTENT\",\"0x$KEY\",\"0x$VALUE\"]}"
+```
+
+### 3. Run the node
+
+Run the node as you do now, with the offchain worker on (it is on by default for a node
+that authors blocks). Nothing else changes.
+
+## Relay the hub's messages
+
+A signed message still has to reach Base: someone calls `process` on the Mailbox there.
+Anyone can, since a message is valid only with the signatures. The node has a relayer
+for it, **off by default**. Turn it on with three flags:
+
+```bash
+node-subtensor ... \
+  --rails-relayer 1 \
+  --rails-relayer-rpc https://base-rpc.example.org \
+  --rails-relayer-mailbox 0xMAILBOX_ON_BASE
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--rails-relayer <BRIDGE>` | The id of the bridge whose messages it relays. |
+| `--rails-relayer-rpc <URL>` | The JSON-RPC endpoint of the bridge's chain, http or https. |
+| `--rails-relayer-mailbox <ADDRESS>` | The Mailbox on that chain. |
+
+**Its key.** The relayer signs with an ECDSA key of type `rrly` in the node's keystore.
+A node without one creates it at start and logs its address. Fund that address with ETH
+on Base: it pays the gas of every delivery. To use a key of your own:
+`node-subtensor key insert --scheme ecdsa --key-type rrly`. Give each relayer its own
+key, so that two relayers never share a nonce. A lost key can lose only the gas that it
+holds, so keep little in it.
+
+**What it does.** At each finalized block it reads the hub's signed messages
+(`RailsApi.relayable`), and for each one:
+
+1. asks the Mailbox whether the message was delivered already, and skips it if it was;
+2. estimates the gas of `process`. The estimate runs the call, so a delivery that would
+   fail is skipped for no gas;
+3. signs the transaction with its key, sends it, and waits for the receipt.
+
+**Several relayers.** Turn it on at one node; a second one adds reliability. A relayer
+that finds a message delivered by another backs off: from then on it delivers a message
+only after it has waited a minute undelivered. So the second relayer spends no gas while
+the first works, and takes over when the first stops. It delivers at once again after a
+delivery of its own.
+
+The relayer never touches consensus. An error is logged, and it tries again at the next
+finalized block.
+
+## Check that it works
+
+- The node's log shows the attestations and the signatures of the bridge key, and with
+  the relayer on, each delivery with its transaction hash.
+- `RailsApi.bridge_authorities` lists your key's address, and
+  `RailsApi.relayable` empties as messages are delivered.
+
+Raise an alarm when the node stops, when the RPC of Base does not answer, and when the
+relayer's balance on Base runs low. A bridge validator that is down puts no funds at
+risk: it lowers the number of validators that can be faulty at the same time.
+
+## If a key is lost or stolen
+
+Tell the bridge's operators at once. The guardian can pause the hub, the portal and the
+vault, and the limits bound what a forged message can move in an hour. Root then removes
+the key with `Rails.remove_bridge_authority`. Do not use the old key again.

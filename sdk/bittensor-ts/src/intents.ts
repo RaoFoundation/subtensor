@@ -2,6 +2,7 @@ import { POLICY_CATALOG } from './policy-catalog'
 import { Balance, RAO_PER_TAO, UnitMismatchError } from './balance'
 import { evaluatePolicy, evaluatePolicyPreservingValues } from './policy'
 import { betaAmount, gammaAmount, normalizeGammaArguments, prepareGammaIntent } from './gamma'
+import { isTusdField, normalizeRailsArguments, prepareRailsIntent } from './rails'
 import { normalizeLendingArguments, prepareLendingIntent } from './lending'
 import { missingMetadataFeature } from './reads/base'
 import { prepareOrderIntent } from './limit-orders'
@@ -188,6 +189,10 @@ export class Intent {
     for (const key of tool.input_schema.required ?? []) if (normalized[key] == null) throw new TypeError(`${op}: missing ${key}`)
     for (const [key, value] of Object.entries(normalized)) {
       if (value == null) continue
+      if (tool.money_fields.includes(key) && isTusdField(op, key, normalized)) {
+        if (value instanceof Balance) throw new UnitMismatchError(`${op}: ${key} is tUSD, not a Balance of TAO or alpha`)
+        continue
+      }
       if (tool.money_fields.includes(key)) {
         normalized[key] =
           op === 'redeem_basket' && key === 'shares'
@@ -210,6 +215,7 @@ export class Intent {
     for (const key of ['netuid', 'origin_netuid', 'dest_netuid']) if (normalized[key] != null) normalized[key] = netuid(normalized[key])
     if (normalized.rate_tolerance != null && !evaluatePolicy<boolean>('financial.intent.rate_valid', { rate: normalized.rate_tolerance })) throw new RangeError('rate_tolerance must be in [0, 1)')
     normalizeGammaArguments(op, normalized)
+    normalizeRailsArguments(op, normalized)
     normalizeLendingArguments(op, normalized)
     if (op === 'create_crowdloan' && normalized.call != null && containsBurnedRegistration(normalized.call as Record<string, unknown> | Intent)) {
       throw new RangeError('Crowdloan finalization cannot include burned registration')
@@ -300,6 +306,12 @@ async function prepare(intent: Intent, reader: IntentReader, context: IntentCont
       const gamma = await prepareGammaIntent(op, a, reader, context)
       plan.call = gamma.call; plan.spendRao = gamma.spendRao
       plan.warnings = gamma.warnings; plan.violations = gamma.violations; plan.preview = gamma.preview
+      break
+    }
+    case 'transfer_tusd': case 'swap_pool': case 'add_pool_liquidity': case 'remove_pool_liquidity': case 'bridge_out': {
+      const rails = await prepareRailsIntent(op, a, reader, context)
+      plan.call = rails.call; plan.spendRao = rails.spendRao
+      plan.warnings = rails.warnings; plan.violations = rails.violations; plan.preview = rails.preview
       break
     }
     case 'transfer': case 'transfer_all': {

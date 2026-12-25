@@ -1,0 +1,13 @@
+{
+  "kind": "runtime",
+  "spec_version": 603,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/canonical-rails/page.tsx",
+  "public_path": "/releases/canonical-rails",
+  "audiences": [
+    "stablecoin holders on Base and Ethereum",
+    "stakers",
+    "validators",
+    "wallets and indexers"
+  ],
+  "summary": "Runtime 603 adds the canonical bridge between Bittensor and EVM chains. tUSD is a native dollar minted one for one against the stablecoins (USDC, USDS) that a bridge's vault holds; a Liquidity Book pool is the only tUSD/TAO market. The rails pallet settles orders that the bridge validators attest from a spoke's portal, routes them through tUSD, the pool and staking, and pays canonical TAO, subnet alpha tokens, tokens of root-validator baskets, service credits, tUSD or TAO, or refunds the payer in full. The hub's answers are Hyperlane messages that the validators sign after GRANDPA finality and that relayers deliver; a node can relay with --rails-relayer. Root sets the bridges, validators and dollar limits per chain; a guardian can pause. The bridge ships disabled."
+}

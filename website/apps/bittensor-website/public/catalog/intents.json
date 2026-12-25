@@ -70,6 +70,75 @@
     ]
   },
   {
+    "name": "add_pool_liquidity",
+    "summary": "Add TAO and tUSD to the canonical pool, spread over bins around the price.",
+    "description": "Add TAO and tUSD to the canonical pool, spread over bins around the price.\n\nThe pool is a Liquidity Book: each bin holds liquidity at one price. The\ntUSD goes evenly into the `bins` bins below the price, and the TAO\nevenly into the `bins` bins above it, so both sides earn the swap fees\nas the price moves through them. Fails if the price moved at all before\nthe deposit lands: the bins are placed about the price that was read, and\na TAO bin that the price reached would take the wrong side. The first\ndeposit of the pool opens it at the oracle's price; any account may make\nit, with a raw `LiquidityBook.add_liquidity` call, since this intent\nplaces its bins about a price that the pool does not have yet. Each bin\nmust be worth at least $10 (`MIN_BIN_VALUE`).",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "LiquidityBook",
+        "add_liquidity"
+      ]
+    ],
+    "docs_url": "/docs/tx/add-pool-liquidity",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "amount_tao": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "TAO to add, above the price."
+        },
+        "amount_tusd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "tUSD to add, below the price."
+        },
+        "bins": {
+          "type": "integer",
+          "description": "Bins on each side of the price to spread over (1-32)."
+        }
+      },
+      "required": [
+        "amount_tao",
+        "amount_tusd"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx add-pool-liquidity --amount-tao <amount> --amount-tusd <amount>",
+    "python_class": "AddPoolLiquidity",
+    "markdown_url": "/llms.mdx/docs/tx/add-pool-liquidity/content.md",
+    "sources": [
+      {
+        "pallet": "LiquidityBook",
+        "call": "add_liquidity",
+        "path": "pallets/liquidity-book/src/lib.rs",
+        "line": 508,
+        "end_line": 516,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L506-L516",
+        "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
+      }
+    ]
+  },
+  {
     "name": "add_proxy",
     "summary": "Authorize a delegate key to sign calls on this account's behalf.",
     "description": "Authorize a delegate key to sign calls on this account's behalf.\n\nThe foundation of the keep-the-coldkey-offline setup: sign this once from\nthe coldkey, then let the delegate submit day-to-day calls with\n`proxy_for=<this account>`. The chain reserves a small deposit from the\nsigner per delegation (returned on removal). The delegate can act within\n`proxy_type` immediately (or after announcing, if `delay` > 0) \u2014 grant\nonly to keys you control or fully trust. `Validate` and `Weights` cover\nhotkey-signed calls, so by default the wallet's hotkey signs those grants\nand must hold the deposit and fee. Set `from_hotkey=False` to grant from\nthe coldkey or a proxied account instead (for example, to preserve a pure\naccount's existing grants). `from_hotkey=True` selects the hotkey for\nany proxy type.",
@@ -521,6 +590,93 @@
         "end_line": 411,
         "url": "/code/pallets/utility/src/lib.rs#L357-L411",
         "raw_url": "/code/raw/pallets/utility/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "bridge_out",
+    "summary": "Pay TAO or tUSD on Bittensor for an asset delivered on another chain.",
+    "description": "Pay TAO or tUSD on Bittensor for an asset delivered on another chain.\n\nPays `amount` of `pay_with` (`tusd` or `tao`) and has the bridge\ndeliver `receive` to `to_address` on its chain: `stable` (the\nstablecoin the bridge locked, one for one against tUSD), `tao`\n(sTAO, a share of the TAO vault that grows with its root yield: worth\nmore than one TAO once the vault has earned), `alpha` (the\nalpha token of `netuid`, a share of the stake the hub holds at the\nsubnet's index hotkey) or `basket` (the token of the validator basket\n`basket`, a share of TAO staked on root at the basket's validators). TAO\nand tUSD trade through the canonical pool on\nthe way when the route needs it. The payment settles in this extrinsic or\nfails as a whole; the asset arrives on the other chain once the bridge has\nrelayed the hub's message, usually within a minute. A bridge releases only\nthe stablecoin it brought in. Fails rather than delivering less than the\ncurrent quote less `rate_tolerance`. With `stable`, `coin` names the\nstablecoin by its place in the vault's list (1 is the first); 0 pays in the\ncoin that the recipient chose at the vault. The bridge takes no fee: the\nprotocol pays to deliver the hub's message. A plan's `preview` holds the\nquote as `receive` and `minimum`, in units of the delivered asset.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Rails",
+        "bridge_out"
+      ]
+    ],
+    "docs_url": "/docs/tx/bridge-out",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "bridge": {
+          "type": "integer",
+          "description": "Id of the bridge: 8453 is Base."
+        },
+        "pay_with": {
+          "type": "string",
+          "description": "The asset paid: tusd or tao."
+        },
+        "amount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "How much of it."
+        },
+        "receive": {
+          "type": "string",
+          "description": "What is delivered: stable, tao, alpha or basket."
+        },
+        "to_address": {
+          "type": "string",
+          "description": "0x address on the bridge's chain that receives it."
+        },
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet of the alpha token, with --receive alpha."
+        },
+        "basket": {
+          "type": "integer",
+          "description": "Id of the validator basket, with --receive basket."
+        },
+        "coin": {
+          "type": "integer",
+          "description": "With --receive stable: the vault's coin to pay in, from 1; 0 for the recipient's choice."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%)."
+        }
+      },
+      "required": [
+        "bridge",
+        "pay_with",
+        "amount",
+        "receive",
+        "to_address"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx bridge-out --bridge <int> --pay-with <value> --amount <amount> --receive <value> --to-address <value>",
+    "python_class": "BridgeOut",
+    "markdown_url": "/llms.mdx/docs/tx/bridge-out/content.md",
+    "sources": [
+      {
+        "pallet": "Rails",
+        "call": "bridge_out",
+        "path": "pallets/rails/src/lib.rs",
+        "line": 1293,
+        "end_line": 1315,
+        "url": "/code/pallets/rails/src/lib.rs#L1291-L1315",
+        "raw_url": "/code/raw/pallets/rails/src/lib.rs"
       }
     ]
   },
@@ -3582,6 +3738,50 @@
     "markdown_url": "/llms.mdx/docs/tx/remark/content.md"
   },
   {
+    "name": "remove_pool_liquidity",
+    "summary": "Redeem liquidity of the canonical pool for TAO and tUSD.",
+    "description": "Redeem liquidity of the canonical pool for TAO and tUSD.\n\nRedeems `part` of the shares in every bin where the account has them\n(`all`, or a fraction such as 0.5), and pays their part of what each\nbin holds, which includes the swap fees earned there. Open even while the\npool is disabled. Fails rather than receiving less of either asset than\nthe bins now give, less `rate_tolerance`.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "LiquidityBook",
+        "remove_liquidity"
+      ]
+    ],
+    "docs_url": "/docs/tx/remove-pool-liquidity",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "part": {
+          "type": "string",
+          "description": "What part of the liquidity to redeem: all, or 0 to 1."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%)."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx remove-pool-liquidity",
+    "python_class": "RemovePoolLiquidity",
+    "markdown_url": "/llms.mdx/docs/tx/remove-pool-liquidity/content.md",
+    "sources": [
+      {
+        "pallet": "LiquidityBook",
+        "call": "remove_liquidity",
+        "path": "pallets/liquidity-book/src/lib.rs",
+        "line": 522,
+        "end_line": 530,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L520-L530",
+        "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
+      }
+    ]
+  },
+  {
     "name": "remove_proxies",
     "summary": "Revoke every proxy delegation for the signing account at once.",
     "description": "Revoke every proxy delegation for the signing account at once.\n\nA cleanup/panic switch: all delegates lose access in one call and all proxy\ndeposits are returned. Careful if this account spawned pure proxies \u2014 they\nare controlled *through* delegations, so removing everything can strand them\npermanently (there is no key to recover a pure proxy with). `Validate` and\n`Weights` grants are keyed by the hotkey, so revoking those needs a second\ncall with `from_hotkey` set.",
@@ -4673,45 +4873,45 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3935,
-        "end_line": 3946,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3933-L3946",
+        "line": 3938,
+        "end_line": 3949,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3936-L3949",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_min",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3951,
-        "end_line": 3964,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3949-L3964",
+        "line": 3954,
+        "end_line": 3967,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3952-L3967",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_max",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3969,
-        "end_line": 3982,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3967-L3982",
+        "line": 3972,
+        "end_line": 3985,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3970-L3985",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_half_life",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3987,
-        "end_line": 4002,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3985-L4002",
+        "line": 3990,
+        "end_line": 4005,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3988-L4005",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_increase_mult",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 4007,
-        "end_line": 4019,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L4005-L4019",
+        "line": 4010,
+        "end_line": 4022,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L4008-L4022",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5012,297 +5212,297 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_epoch_consensus",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2174,
-        "end_line": 2196,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2169-L2196",
+        "line": 2177,
+        "end_line": 2199,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2172-L2199",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_tempo",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1851,
-        "end_line": 1855,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1840-L1855",
+        "line": 1854,
+        "end_line": 1858,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1843-L1858",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_immunity_period",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1217,
-        "end_line": 1243,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1215-L1243",
+        "line": 1220,
+        "end_line": 1246,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1218-L1246",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_allowed_weights",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1250,
-        "end_line": 1276,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1248-L1276",
+        "line": 1253,
+        "end_line": 1279,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1251-L1279",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_weights_version_key",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1102,
-        "end_line": 1130,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1100-L1130",
+        "line": 1105,
+        "end_line": 1133,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1103-L1133",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_activity_cutoff_factor",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1426,
-        "end_line": 1440,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1424-L1440",
+        "line": 1429,
+        "end_line": 1443,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1427-L1443",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_burn",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1561,
-        "end_line": 1593,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1559-L1593",
+        "line": 1564,
+        "end_line": 1596,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1562-L1596",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_burn",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1600,
-        "end_line": 1632,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1598-L1632",
+        "line": 1603,
+        "end_line": 1635,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1601-L1635",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_moving_average",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1716,
-        "end_line": 1748,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1714-L1748",
+        "line": 1719,
+        "end_line": 1751,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1717-L1751",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_penalty",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1755,
-        "end_line": 1779,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1753-L1779",
+        "line": 1758,
+        "end_line": 1782,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1756-L1782",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_serving_rate_limit",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1001,
-        "end_line": 1020,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L999-L1020",
+        "line": 1004,
+        "end_line": 1023,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1002-L1023",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_reveal_weights_interval",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2248,
-        "end_line": 2275,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2246-L2275",
+        "line": 2251,
+        "end_line": 2278,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2249-L2278",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_allowed_uids",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1283,
-        "end_line": 1330,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1281-L1330",
+        "line": 1286,
+        "end_line": 1333,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1284-L1333",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_burn_increase_mult",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3303,
-        "end_line": 3341,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3301-L3341",
+        "line": 3306,
+        "end_line": 3344,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3304-L3344",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_burn_half_life",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3261,
-        "end_line": 3297,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3259-L3297",
+        "line": 3264,
+        "end_line": 3300,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3262-L3300",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_collateral_lock_share",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3417,
-        "end_line": 3450,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3415-L3450",
+        "line": 3420,
+        "end_line": 3453,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3418-L3453",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_collateral_drain_ratio",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3460,
-        "end_line": 3499,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3458-L3499",
+        "line": 3463,
+        "end_line": 3502,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3461-L3502",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_adjustment_alpha",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1186,
-        "end_line": 1210,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1184-L1210",
+        "line": 1189,
+        "end_line": 1213,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1187-L1213",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_rho",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1353,
-        "end_line": 1373,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1351-L1373",
+        "line": 1356,
+        "end_line": 1376,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1354-L1376",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_difficulty",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1069,
-        "end_line": 1095,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1067-L1095",
+        "line": 1072,
+        "end_line": 1098,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1070-L1098",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_alpha_sigmoid_steepness",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2573,
-        "end_line": 2605,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2571-L2605",
+        "line": 2576,
+        "end_line": 2608,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2574-L2608",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_childkey_take_per_subnet",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2019,
-        "end_line": 2051,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2017-L2051",
+        "line": 2022,
+        "end_line": 2054,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2020-L2054",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_owner_immune_neuron_limit",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2771,
-        "end_line": 2789,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2769-L2789",
+        "line": 2774,
+        "end_line": 2792,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2772-L2792",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_alpha_values",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2120,
-        "end_line": 2143,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2118-L2143",
+        "line": 2123,
+        "end_line": 2146,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2121-L2146",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_reveal_weights_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2058,
-        "end_line": 2083,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2056-L2083",
+        "line": 2061,
+        "end_line": 2086,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2059-L2086",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_liquid_alpha_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2096,
-        "end_line": 2115,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2094-L2115",
+        "line": 2099,
+        "end_line": 2118,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2097-L2118",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_network_registration_allowed",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1447,
-        "end_line": 1489,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1445-L1489",
+        "line": 1450,
+        "end_line": 1492,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1448-L1492",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_network_pow_registration_allowed",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1496,
-        "end_line": 1527,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1494-L1527",
+        "line": 1499,
+        "end_line": 1530,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1497-L1530",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_gamma_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3733,
-        "end_line": 3759,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3731-L3759",
+        "line": 3736,
+        "end_line": 3762,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3734-L3762",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_yuma3_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2618,
-        "end_line": 2639,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2616-L2639",
+        "line": 2621,
+        "end_line": 2642,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2619-L2642",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_reset_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2652,
-        "end_line": 2673,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2650-L2673",
+        "line": 2655,
+        "end_line": 2676,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2653-L2676",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_toggle_transfer",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2411,
-        "end_line": 2431,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2409-L2431",
+        "line": 2414,
+        "end_line": 2434,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2412-L2434",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_owner_cut_auto_lock_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3361,
-        "end_line": 3379,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3359-L3379",
+        "line": 3364,
+        "end_line": 3382,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3362-L3382",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5684,9 +5884,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_mechanism_count",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2832,
-        "end_line": 2852,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2829-L2852",
+        "line": 2835,
+        "end_line": 2855,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2832-L2855",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6225,9 +6425,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_emission_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3389,
-        "end_line": 3407,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3387-L3407",
+        "line": 3392,
+        "end_line": 3410,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3390-L3410",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6298,9 +6498,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_emission_weights_v2",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3804,
-        "end_line": 3824,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3798-L3824",
+        "line": 3807,
+        "end_line": 3827,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3801-L3827",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6349,9 +6549,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_gamma_emission_whitelisted",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3839,
-        "end_line": 3860,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3828-L3860",
+        "line": 3842,
+        "end_line": 3863,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3831-L3863",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -7112,6 +7312,79 @@
     ]
   },
   {
+    "name": "swap_pool",
+    "summary": "Swap between tUSD and TAO in the canonical pool.",
+    "description": "Swap between tUSD and TAO in the canonical pool.\n\nSells `amount` of `sell` (`tusd` or `tao`) for the other asset at\nthe pool's price, less its fee, which stays in the pool for its liquidity\nproviders. Fails rather than receiving less than the current quote less\n`rate_tolerance`. The pool caps one swap at a fraction of its depth and\nrate-limits each direction, so a large amount may need several swaps. A\nplan's `preview` holds the quote as `receive` and `minimum`.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "LiquidityBook",
+        "swap_tusd_for_tao"
+      ],
+      [
+        "LiquidityBook",
+        "swap_tao_for_tusd"
+      ]
+    ],
+    "docs_url": "/docs/tx/swap-pool",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "sell": {
+          "type": "string",
+          "description": "The asset sold: tusd or tao."
+        },
+        "amount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "How much of the sold asset."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%)."
+        }
+      },
+      "required": [
+        "sell",
+        "amount"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx swap-pool --sell <value> --amount <amount>",
+    "python_class": "SwapPool",
+    "markdown_url": "/llms.mdx/docs/tx/swap-pool/content.md",
+    "sources": [
+      {
+        "pallet": "LiquidityBook",
+        "call": "swap_tusd_for_tao",
+        "path": "pallets/liquidity-book/src/lib.rs",
+        "line": 535,
+        "end_line": 542,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L533-L542",
+        "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
+      },
+      {
+        "pallet": "LiquidityBook",
+        "call": "swap_tao_for_tusd",
+        "path": "pallets/liquidity-book/src/lib.rs",
+        "line": 547,
+        "end_line": 554,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L545-L554",
+        "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
+      }
+    ]
+  },
+  {
     "name": "swap_stake",
     "summary": "Swap stake on one hotkey between two subnets.",
     "description": "Swap stake on one hotkey between two subnets.\n\nMoves part of a position from the origin subnet to the destination subnet\nwhile staying on the same hotkey: the alpha is swapped to TAO in the\norigin pool and then to alpha in the destination pool, so both legs can\nincur slippage. By default the call is slippage-protected: it fails\n(`SlippageTooHigh`) instead of filling once the origin/destination price\nratio falls more than `rate_tolerance` (5%) below the ratio at submission\n\u2014 raise the tolerance or set `slippage_protection` to False to execute at\nany price. The two netuids must differ (`SameNetuid`). Use\n`move_swap_stake` (or `move_stake`) when the hotkey should change too,\nand `remove_stake` plus `add_stake` only if you want to control each\nleg separately. Pass `all` to swap the entire origin position; on chain\n(spec 469+) `alpha_amount = u64::MAX` means the same, resolved against the\nlive position at execution. A call that fails is charged the work it did,\nnot its declared weight.",
@@ -7520,6 +7793,62 @@
     ]
   },
   {
+    "name": "transfer_tusd",
+    "summary": "Transfer tUSD from the coldkey to a destination address.",
+    "description": "Transfer tUSD from the coldkey to a destination address.\n\ntUSD is the chain's dollar: bridges mint it one for one against a\nstablecoin they lock on another chain. A transfer is irreversible. An\naccount holds no tUSD or at least 0.01, so a transfer that would leave less\nthan that on either side fails: send the whole balance instead.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Tusd",
+        "transfer"
+      ]
+    ],
+    "docs_url": "/docs/tx/transfer-tusd",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "dest_ss58": {
+          "type": "string",
+          "description": "Destination account that receives the tUSD."
+        },
+        "amount_tusd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "tUSD sent."
+        }
+      },
+      "required": [
+        "dest_ss58",
+        "amount_tusd"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx transfer-tusd --dest <ss58|name> --amount-tusd <amount>",
+    "python_class": "TransferTusd",
+    "markdown_url": "/llms.mdx/docs/tx/transfer-tusd/content.md",
+    "sources": [
+      {
+        "pallet": "Tusd",
+        "call": "transfer",
+        "path": "pallets/tusd/src/lib.rs",
+        "line": 216,
+        "end_line": 224,
+        "url": "/code/pallets/tusd/src/lib.rs#L214-L224",
+        "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
+      }
+    ]
+  },
+  {
     "name": "trim_null_subnet_batch",
     "summary": "Execute one bounded Null subnet pruning batch toward `target`.",
     "description": "Execute one bounded Null subnet pruning batch toward `target`.\n\nCancels pending weight commits before moving UIDs, then removes at most\nthe runtime's batch size (currently 64). A large legacy commit backlog\ncan produce a cleanup-only batch. Read `NullPruningTarget` and\n`SubnetworkN` after inclusion: a successful transaction does not imply\nthe final target has been reached. Continue with the same target until\nthe pending target is absent. Each batch is owner-authorized and respects\nthe admin freeze window. Only the first batch starts the trimming cooldown;\nchanging the target is a new operation. Survivor UID values can change.",
@@ -7559,9 +7888,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_trim_null_uids_batch",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2917,
-        "end_line": 2941,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2915-L2941",
+        "line": 2920,
+        "end_line": 2944,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2918-L2944",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -7606,9 +7935,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_trim_to_max_allowed_uids",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2890,
-        "end_line": 2910,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2884-L2910",
+        "line": 2893,
+        "end_line": 2913,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2887-L2913",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]

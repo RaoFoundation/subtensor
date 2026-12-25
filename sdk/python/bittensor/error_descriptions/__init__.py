@@ -29,6 +29,7 @@ from .multisig import DESCRIPTIONS as _MULTISIG
 from .pq_keys import DESCRIPTIONS as _PQ_KEYS
 from .preimage import DESCRIPTIONS as _PREIMAGE
 from .proxy import DESCRIPTIONS as _PROXY
+from .rails import DESCRIPTIONS as _RAILS
 from .safe_mode import DESCRIPTIONS as _SAFE_MODE
 from .scheduler import DESCRIPTIONS as _SCHEDULER
 from .subtensor import DESCRIPTIONS as _SUBTENSOR
@@ -56,6 +57,7 @@ for _part in (
     _PQ_KEYS,
     _PREIMAGE,
     _PROXY,
+    _RAILS,
     _SAFE_MODE,
     _SCHEDULER,
     _SUBTENSOR,

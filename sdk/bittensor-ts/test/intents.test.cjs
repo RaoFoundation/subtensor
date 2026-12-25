@@ -50,6 +50,10 @@ function reader(overrides = {}) {
         case 'PendingEpochAt': return 0
         case 'SubnetEpochIndex': return 0
         case 'BlocksSinceLastStep': return 1
+        case 'Balances': return 10_000_000_000n
+        case 'ActiveId': return 8_388_608
+        case 'Enabled': return true
+        case 'Bins': return { shares: 10n, tao: 10n, tusd: 10n }
         default: throw new Error(`unexpected query ${pallet}.${item}`)
       }
     },
@@ -74,6 +78,8 @@ function reader(overrides = {}) {
         case 'quote_open_long': case 'quote_open_buy_long': return { Ok: { lifted_alpha: 1_000_000_000n, required_alpha: 2_000_000_000n, alpha_bought: 1_000_000_000n } }
         case 'quote_close_long': return { Ok: { interest_burned: 10_000_000n, alpha_sold: 100_000_000n, lifted_tao: 1_000_000_000n, collateral_returned: 900_000_000n } }
         case 'quote_close_buy_long': return { Ok: { interest_burned: 10_000_000n, interest_alpha_sold: 50_000_000n, lifted_tao: 1_000_000_000n, alpha_sold: 500_000_000n, collateral_returned: 900_000_000n } }
+        case 'quote_tao_for_tusd': case 'quote_tusd_for_tao': return 1_000_000_000n
+        case 'quote_bridge_out': return { Ok: 1_000_000_000n }
         default: throw new Error(`unexpected runtime call ${api}.${method}`)
       }
     },
@@ -139,6 +145,10 @@ function sample(tool) {
     case 'set_short_params': args.cover_bps = 20000; break
     case 'set_long_params': args.dump_cover_bps = 5000; break
     case 'set_lending_params': args.apr_bps = 500; break
+    case 'swap_pool': args.sell = 'tao'; break
+    // A bin needs $10: the sample's tUSD covers every bin.
+    case 'add_pool_liquidity': args.amount_tusd = '10'; args.bins = 1; break
+    case 'bridge_out': args.pay_with = 'tao'; args.receive = 'tao'; args.to_address = '0x' + '11'.repeat(20); break
     case 'set_weights': case 'commit_weights': case 'reveal_weights': args.uids = [0, 1]; args.weights = [0.5, 1]; if (tool.name === 'reveal_weights') args.salt = [1, 2]; break
   }
   return args
@@ -156,6 +166,7 @@ for (const tool of listIntentTools()) {
         fixture.query = async (pallet, item, params) => item === 'GammaDeposits' ? { coldkey: 'coldkey', spender: 'coldkey', balance: 10_000_000_000n, daily_spend_cap: null } : query(pallet, item, params)
       }
     }
+    if (tool.name === 'remove_pool_liquidity') fixture.queryMap = async (_, item) => item === 'Positions' ? [[['coldkey', 8_388_608], 10n]] : []
     const plan = await intent.prepare(fixture, context)
     assert.equal(isPreparedIntent(plan), true)
     assert.ok(plan.call.pallet)
@@ -522,4 +533,15 @@ test('swap_coldkey falls back to SubtensorModule.KeySwapCost on spec-600 nodes, 
     /RPC unavailable/,
   )
   assert.equal(rpcFallbackCalls, 0)
+})
+
+test('a Balance of TAO or alpha does not pass for tUSD', () => {
+  const { tusdUnits, isTusdField } = require('../dist/rails.js')
+  assert.throws(() => tusdUnits(Balance.fromTao(1)), /not a Balance/)
+  assert.throws(() => tusdUnits(Balance.fromAlpha(1, 3)), /not a Balance/)
+  assert.equal(tusdUnits('1.5'), 1_500_000_000n)
+  assert.ok(isTusdField('swap_pool', 'amount', { sell: 'tusd' }))
+  assert.ok(!isTusdField('swap_pool', 'amount', { sell: 'tao' }))
+  assert.ok(isTusdField('bridge_out', 'amount', { pay_with: 'TUSD' }))
+  assert.ok(isTusdField('transfer_tusd', 'amount_tusd', {}))
 })

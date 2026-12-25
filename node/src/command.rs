@@ -285,6 +285,8 @@ fn start_babe_service(
     skip_history_backfill: bool,
 ) -> Result<(), sc_cli::Error> {
     let cli = Cli::from_arg_matches(arg_matches).expect("Bad arg_matches");
+    let rails_relayer =
+        crate::rails_relayer::RelayerConfig::from_cli(&cli).map_err(sc_cli::Error::Input)?;
     let runner = cli.create_runner(&cli.run)?;
     match runner.run_node_until_exit(|config| async move {
         let config = customise_config(arg_matches, config);
@@ -295,6 +297,7 @@ fn start_babe_service(
             None,
             skip_history_backfill,
             cli.enable_warp_sync_checkpoint_rpc,
+            rails_relayer,
         )
         .await
     }) {
@@ -333,6 +336,8 @@ fn start_aura_service(
     skip_history_backfill: bool,
 ) -> Result<(), sc_cli::Error> {
     let cli = Cli::from_arg_matches(arg_matches).expect("Bad arg_matches");
+    let rails_relayer =
+        crate::rails_relayer::RelayerConfig::from_cli(&cli).map_err(sc_cli::Error::Input)?;
     let runner = cli.create_runner(&cli.run)?;
 
     // Unlike when the Babe node fails to build due to missing BabeApi in the runtime,
@@ -351,6 +356,7 @@ fn start_aura_service(
             Some(custom_service_signal_clone),
             skip_history_backfill,
             cli.enable_warp_sync_checkpoint_rpc,
+            rails_relayer,
         )
         .await
     }) {

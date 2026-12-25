@@ -318,6 +318,13 @@ impl IntentCall {
             "Crowdloan.update_end" => &["crowdloan_id", "new_end"],
             "Crowdloan.update_min_contribution" => &["crowdloan_id", "new_min_contribution"],
             "Crowdloan.set_max_contribution" => &["crowdloan_id", "new_max_contribution"],
+            "Tusd.transfer" => &["dest", "amount"],
+            "LiquidityBook.swap_tao_for_tusd" | "LiquidityBook.swap_tusd_for_tao" => {
+                &["amount_in", "min_out"]
+            }
+            "LiquidityBook.add_liquidity" => &["bins", "expected_active", "max_drift"],
+            "LiquidityBook.remove_liquidity" => &["bins", "min_tao", "min_tusd"],
+            "Rails.bridge_out" => &["bridge", "source", "amount", "destination", "min_out"],
             _ => return owner_hyperparameter(operation, params),
         };
         validate_fields(&params, allowed)?;
@@ -379,7 +386,38 @@ impl IntentCall {
                 number(&values[3])?;
             }
         }
+        if operation == "Rails.bridge_out" {
+            // A payment for an alpha token touches the subnet whose stake backs it.
+            if let Some(alpha) = optional_field(field(&params, "destination")?, "Alpha")? {
+                scope.push(as_netuid(field(alpha, "netuid")?)?);
+            }
+        }
         let spend = match operation {
+            "LiquidityBook.swap_tao_for_tusd" => {
+                Spend::Bounded(number(field(&params, "amount_in")?)?)
+            }
+            "Rails.bridge_out" => match string(field(&params, "source")?)? {
+                "Tao" => Spend::Bounded(number(field(&params, "amount")?)?),
+                _ => Spend::Unbounded,
+            },
+            "LiquidityBook.add_liquidity" => {
+                let mut total: u128 = 0;
+                let mut tusd = false;
+                for bin in as_list(field(&params, "bins")?)? {
+                    total = total
+                        .checked_add(number(field(bin, "tao")?)?)
+                        .ok_or_else(|| invalid("liquidity TAO overflows"))?;
+                    tusd |= number(field(bin, "tusd")?)? != 0;
+                }
+                // tUSD in a bin leaves the signer too: a TAO spend cap cannot bound it.
+                if tusd {
+                    Spend::Unbounded
+                } else {
+                    Spend::Bounded(total)
+                }
+            }
+            // tUSD leaves the signer: a TAO spend cap cannot bound it.
+            "Tusd.transfer" | "LiquidityBook.swap_tusd_for_tao" => Spend::Unbounded,
             "Commitments.set_commitment_to" => Spend::Bounded(number(field(&params, "max_burn")?)?),
             "SubtensorModule.register_limit" => {
                 Spend::Bounded(number(field(&params, "limit_price")?)?)
@@ -469,7 +507,9 @@ impl IntentCall {
             || operation == "AdminUtils.sudo_set_subnet_gamma_emission_whitelisted"
                 && matches!(field(&params, "whitelisted")?, Value::Bool(false))
             || function == "swap_hotkey" && matches!(field(&params, "netuid")?, Value::Null);
-        let global = scope.is_empty() && !all;
+        // An exit leaves the chain whatever subnet it names: a subnet allowlist alone does
+        // not allow it.
+        let global = (scope.is_empty() || operation == "Rails.bridge_out") && !all;
         let constructor = if global {
             Self::trusted_global
         } else {
@@ -954,6 +994,57 @@ mod tests {
         assert_eq!(policy.check(&call, None).len(), 2);
         assert!(!call.security.raw);
         assert!(IntentCall::operation("Balances.force_transfer", record(&[])).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn an_exit_to_an_alpha_token_is_global() -> Result<(), CoreError> {
+        let call = IntentCall::operation(
+            "Rails.bridge_out",
+            record(&[
+                ("bridge", Value::Int(1)),
+                ("source", Value::str("Tusd")),
+                ("amount", Value::Int(500)),
+                (
+                    "destination",
+                    record(&[(
+                        "Alpha",
+                        record(&[("netuid", Value::Int(7)), ("to", Value::str("0x00"))]),
+                    )]),
+                ),
+                ("min_out", Value::Int(1)),
+            ]),
+        )?;
+        assert!(call.security.global);
+        let policy = Policy {
+            allowed_netuids: Some([7].into_iter().collect()),
+            ..Default::default()
+        };
+        assert!(!policy.check(&call, None).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn liquidity_with_tusd_is_an_unbounded_spend() -> Result<(), CoreError> {
+        let liquidity = |tusd: i128| {
+            IntentCall::operation(
+                "LiquidityBook.add_liquidity",
+                record(&[
+                    (
+                        "bins",
+                        Value::List(vec![record(&[
+                            ("id", Value::Int(1)),
+                            ("tao", Value::Int(500)),
+                            ("tusd", Value::Int(tusd)),
+                        ])]),
+                    ),
+                    ("expected_active", Value::Int(1)),
+                    ("max_drift", Value::Int(0)),
+                ]),
+            )
+        };
+        assert_eq!(liquidity(0)?.security.spend, Spend::Bounded(500));
+        assert_eq!(liquidity(1)?.security.spend, Spend::Unbounded);
         Ok(())
     }
 

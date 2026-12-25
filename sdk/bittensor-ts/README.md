@@ -500,8 +500,8 @@ rejects any different identity returned after unlocking.
 
 ## Semantic workflows
 
-`listReads()` describes all 133 registered reads. `listIntentTools()` describes
-all 127 semantic operations, their inputs, defaults, signer roles, and safety
+`listReads()` describes all 144 registered reads. `listIntentTools()` describes
+all 132 semantic operations, their inputs, defaults, signer roles, and safety
 requirements. Calls, storage, constants, and runtime API descriptors are generated
 from the Python metadata catalog; precompile ABIs come from canonical Solidity.
 `buildIntent()` and `intentBuilders` provide operation-specific argument types,

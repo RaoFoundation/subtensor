@@ -116,6 +116,8 @@ export const CHAIN_ERROR_CODES = {
   "DuplicateChild": "invalid_argument",
   "ProportionOverflow": "invalid_argument",
   "TooManyChildren": "limit_exceeded",
+  "TooManyIndexSubnets": "limit_exceeded",
+  "ParentKeysTooLong": "disabled",
   "TxRateLimitExceeded": "rate_limited",
   "ColdkeySwapAnnouncementNotFound": "not_found",
   "ColdkeySwapTooEarly": "too_early",
@@ -493,6 +495,87 @@ export const CHAIN_ERROR_CODES = {
   "InvalidDerivedAuthority": "invalid_argument",
   "DerivedAuthorityTooComplex": "limit_exceeded",
   "RegistrationDepositTooHigh": "limit_exceeded",
+  "BelowMinimumBalance": "invalid_argument",
+  "BridgeUnknown": "not_found",
+  "BridgeDisabled": "disabled",
+  "MintCapExceeded": "limit_exceeded",
+  "MintRateLimited": "rate_limited",
+  "RedeemExceedsOutstanding": "insufficient_liquidity",
+  "PortalAlreadyRegistered": "already_exists",
+  "RouteIsFixed": "policy_violation",
+  "BinOutOfRange": "invalid_argument",
+  "InvalidFees": "invalid_argument",
+  "PriceMoved": "insufficient_liquidity",
+  "PriceOffOracle": "disabled",
+  "TooManyBins": "limit_exceeded",
+  "WrongSide": "invalid_argument",
+  "PoolDisabled": "disabled",
+  "NoLiquidity": "insufficient_liquidity",
+  "SlippageExceeded": "insufficient_liquidity",
+  "SwapTooLarge": "limit_exceeded",
+  "SwapRateLimited": "rate_limited",
+  "InsufficientShares": "insufficient_balance",
+  "OracleUnavailable": "disabled",
+  "InvalidCaps": "invalid_argument",
+  "Paused": "disabled",
+  "UnknownPortal": "not_found",
+  "OrderOutOfSequence": "invalid_argument",
+  "InvalidRoute": "invalid_argument",
+  "Expired": "expired",
+  "Unbacked": "insufficient_balance",
+  "TokenNotRegistered": "not_found",
+  "TaoCapExceeded": "limit_exceeded",
+  "ReserveDust": "invalid_argument",
+  "MarketUnknown": "not_found",
+  "MarketExists": "already_exists",
+  "MarketClosed": "disabled",
+  "MarketSettling": "too_early",
+  "MarketCapExceeded": "limit_exceeded",
+  "SubnetUnknown": "subnet_not_exists",
+  "TwapUnavailable": "too_early",
+  "OutboxFull": "limit_exceeded",
+  "NoSlotsToGrant": "too_early",
+  "TooManyOrderSlots": "limit_exceeded",
+  "AboveMessageLimit": "limit_exceeded",
+  "RateLimited": "rate_limited",
+  "EscrowCapExceeded": "limit_exceeded",
+  "PriceUnavailable": "too_early",
+  "TooManyPortals": "limit_exceeded",
+  "LockAndMintDisabled": "disabled",
+  "BelowMinimumDeposit": "invalid_argument",
+  "BasketUnknown": "not_found",
+  "BasketExists": "already_exists",
+  "InvalidBasketWeights": "invalid_argument",
+  "NotARootValidator": "not_registered",
+  "BasketFull": "limit_exceeded",
+  "BasketCapExceeded": "limit_exceeded",
+  "RebalanceTooSoon": "too_early",
+  "RebalanceSlippage": "limit_exceeded",
+  "BasketImpaired": "disabled",
+  "BasketAccountInUse": "already_exists",
+  "HarvestTooSmall": "too_early",
+  "BasketClosed": "disabled",
+  "MarketSalesOnly": "disabled",
+  "NotAllowlisted": "not_authorized",
+  "AlreadyStarted": "already_exists",
+  "AuthorityExists": "already_exists",
+  "AuthorityUnknown": "not_found",
+  "InvalidAttestation": "invalid_argument",
+  "InvalidThreshold": "invalid_argument",
+  "TooManyAuthorities": "limit_exceeded",
+  "TreeFull": "limit_exceeded",
+  "TaoReserveAdopted": "already_exists",
+  "HarvestTooSoon": "rate_limited",
+  "LastAuthority": "invalid_argument",
+  "NoAuthorities": "not_found",
+  "PqKeyMissing": "not_found",
+  "NoMarketId": "limit_exceeded",
+  "SetChangePending": "too_early",
+  "AlreadyRetired": "already_exists",
+  "InvalidAuthority": "invalid_argument",
+  "NoProtocolShares": "not_found",
+  "TooFarFromPrice": "invalid_argument",
+  "TooManyTaoBridges": "limit_exceeded",
   "ShortingDisabled": "disabled",
   "LongingDisabled": "disabled",
   "DissolutionInProgress": "disabled",
@@ -502,7 +585,6 @@ export const CHAIN_ERROR_CODES = {
   "NoPosition": "not_found",
   "InvalidAmount": "invalid_argument",
   "AlphaSupplyCap": "limit_exceeded",
-  "SlippageExceeded": "insufficient_liquidity",
   "BelowMinNotional": "invalid_argument",
   "ShortInterestCapExceeded": "limit_exceeded",
   "LongInterestCapExceeded": "limit_exceeded",
@@ -2417,6 +2499,20 @@ export const CHAIN_ERROR_CATALOG = [
     "pallet": "SubtensorModule",
     "name": "SubnetOwnerRemarkTooLong",
     "docs": "The subnet owner remark exceeds the maximum allowed byte length (256 bytes)."
+  },
+  {
+    "palletIndex": 7,
+    "errorIndex": 218,
+    "pallet": "SubtensorModule",
+    "name": "TooManyIndexSubnets",
+    "docs": "No more subnets can have an index hotkey."
+  },
+  {
+    "palletIndex": 7,
+    "errorIndex": 219,
+    "pallet": "SubtensorModule",
+    "name": "ParentKeysTooLong",
+    "docs": "The chain has a list of parents that is longer than an index hotkey can read, or its lists were not measured yet, so no index can open."
   },
   {
     "palletIndex": 11,
@@ -4440,6 +4536,622 @@ export const CHAIN_ERROR_CATALOG = [
     "pallet": "Lending",
     "name": "StableSubnetNotAllowed",
     "docs": "A stable one-for-one subnet cannot open a short, long or buying long."
+  },
+  {
+    "palletIndex": 37,
+    "errorIndex": 0,
+    "pallet": "Tusd",
+    "name": "InsufficientBalance",
+    "docs": "The account does not hold that much tUSD."
+  },
+  {
+    "palletIndex": 37,
+    "errorIndex": 1,
+    "pallet": "Tusd",
+    "name": "BelowMinimumBalance",
+    "docs": "The transfer would leave an account holding less than the minimum balance."
+  },
+  {
+    "palletIndex": 37,
+    "errorIndex": 2,
+    "pallet": "Tusd",
+    "name": "BridgeUnknown",
+    "docs": "No bridge has this id."
+  },
+  {
+    "palletIndex": 37,
+    "errorIndex": 3,
+    "pallet": "Tusd",
+    "name": "BridgeDisabled",
+    "docs": "The bridge is disabled."
+  },
+  {
+    "palletIndex": 37,
+    "errorIndex": 4,
+    "pallet": "Tusd",
+    "name": "MintCapExceeded",
+    "docs": "The mint would put the bridge over its cap."
+  },
+  {
+    "palletIndex": 37,
+    "errorIndex": 5,
+    "pallet": "Tusd",
+    "name": "MintRateLimited",
+    "docs": "The bridge has minted as much as its window allows for now."
+  },
+  {
+    "palletIndex": 37,
+    "errorIndex": 6,
+    "pallet": "Tusd",
+    "name": "RedeemExceedsOutstanding",
+    "docs": "The bridge cannot burn more than it has outstanding."
+  },
+  {
+    "palletIndex": 37,
+    "errorIndex": 7,
+    "pallet": "Tusd",
+    "name": "PortalAlreadyRegistered",
+    "docs": "Another bridge already uses this portal."
+  },
+  {
+    "palletIndex": 37,
+    "errorIndex": 8,
+    "pallet": "Tusd",
+    "name": "RouteIsFixed",
+    "docs": "The bridge exists, and its route cannot change."
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 0,
+    "pallet": "LiquidityBook",
+    "name": "PoolDisabled",
+    "docs": ""
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 1,
+    "pallet": "LiquidityBook",
+    "name": "NoLiquidity",
+    "docs": ""
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 2,
+    "pallet": "LiquidityBook",
+    "name": "AmountTooLow",
+    "docs": ""
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 3,
+    "pallet": "LiquidityBook",
+    "name": "SlippageExceeded",
+    "docs": ""
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 4,
+    "pallet": "LiquidityBook",
+    "name": "SwapTooLarge",
+    "docs": ""
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 5,
+    "pallet": "LiquidityBook",
+    "name": "SwapRateLimited",
+    "docs": ""
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 6,
+    "pallet": "LiquidityBook",
+    "name": "InsufficientShares",
+    "docs": ""
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 7,
+    "pallet": "LiquidityBook",
+    "name": "OracleUnavailable",
+    "docs": ""
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 8,
+    "pallet": "LiquidityBook",
+    "name": "PriceOffOracle",
+    "docs": "The pool's price is further from the oracle's than the guard allows."
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 9,
+    "pallet": "LiquidityBook",
+    "name": "WrongSide",
+    "docs": "A deposit puts tUSD above the price or TAO below it."
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 10,
+    "pallet": "LiquidityBook",
+    "name": "PriceMoved",
+    "docs": "The active bin moved further than the deposit allows."
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 11,
+    "pallet": "LiquidityBook",
+    "name": "TooManyBins",
+    "docs": "No more bins fit."
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 12,
+    "pallet": "LiquidityBook",
+    "name": "BinOutOfRange",
+    "docs": "The bin is beyond the prices that the pool has."
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 13,
+    "pallet": "LiquidityBook",
+    "name": "InvalidFees",
+    "docs": ""
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 14,
+    "pallet": "LiquidityBook",
+    "name": "InvalidCaps",
+    "docs": ""
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 15,
+    "pallet": "LiquidityBook",
+    "name": "Overflow",
+    "docs": ""
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 16,
+    "pallet": "LiquidityBook",
+    "name": "NoProtocolShares",
+    "docs": "The protocol holds no shares in the bin."
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 17,
+    "pallet": "LiquidityBook",
+    "name": "TooFarFromPrice",
+    "docs": "The bin is further from the price than a deposit may be ([`Pallet::max_deposit_distance`])."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 0,
+    "pallet": "Rails",
+    "name": "Paused",
+    "docs": "The hub is paused."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 1,
+    "pallet": "Rails",
+    "name": "UnknownPortal",
+    "docs": "No bridge has this portal on this domain."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 2,
+    "pallet": "Rails",
+    "name": "BridgeDisabled",
+    "docs": "The bridge is unknown or disabled."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 3,
+    "pallet": "Rails",
+    "name": "OrderOutOfSequence",
+    "docs": "The order is not the next of its bridge: it was settled before, or an earlier one has not arrived."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 4,
+    "pallet": "Rails",
+    "name": "InvalidRoute",
+    "docs": "The destination is the asset the order pays with, or cannot be paid for this way."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 5,
+    "pallet": "Rails",
+    "name": "Expired",
+    "docs": "The order's deadline has passed."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 6,
+    "pallet": "Rails",
+    "name": "SlippageExceeded",
+    "docs": "The order would buy less than its minimum."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 7,
+    "pallet": "Rails",
+    "name": "AmountTooLow",
+    "docs": "The amount is too small to settle."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 8,
+    "pallet": "Rails",
+    "name": "Unbacked",
+    "docs": "The spoke burned more of a token than it has outstanding."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 9,
+    "pallet": "Rails",
+    "name": "TokenNotRegistered",
+    "docs": "The destination token is not in the registry for this spoke."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 10,
+    "pallet": "Rails",
+    "name": "TaoCapExceeded",
+    "docs": "The spoke would hold more canonical TAO than its cap."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 11,
+    "pallet": "Rails",
+    "name": "ReserveDust",
+    "docs": "The reserve would be left with less TAO than an account can hold."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 12,
+    "pallet": "Rails",
+    "name": "MarketUnknown",
+    "docs": "The subnet has no market."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 13,
+    "pallet": "Rails",
+    "name": "MarketExists",
+    "docs": "The subnet already has a market."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 14,
+    "pallet": "Rails",
+    "name": "MarketClosed",
+    "docs": "The market's subnet is gone: its token can be sold, not bought."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 15,
+    "pallet": "Rails",
+    "name": "MarketSalesOnly",
+    "docs": "The market takes sales only: its subnet's pool is too thin, or the admin blocked it."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 16,
+    "pallet": "Rails",
+    "name": "MarketSettling",
+    "docs": "The market's subnet is being dissolved; its token can be sold once that is done."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 17,
+    "pallet": "Rails",
+    "name": "MarketCapExceeded",
+    "docs": "The vault would hold more alpha than the market's cap."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 18,
+    "pallet": "Rails",
+    "name": "SubnetUnknown",
+    "docs": "There is no subnet at this netuid to open a market for."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 19,
+    "pallet": "Rails",
+    "name": "TwapUnavailable",
+    "docs": "The pool has no time-weighted price yet to value credits with."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 20,
+    "pallet": "Rails",
+    "name": "OutboxFull",
+    "docs": "The bridge's queue has no place left: its messages in line and its order slots that are out take all of them."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 21,
+    "pallet": "Rails",
+    "name": "Overflow",
+    "docs": "Arithmetic overflowed."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 22,
+    "pallet": "Rails",
+    "name": "NoSlotsToGrant",
+    "docs": "The bridge has no order slot that a message could tell its portal of: none is out, and the hub can give none. The admin allows none, or the bridge's queue or account has no room for one."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 23,
+    "pallet": "Rails",
+    "name": "TooManyOrderSlots",
+    "docs": "The order slots would take every place of the bridge's queue. One place at least stays free of them ([`Config::MaxOutbox`]), so that the hub can always queue a message of the order limit when the queue is empty."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 24,
+    "pallet": "Rails",
+    "name": "AboveMessageLimit",
+    "docs": "The message carries more dollars than the chain's limit for one message."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 25,
+    "pallet": "Rails",
+    "name": "RateLimited",
+    "docs": "The hourly rate of the chain, or of a subnet that the message names, has no room for the message now. The window gives back what it admitted over an hour."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 26,
+    "pallet": "Rails",
+    "name": "EscrowCapExceeded",
+    "docs": "The chain's portals would hold more of the stablecoin for the hub than the chain's escrow cap."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 27,
+    "pallet": "Rails",
+    "name": "PriceUnavailable",
+    "docs": "The hub has no price to count TAO in dollars with: the pool has no price over time yet, and the oracle has no fresh one."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 28,
+    "pallet": "Rails",
+    "name": "TooManyPortals",
+    "docs": "The hub serves no more bridges of one chain than [`MAX_CHAIN_PORTALS`]."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 29,
+    "pallet": "Rails",
+    "name": "LockAndMintDisabled",
+    "docs": "Lock-and-mint is not in this version: the call and its message are reserved."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 30,
+    "pallet": "Rails",
+    "name": "BelowMinimumDeposit",
+    "docs": "The deposit is less than the chain's least for one deposit."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 31,
+    "pallet": "Rails",
+    "name": "BasketUnknown",
+    "docs": "There is no such validator basket."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 32,
+    "pallet": "Rails",
+    "name": "BasketExists",
+    "docs": "The basket exists, or its token is listed on the spoke already."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 33,
+    "pallet": "Rails",
+    "name": "InvalidBasketWeights",
+    "docs": "The validators of a basket are one to eight, each once, with weights that add up to one and are within each validator's largest share, and none that the basket has now is left out."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 34,
+    "pallet": "Rails",
+    "name": "NotARootValidator",
+    "docs": "A validator that has a weight in a basket is not registered on root."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 35,
+    "pallet": "Rails",
+    "name": "BasketFull",
+    "docs": "The caps of the basket's validators leave no room for the purchase."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 36,
+    "pallet": "Rails",
+    "name": "BasketCapExceeded",
+    "docs": "The basket would hold more TAO than its cap, or the chain would have more of the basket outstanding than the chain's cap for one basket."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 37,
+    "pallet": "Rails",
+    "name": "RebalanceTooSoon",
+    "docs": "The basket was rebalanced less than one basket period ago."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 38,
+    "pallet": "Rails",
+    "name": "RebalanceSlippage",
+    "docs": "The rebalance would lose more of what it moves than the limit."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 39,
+    "pallet": "Rails",
+    "name": "BasketImpaired",
+    "docs": "The validators of the basket hold less for it than the hub left there: something outside moved the stake, as a validator that swaps its hotkey does. The basket takes no order, harvest or rebalance until the walk of the baskets follows the validator to the hotkey that holds the stake."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 40,
+    "pallet": "Rails",
+    "name": "BasketAccountInUse",
+    "docs": "The account of a basket with this number stakes somewhere already: someone sent stake to it. The basket opens under another number."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 41,
+    "pallet": "Rails",
+    "name": "HarvestTooSmall",
+    "docs": "The claim would use up what the basket earned at the validator and bring less than the least for a harvest. Too much of it would stay with the validator's other stakers. The harvest waits until the basket has earned more there."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 42,
+    "pallet": "Rails",
+    "name": "InvalidThreshold",
+    "docs": "The threshold must be at least one and at most the number of bridge validators."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 43,
+    "pallet": "Rails",
+    "name": "AuthorityExists",
+    "docs": "The bridge validator is registered already."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 44,
+    "pallet": "Rails",
+    "name": "AuthorityUnknown",
+    "docs": "There is no such bridge validator."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 45,
+    "pallet": "Rails",
+    "name": "TooManyAuthorities",
+    "docs": "No more bridge validators fit in a set."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 46,
+    "pallet": "Rails",
+    "name": "TreeFull",
+    "docs": "The hub's merkle tree is full."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 47,
+    "pallet": "Rails",
+    "name": "AlreadyStarted",
+    "docs": "The bridge was started already."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 48,
+    "pallet": "Rails",
+    "name": "TaoReserveAdopted",
+    "docs": "The TAO vault has shares already: the old reserve was adopted."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 49,
+    "pallet": "Rails",
+    "name": "InvalidAttestation",
+    "docs": "The attestation is not one that the hub takes now: its signer is not a bridge validator, it was given before, or it is about nothing that waits."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 50,
+    "pallet": "Rails",
+    "name": "NotAllowlisted",
+    "docs": "The payer is not on the beta allowlist."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 51,
+    "pallet": "Rails",
+    "name": "BasketClosed",
+    "docs": "The basket takes sales only: its validator left root or is on the blocklist, or the basket holds more than one validator, as the baskets the admin opened before the hub opened them by itself."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 52,
+    "pallet": "Rails",
+    "name": "LastAuthority",
+    "docs": "The last bridge validator cannot be removed: no set could sign the message that tells the portals, and a portal takes no set without a validator."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 53,
+    "pallet": "Rails",
+    "name": "NoAuthorities",
+    "docs": "No bridge validator is set: no message could be signed."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 54,
+    "pallet": "Rails",
+    "name": "HarvestTooSoon",
+    "docs": "The TAO vault was harvested too recently."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 55,
+    "pallet": "Rails",
+    "name": "PqKeyMissing",
+    "docs": "The policy asks for post-quantum signatures, and a bridge validator has no post-quantum key."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 56,
+    "pallet": "Rails",
+    "name": "NoMarketId",
+    "docs": "No market id is left for a netuid registered again."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 57,
+    "pallet": "Rails",
+    "name": "SetChangePending",
+    "docs": "A change of the validator set to the portal is not delivered yet: the portal would not know the heir."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 58,
+    "pallet": "Rails",
+    "name": "AlreadyRetired",
+    "docs": "The epochs to retire are not above the ones retired before."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 59,
+    "pallet": "Rails",
+    "name": "InvalidAuthority",
+    "docs": "A bridge validator's key is the zero address, or is in the set twice."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 60,
+    "pallet": "Rails",
+    "name": "TooManyTaoBridges",
+    "docs": "Canonical TAO is registered on as many bridges as the hub reports its totals to ([`crate::types::MAX_TAO_BRIDGES`])."
   }
 ] as const
 

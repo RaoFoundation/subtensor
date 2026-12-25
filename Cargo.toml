@@ -59,6 +59,9 @@ useless_conversion = "allow"     # until polkadot is patched
 
 [workspace.dependencies]
 pallet-alpha-assets = { path = "pallets/alpha-assets", default-features = false }
+pallet-liquidity-book = { path = "pallets/liquidity-book", default-features = false }
+pallet-rails = { path = "pallets/rails", default-features = false }
+pallet-tusd = { path = "pallets/tusd", default-features = false }
 node-subtensor-runtime = { path = "runtime", default-features = false }
 pallet-admin-utils = { path = "pallets/admin-utils", default-features = false }
 pallet-pq-keys = { path = "pallets/pq-keys", default-features = false }

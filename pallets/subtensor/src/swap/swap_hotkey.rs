@@ -733,7 +733,7 @@ impl<T: Config> Pallet<T> {
         retained: &BTreeSet<T::AccountId>,
     ) -> DispatchResult {
         ensure!(
-            Self::is_subnet_account_id(new_hotkey).is_none(),
+            !Self::is_system_hotkey(new_hotkey),
             Error::<T>::CannotUseSystemAccount
         );
         // 2. Swap the stake locks
@@ -885,7 +885,7 @@ impl<T: Config> Pallet<T> {
 
         // Check that new hotkey is a non-system hotkey
         ensure!(
-            Self::is_subnet_account_id(new_hotkey).is_none(),
+            !Self::is_system_hotkey(new_hotkey),
             Error::<T>::CannotUseSystemAccount
         );
 
@@ -1182,6 +1182,13 @@ impl<T: Config> Pallet<T> {
                 Keys::<T>::insert(netuid, old_uid, new_hotkey.clone());
                 weight.saturating_accrue(T::DbWeight::get().reads_writes(0, 1));
             }
+        }
+
+        // 3.2.3 Whatever follows the root slot, such as a block of the validator's basket,
+        // moves with it, whatever stake moves.
+        if netuid.is_root() {
+            T::Lending::on_root_slot_swap(old_hotkey, new_hotkey);
+            weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 2));
         }
 
         // 3.3 Swap Prometheus.

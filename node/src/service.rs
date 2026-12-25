@@ -7,7 +7,7 @@ use crate::consensus::ConsensusMechanism;
 use futures::{FutureExt, StreamExt as _, channel::mpsc};
 use node_subtensor_runtime::{RuntimeApi, TransactionConverter, opaque::Block};
 use sc_chain_spec::ChainType;
-use sc_client_api::{Backend as BackendT, BlockBackend};
+use sc_client_api::{Backend as BackendT, BlockBackend, BlockchainEvents};
 use sc_consensus::{BasicQueue, BoxBlockImport};
 use sc_consensus_grandpa::BlockNumberOps;
 use sc_consensus_slots::BackoffAuthoringOnFinalizedHeadLagging;
@@ -25,7 +25,7 @@ use sp_core::H256;
 use sp_core::crypto::KeyTypeId;
 use sp_keystore::Keystore;
 use sp_runtime::key_types;
-use sp_runtime::traits::{Block as BlockT, NumberFor};
+use sp_runtime::traits::{Block as BlockT, Header as HeaderT, NumberFor, SaturatedConversion};
 use stc_shield::{self, MemoryShieldKeystore};
 use std::collections::HashSet;
 use std::path::Path;
@@ -367,6 +367,7 @@ pub async fn new_full<NB, CM>(
     custom_service_signal: Option<Arc<AtomicBool>>,
     skip_history_backfill: bool,
     enable_warp_sync_checkpoint_rpc: bool,
+    rails_relayer: Option<crate::rails_relayer::RelayerConfig>,
 ) -> Result<TaskManager, ServiceError>
 where
     NumberFor<Block>: BlockNumberOps,
@@ -510,6 +511,38 @@ where
             })?
             .run(client.clone(), task_manager.spawn_handle())
             .boxed(),
+        );
+    }
+
+    // The bridge validator in the offchain worker signs a message of the hub only once
+    // GRANDPA finalized the block that queued it. The worker cannot see finality, so the
+    // node writes the number and the hash of each final block where the worker reads
+    // them. The worker checks the hash against the chain it runs on.
+    if let Some(mut offchain_db) = backend.offchain_storage() {
+        let mut finality = client.finality_notification_stream();
+        task_manager
+            .spawn_handle()
+            .spawn("rails-finality-to-offchain", None, async move {
+                use futures::StreamExt;
+                use sp_core::offchain::OffchainStorage;
+                while let Some(notification) = finality.next().await {
+                    let number: u32 = (*notification.header.number()).saturated_into();
+                    offchain_db.set(
+                        sp_offchain::STORAGE_PREFIX,
+                        b"rails/finalized",
+                        &codec::Encode::encode(&(number, notification.hash)),
+                    );
+                }
+            });
+    }
+
+    // The relayer of the rails, where the operator asked for one. Not essential: the node
+    // runs on if it stops.
+    if let Some(relayer) = rails_relayer {
+        task_manager.spawn_handle().spawn(
+            "rails-relayer",
+            None,
+            crate::rails_relayer::run(client.clone(), keystore_ptr.clone(), relayer),
         );
     }
 
@@ -820,6 +853,7 @@ pub async fn build_full<CM: ConsensusMechanism>(
     custom_service_signal: Option<Arc<AtomicBool>>,
     skip_history_backfill: bool,
     enable_warp_sync_checkpoint_rpc: bool,
+    rails_relayer: Option<crate::rails_relayer::RelayerConfig>,
 ) -> Result<TaskManager, ServiceError> {
     match config.network.network_backend {
         sc_network::config::NetworkBackendType::Libp2p => {
@@ -830,6 +864,7 @@ pub async fn build_full<CM: ConsensusMechanism>(
                 custom_service_signal,
                 skip_history_backfill,
                 enable_warp_sync_checkpoint_rpc,
+                rails_relayer.clone(),
             )
             .await
         }
@@ -841,6 +876,7 @@ pub async fn build_full<CM: ConsensusMechanism>(
                 custom_service_signal,
                 skip_history_backfill,
                 enable_warp_sync_checkpoint_rpc,
+                rails_relayer.clone(),
             )
             .await
         }

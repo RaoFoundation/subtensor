@@ -223,12 +223,15 @@ PALLET_DIRS = {
     "AdminUtils": "pallets/admin-utils",
     "Commitments": "pallets/commitments",
     "Crowdloan": "pallets/crowdloan",
+    "LiquidityBook": "pallets/liquidity-book",
     "Drand": "pallets/drand",
     "Lending": "pallets/lending",
     "LimitOrders": "pallets/limit-orders",
     "MevShield": "pallets/shield",
     "Proxy": "pallets/proxy",
+    "Rails": "pallets/rails",
     "Swap": "pallets/swap",
+    "Tusd": "pallets/tusd",
     "Utility": "pallets/utility",
 }
 

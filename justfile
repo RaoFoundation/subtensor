@@ -51,3 +51,9 @@ lint:
 production:
   @echo "Running cargo build with metadata-hash generation..."
   cargo build --profile production --features="metadata-hash"
+
+# --- The canonical rails ---
+
+# Build and test the rails' contracts: unit, fuzz and invariant tests.
+rails-contracts:
+  cd contracts/evm && forge soldeer install && forge build --sizes && forge test

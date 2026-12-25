@@ -20,9 +20,11 @@ use pallet_grandpa::Call as GrandpaCall;
 use pallet_hashed_accounts::Call as HashedAccountsCall;
 use pallet_lending::Call as LendingCall;
 use pallet_limit_orders::Call as LimitOrdersCall;
+use pallet_liquidity_book::Call as LiquidityBookCall;
 use pallet_multisig::Call as MultisigCall;
 use pallet_pq_keys::Call as PqKeysCall;
 use pallet_preimage::Call as PreimageCall;
+use pallet_rails::Call as RailsCall;
 use pallet_safe_mode::Call as SafeModeCall;
 use pallet_scheduler::Call as SchedulerCall;
 use pallet_shield::Call as MevShieldCall;
@@ -32,6 +34,7 @@ use pallet_subtensor_swap::Call as SwapCall;
 use pallet_subtensor_utility::Call as UtilityCall;
 use pallet_sudo::Call as SudoCall;
 use pallet_timestamp::Call as TimestampCall;
+use pallet_tusd::Call as TusdCall;
 use subtensor_macros::call_filter_group;
 use subtensor_runtime_common::{SMALL_ALPHA_TRANSFER_LIMIT, SMALL_TRANSFER_LIMIT};
 
@@ -974,6 +977,82 @@ call_filter_group!(
     ),]
 );
 
+// The canonical rails. Every call here moves value (tUSD, TAO through the pool, payments to
+// other chains) or is reserved to the admin origin, the guardian or the gateway contract.
+// Kept off every restricted proxy grant (inventory-only, `Any` still reaches them).
+call_filter_group!(
+    TusdCalls,
+    [
+        RuntimeCall::Tusd(TusdCall::transfer),
+        RuntimeCall::Tusd(TusdCall::set_bridge),
+        RuntimeCall::Tusd(TusdCall::set_bridge_enabled),
+    ]
+);
+
+call_filter_group!(
+    LiquidityBookCalls,
+    [
+        RuntimeCall::LiquidityBook(LiquidityBookCall::add_liquidity),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::remove_liquidity),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::swap_tusd_for_tao),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::swap_tao_for_tusd),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::set_enabled),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::set_fee_parameters),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::set_oracle_guard),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::set_swap_caps),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::remove_protocol_liquidity),
+    ]
+);
+
+call_filter_group!(
+    RailsCalls,
+    [
+        RuntimeCall::Rails(RailsCall::bridge_out),
+        RuntimeCall::Rails(RailsCall::set_guardian),
+        RuntimeCall::Rails(RailsCall::set_paused),
+        RuntimeCall::Rails(RailsCall::register_token),
+        RuntimeCall::Rails(RailsCall::set_tao_cap),
+        RuntimeCall::Rails(RailsCall::open_market),
+        RuntimeCall::Rails(RailsCall::list_market),
+        RuntimeCall::Rails(RailsCall::set_market_cap),
+        RuntimeCall::Rails(RailsCall::skip_order),
+        RuntimeCall::Rails(RailsCall::set_max_order_slots),
+        RuntimeCall::Rails(RailsCall::grant_slots),
+        RuntimeCall::Rails(RailsCall::set_bridge_limits),
+        RuntimeCall::Rails(RailsCall::set_bridge_netuid_limit),
+        RuntimeCall::Rails(RailsCall::send_bridge_limits),
+        RuntimeCall::Rails(RailsCall::bridge_lock_gamma),
+        RuntimeCall::Rails(RailsCall::set_basket_cap),
+        RuntimeCall::Rails(RailsCall::set_basket_rules),
+        RuntimeCall::Rails(RailsCall::set_basket_blocked),
+        RuntimeCall::Rails(RailsCall::set_basket_token_code),
+        RuntimeCall::Rails(RailsCall::list_basket),
+        RuntimeCall::Rails(RailsCall::rebalance_basket),
+        RuntimeCall::Rails(RailsCall::harvest_basket),
+        RuntimeCall::Rails(RailsCall::attest),
+        RuntimeCall::Rails(RailsCall::attest_with_proof),
+        RuntimeCall::Rails(RailsCall::set_pq_key),
+        RuntimeCall::Rails(RailsCall::set_attestation_policy),
+        RuntimeCall::Rails(RailsCall::add_bridge_authority),
+        RuntimeCall::Rails(RailsCall::remove_bridge_authority),
+        RuntimeCall::Rails(RailsCall::replace_bridge_authority),
+        RuntimeCall::Rails(RailsCall::retire_epochs),
+        RuntimeCall::Rails(RailsCall::set_bridge_threshold),
+        RuntimeCall::Rails(RailsCall::start),
+        RuntimeCall::Rails(RailsCall::set_chain_confirmations),
+        RuntimeCall::Rails(RailsCall::set_bridge_mailbox),
+        RuntimeCall::Rails(RailsCall::set_alpha_token_code),
+        RuntimeCall::Rails(RailsCall::set_market_rules),
+        RuntimeCall::Rails(RailsCall::set_market_blocked),
+        RuntimeCall::Rails(RailsCall::set_totals_policy),
+        RuntimeCall::Rails(RailsCall::set_beta_allowlist),
+        RuntimeCall::Rails(RailsCall::set_beta_payers),
+        RuntimeCall::Rails(RailsCall::set_tao_harvest_period),
+        RuntimeCall::Rails(RailsCall::adopt_tao_reserve),
+        RuntimeCall::Rails(RailsCall::harvest_tao),
+    ]
+);
+
 // ============================================================================
 // Conditional, proxy-specific groups
 //
@@ -1053,7 +1132,11 @@ pub(super) type AllCalls = (
     WholesalePalletCalls,
     SubtensorSplitCalls,
     AdminUtilsSplitCalls,
+    CanonicalRailsCalls,
 );
+
+// The canonical rails: no restricted proxy grants them.
+type CanonicalRailsCalls = (TusdCalls, LiquidityBookCalls, RailsCalls);
 
 // Pallets every granting proxy grants in full.
 type WholesalePalletCalls = (

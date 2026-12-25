@@ -70,10 +70,78 @@ COVERED_PALLETS = (
     "AdminUtils",
     "Contracts",
     "HashedAccounts",
+    "Tusd",
+    "LiquidityBook",
+    "Rails",
     "Lending",
 )
 
 RAW_ONLY: dict[str, set[str]] = {
+    # The rails' admin and guardian calls: root sets bridges, caps and markets, and
+    # the bridge validators' nodes attest what they see.
+    "Tusd": {"set_bridge", "set_bridge_enabled"},
+    "LiquidityBook": {
+        "set_enabled",
+        "set_fee_parameters",
+        "set_swap_caps",
+        "set_oracle_guard",
+        "remove_protocol_liquidity",
+    },
+    "Rails": {
+        # The bridge validators' nodes attest orders, signatures and deliveries.
+        "attest",
+        # The same with a post-quantum proof; root sets the keys and the policy.
+        "attest_with_proof",
+        "set_pq_key",
+        "set_attestation_policy",
+        # Root registers the bridge validators, starts a bridge and sets its terms.
+        "add_bridge_authority",
+        "remove_bridge_authority",
+        "replace_bridge_authority",
+        "retire_epochs",
+        "set_bridge_threshold",
+        "set_bridge_mailbox",
+        "set_chain_confirmations",
+        "start",
+        "set_alpha_token_code",
+        "set_market_rules",
+        "set_market_blocked",
+        "set_totals_policy",
+        "set_beta_allowlist",
+        "set_beta_payers",
+        "set_tao_harvest_period",
+        "adopt_tao_reserve",
+        # A keeper claims what the TAO vault's stake earned.
+        "harvest_tao",
+        "set_guardian",
+        "set_paused",
+        "register_token",
+        "set_tao_cap",
+        "open_market",
+        "list_market",
+        "set_market_cap",
+        "skip_order",
+        "set_max_order_slots",
+        # A keeper has the hub send a portal its order limit.
+        "grant_slots",
+        # Root sets the limits of a chain and the rate of one subnet on it. A keeper has
+        # the hub send a portal the limits again.
+        "set_bridge_limits",
+        "set_bridge_netuid_limit",
+        "send_bridge_limits",
+        # Reserved for lock-and-mint: the call keeps its index and always fails.
+        "bridge_lock_gamma",
+        # The hub opens the basket of each root validator. Root sets their terms, keeps
+        # validators out and lists a basket by hand. A keeper claims what its stake
+        # earned and rebalances it.
+        "set_basket_cap",
+        "set_basket_rules",
+        "set_basket_blocked",
+        "set_basket_token_code",
+        "list_basket",
+        "rebalance_basket",
+        "harvest_basket",
+    },
     # Ordinary funding and migration intents insert registration automatically
     # when they have the recipient descriptor. Expose standalone sponsorship
     # through the raw call surface, not a second wallet-creation workflow.

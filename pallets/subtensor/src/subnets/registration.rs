@@ -168,7 +168,7 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InvalidDifficulty
         );
         ensure!(
-            Self::is_subnet_account_id(hotkey).is_none(),
+            !Self::is_system_hotkey(hotkey),
             Error::<T>::CannotUseSystemAccount
         );
         ensure!(

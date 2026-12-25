@@ -47,10 +47,13 @@ pub trait WeightInfo {
     // Reference CI replaces these fallback aliases before release.
     fn pow_register() -> Weight { Self::register() }
     fn check_pow_registration() -> Weight { Self::register() }
-    fn spend_gamma() -> Weight { Self::move_gamma() }
+
+	fn spend_gamma() -> Weight;
     fn deposit_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads(1)) }
     fn withdraw_gamma() -> Weight { Self::move_gamma() }
     fn transfer_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads_writes(10, 3)) }
+	fn refresh_index() -> Weight;
+	fn index_refresh_scan() -> Weight;
     fn disassociate_hotkey() -> Weight { Self::try_associate_hotkey().saturating_add(RocksDbWeight::get().reads_writes(34, 1)) }
 
 	fn feed_tao_usd_price() -> Weight;
@@ -4793,6 +4796,83 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
+
+	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::Services` (r:1 w:0)
+	/// Proof: `SubtensorModule::Services` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::GammaDeposits` (r:1 w:1)
+	/// Proof: `SubtensorModule::GammaDeposits` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::GammaSpent` (r:1 w:1)
+	/// Proof: `SubtensorModule::GammaSpent` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::GammaSpentByPayer` (r:1 w:1)
+	/// Proof: `SubtensorModule::GammaSpentByPayer` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	fn spend_gamma() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `1056`
+		//  Estimated: `4521`
+		// Minimum execution time: 22_684_000 picoseconds.
+		Weight::from_parts(23_265_000, 4521)
+			.saturating_add(T::DbWeight::get().reads(5_u64))
+			.saturating_add(T::DbWeight::get().writes(3_u64))
+	}
+	/// Storage: `SubtensorModule::IndexSubnets` (r:1 w:0)
+	/// Proof: `SubtensorModule::IndexSubnets` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::IndexRefreshedAt` (r:1 w:1)
+	/// Proof: `SubtensorModule::IndexRefreshedAt` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::PendingChildKeyCooldown` (r:1 w:0)
+	/// Proof: `SubtensorModule::PendingChildKeyCooldown` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::LongestParentKeys` (r:1 w:0)
+	/// Proof: `SubtensorModule::LongestParentKeys` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::ChildKeys` (r:1 w:1)
+	/// Proof: `SubtensorModule::ChildKeys` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::Dividends` (r:1 w:0)
+	/// Proof: `SubtensorModule::Dividends` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::ValidatorPermit` (r:1 w:0)
+	/// Proof: `SubtensorModule::ValidatorPermit` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::MaxDelegateTake` (r:1 w:0)
+	/// Proof: `SubtensorModule::MaxDelegateTake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::Keys` (r:32 w:0)
+	/// Proof: `SubtensorModule::Keys` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::ChildkeyTake` (r:32 w:0)
+	/// Proof: `SubtensorModule::ChildkeyTake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::MinChildkeyTake` (r:1 w:0)
+	/// Proof: `SubtensorModule::MinChildkeyTake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::MinChildkeyTakePerSubnet` (r:1 w:0)
+	/// Proof: `SubtensorModule::MinChildkeyTakePerSubnet` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::ParentKeys` (r:43 w:21)
+	/// Proof: `SubtensorModule::ParentKeys` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TaoIndexOpen` (r:1 w:0)
+	/// Proof: `SubtensorModule::TaoIndexOpen` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	fn refresh_index() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `509132`
+		//  Estimated: `616547`
+		// Minimum execution time: 746_817_000 picoseconds.
+		Weight::from_parts(776_491_000, 616547)
+			.saturating_add(T::DbWeight::get().reads(119_u64))
+			.saturating_add(T::DbWeight::get().writes(23_u64))
+	}
+	/// Storage: `SubtensorModule::IndexSubnets` (r:1 w:0)
+	/// Proof: `SubtensorModule::IndexSubnets` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::IndexRefreshedAt` (r:1 w:0)
+	/// Proof: `SubtensorModule::IndexRefreshedAt` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::PendingChildKeyCooldown` (r:1 w:0)
+	/// Proof: `SubtensorModule::PendingChildKeyCooldown` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::LongestParentKeys` (r:1 w:0)
+	/// Proof: `SubtensorModule::LongestParentKeys` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	fn index_refresh_scan() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `3060`
+		//  Estimated: `6525`
+		// Minimum execution time: 18_879_000 picoseconds.
+		Weight::from_parts(20_170_000, 6525)
+			.saturating_add(T::DbWeight::get().reads(5_u64))
+	}
 }
 
 // For backwards compatibility and tests.
@@ -9357,5 +9437,82 @@ impl WeightInfo for () {
 		Weight::from_parts(25_725_938, 4260)
 			.saturating_add(RocksDbWeight::get().reads(2_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+
+	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::Services` (r:1 w:0)
+	/// Proof: `SubtensorModule::Services` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::GammaDeposits` (r:1 w:1)
+	/// Proof: `SubtensorModule::GammaDeposits` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::GammaSpent` (r:1 w:1)
+	/// Proof: `SubtensorModule::GammaSpent` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::GammaSpentByPayer` (r:1 w:1)
+	/// Proof: `SubtensorModule::GammaSpentByPayer` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	fn spend_gamma() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `1056`
+		//  Estimated: `4521`
+		// Minimum execution time: 22_684_000 picoseconds.
+		Weight::from_parts(23_265_000, 4521)
+			.saturating_add(RocksDbWeight::get().reads(5_u64))
+			.saturating_add(RocksDbWeight::get().writes(3_u64))
+	}
+	/// Storage: `SubtensorModule::IndexSubnets` (r:1 w:0)
+	/// Proof: `SubtensorModule::IndexSubnets` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::IndexRefreshedAt` (r:1 w:1)
+	/// Proof: `SubtensorModule::IndexRefreshedAt` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::PendingChildKeyCooldown` (r:1 w:0)
+	/// Proof: `SubtensorModule::PendingChildKeyCooldown` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::LongestParentKeys` (r:1 w:0)
+	/// Proof: `SubtensorModule::LongestParentKeys` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::ChildKeys` (r:1 w:1)
+	/// Proof: `SubtensorModule::ChildKeys` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::Dividends` (r:1 w:0)
+	/// Proof: `SubtensorModule::Dividends` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::ValidatorPermit` (r:1 w:0)
+	/// Proof: `SubtensorModule::ValidatorPermit` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::MaxDelegateTake` (r:1 w:0)
+	/// Proof: `SubtensorModule::MaxDelegateTake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::Keys` (r:32 w:0)
+	/// Proof: `SubtensorModule::Keys` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::ChildkeyTake` (r:32 w:0)
+	/// Proof: `SubtensorModule::ChildkeyTake` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::MinChildkeyTake` (r:1 w:0)
+	/// Proof: `SubtensorModule::MinChildkeyTake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::MinChildkeyTakePerSubnet` (r:1 w:0)
+	/// Proof: `SubtensorModule::MinChildkeyTakePerSubnet` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::ParentKeys` (r:43 w:21)
+	/// Proof: `SubtensorModule::ParentKeys` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TaoIndexOpen` (r:1 w:0)
+	/// Proof: `SubtensorModule::TaoIndexOpen` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	fn refresh_index() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `509132`
+		//  Estimated: `616547`
+		// Minimum execution time: 746_817_000 picoseconds.
+		Weight::from_parts(776_491_000, 616547)
+			.saturating_add(RocksDbWeight::get().reads(119_u64))
+			.saturating_add(RocksDbWeight::get().writes(23_u64))
+	}
+	/// Storage: `SubtensorModule::IndexSubnets` (r:1 w:0)
+	/// Proof: `SubtensorModule::IndexSubnets` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::IndexRefreshedAt` (r:1 w:0)
+	/// Proof: `SubtensorModule::IndexRefreshedAt` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::PendingChildKeyCooldown` (r:1 w:0)
+	/// Proof: `SubtensorModule::PendingChildKeyCooldown` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::LongestParentKeys` (r:1 w:0)
+	/// Proof: `SubtensorModule::LongestParentKeys` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	fn index_refresh_scan() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `3060`
+		//  Estimated: `6525`
+		// Minimum execution time: 18_879_000 picoseconds.
+		Weight::from_parts(20_170_000, 6525)
+			.saturating_add(RocksDbWeight::get().reads(5_u64))
 	}
 }

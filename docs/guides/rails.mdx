@@ -1,0 +1,268 @@
+---
+title: The bridge
+description: Bittensor's canonical bridge to Base. Pay with USDC or USDS and get TAO, a subnet's alpha token, a validator basket or service credits; sell them back for the stablecoin.
+---
+
+The canonical bridge connects Bittensor to Base. You keep the wallet that you already
+have: an Ethereum wallet on Base, with USDC or USDS. You need no Bittensor account.
+
+With it you can:
+
+- buy **TAO** as a token on Base;
+- buy the **alpha token** of a subnet, for example `CHUTES`;
+- buy a **validator basket**: TAO staked on root at one validator;
+- buy **credits** at a subnet's service, paid for in one step;
+- sell any of these tokens back for the stablecoin;
+- send dollars or TAO to an account on Bittensor, and back.
+
+<Callout type="warning">
+The bridge is in testing on Base Sepolia, against a copy of Bittensor's mainnet. It is
+not on mainnet yet. While it is in testing, only the wallets on an allowlist can send
+orders.
+</Callout>
+
+## How it works
+
+Bittensor is the **hub**: every trade settles there. Base is a **spoke**: it holds the
+stablecoin and the tokens. Every dollar takes one route:
+
+```text
+USDC or USDS  <->  tUSD  <->  TAO  <->  subnet alpha  ->  service credits
+   (Base)         (hub)     (hub)        (hub)             (hub, burned)
+                              |
+                              +---->  validator basket (TAO staked on root)
+```
+
+1. You deposit the stablecoin into the **vault** on Base. The **portal** contract on Base
+   sends your order to the hub.
+2. Bittensor's **bridge validators** watch the portal. After 10 blocks of Base, each of
+   them attests the order to the hub. When enough of them agree, the hub settles it.
+3. The hub mints **tUSD** for your dollars, buys TAO in the **canonical pool**, and stakes
+   or swaps as the order asks. Then it queues its answer to Base.
+4. Once the hub's block is final, the bridge validators sign the answer. A **relayer**
+   delivers it to Base, and the portal mints your token or the vault pays you.
+
+An order usually completes in about a minute. If any step fails, nothing of it
+happens: the hub refunds the order in full, and you get back what you paid.
+
+| Word | Meaning |
+| --- | --- |
+| tUSD | The dollar on Bittensor. One tUSD exists for each dollar that a vault on another chain holds. |
+| Canonical pool | The one place where tUSD and TAO trade: a Liquidity Book pool on Bittensor. Anyone can provide liquidity and earn its fee. |
+| Canonical token | A token on Base that only the portal mints, when the hub says so. TAO, each subnet's alpha and each basket has one. |
+| Bridge validator | A Bittensor validator node whose bridge key root registered. It attests orders and signs the hub's answers. |
+| Relayer | A program that delivers a signed answer to Base. It decides nothing: an answer is valid only with the validators' signatures. |
+
+## The swap page
+
+The swap page at [/swap](/swap) does everything on this page from a browser. It has no
+backend: your wallet talks to Base, and the page reads the hub.
+
+1. Connect your wallet and switch to Base.
+2. Choose what you want: **TAO**, **Subnet**, **Basket**, **Credits** or **tUSD**.
+3. Choose **Buy** or **Sell**, the coin you pay with, and the amount. The page shows what
+   you receive and the least you accept.
+4. Approve the stablecoin once, then confirm the order in your wallet.
+
+The page follows the order until it is done: the deposit on Base, the hub's settlement,
+and the token or the payment on Base. **Add token to wallet** puts the token in your
+wallet's list.
+
+## What you can buy
+
+### TAO
+
+A **canonical TAO** token is a share of a vault of TAO on Bittensor. The vault stakes its
+TAO on root, so it earns. The number of tokens does not change: one token is worth more
+TAO with time, as wstETH is worth more ETH. The token does not rebase.
+
+Nobody holds a key to the vault. Its account is a hash that no key of any signature
+scheme can sign for, so not even a quantum computer can take it. Only the hub moves it.
+
+### A subnet's alpha token
+
+A subnet's **alpha token** is a share of the alpha that the hub stakes on that subnet.
+One token is worth more alpha with time, and does not rebase. The token's name and
+symbol come from the subnet's on-chain identity: "Chutes" gives `CHUTES`, and a subnet
+without a usable name is `SN64`.
+
+The alpha is staked at the subnet's **index hotkey**: a hotkey without a key. It lends
+its stake weight to up to ten of the subnet's validators with the highest dividends,
+by a fixed rule that nobody chooses. Its take is zero.
+
+The hub opens a market by itself for each subnet that is at least seven days old and
+has at least 1,000 TAO in its pool. A market is in one of three states:
+
+| State | What you can do |
+| --- | --- |
+| Open | Buy and sell. |
+| Sales only | Sell. The subnet's pool became too thin, or root held the subnet back. |
+| Dissolved | Sell. The subnet was dissolved: its stake was paid out in TAO, and each token gets its part of that TAO. |
+
+Each market has a cap: a fifth of the alpha in the subnet's pool when it opened.
+
+### A validator basket
+
+A **validator basket** gives you what a root staker earns, without a Bittensor account.
+Each validator on root has its own basket, and the hub opens it by itself: it stakes all
+of the basket's TAO at that one validator.
+
+- **Name.** "beta" and the validator's on-chain identity. The symbol is `beta` and up to
+  six capitals of that name: the basket of "Taostats" is `betaTAOSTA`. A validator
+  without an identity is named after its hotkey.
+- **Earn.** The number of tokens stands still, and one token is worth more TAO as the
+  stake earns. What the stake earns is claimed and restaked, and enters the token's
+  worth evenly over one day. So nobody can buy just before a claim and take a part of
+  what the earlier holders earned.
+- **Sell.** Selling burns the tokens. The hub unstakes their part and pays you the
+  stablecoin, TAO or tUSD.
+- **Sales only.** A basket takes purchases while its validator is on root. When the
+  validator leaves root, or root holds it back, the basket takes sales only. Holders
+  can always sell.
+- **A new hotkey.** A validator that swaps its hotkey keeps its place on root. The basket
+  follows the new hotkey, and nothing is lost.
+
+A basket trades only for the stablecoin, TAO or tUSD. To move from a basket to a subnet's
+token, sell for TAO, then buy: two orders.
+
+Each basket has a cap of 100,000 TAO, and Base has a cap on what one basket's tokens on
+it are worth (see [limits](#limits)).
+
+### Credits
+
+A credits order pays a subnet's [service](/docs/guides/services) for you, in one
+transaction on Bittensor: the hub mints tUSD, buys TAO, buys the subnet's alpha and burns
+it, and books the [gamma](/docs/guides/gamma) at the service for your address. If one
+part fails, all of it is undone, and the stablecoin returns to you.
+
+The credit belongs to your address **on the chain that you paid on**. You then sign
+your requests to the service with the same wallet. See
+[for a service that takes credits](#for-a-service-that-takes-credits).
+
+### tUSD or TAO on Bittensor
+
+An order can deliver tUSD or TAO to an account on Bittensor instead of a token on Base.
+Choose **tUSD**, or TAO with a Bittensor account as the recipient.
+
+## Selling
+
+Choose **Sell** on the swap page, or call `sell` on the token contract. The token burns,
+and the hub pays you the stablecoin. A basket can also be sold for TAO or tUSD.
+
+You choose the stablecoin that you are paid in, USDC or USDS. An address can also set
+the coin for every payment to it, with `Vault.setPayoutToken`.
+
+The vault releases a limited amount of stablecoin in a period of time. A large payment
+can arrive in parts: the first part at once, and the rest later. The swap page shows
+what is still owed and has a button to collect it. Anyone can call
+`Portal.claim(address, coin)`, and the stablecoin goes only to the address that is owed.
+
+## From Bittensor
+
+An account on Bittensor can pay TAO or tUSD and receive the stablecoin, TAO, an alpha
+token or a basket token on Base, with one call:
+[`Rails.bridge_out`](/docs/tx/bridge-out). The call fails as a whole if it would deliver
+less than its minimum. The hub queues the answer, and the token or the stablecoin
+arrives on Base about a minute later.
+
+## Fees and prices
+
+- **The bridge takes no fee.** You pay the gas of your own transaction on Base. The
+  protocol pays to carry every message, both ways, refunds included.
+- **The pool's fee.** A trade between tUSD and TAO pays the canonical pool's fee: 0.3%
+  and a variable part that grows with volatility. It goes to the pool's liquidity
+  providers.
+- **The subnet's pool.** A trade of alpha goes through the subnet's own pool, as any
+  stake does.
+- **Your minimum.** Each order carries the least that you accept and a deadline. If the
+  hub would deliver less, or sees the order after its deadline, it refunds the order.
+
+## Refunds
+
+A refund returns what you paid, in full: the stablecoin that you deposited, or the
+tokens that you sold. The hub refunds an order when:
+
+- it would deliver less than your minimum, or arrives after its deadline;
+- it does not fit the [limits](#limits);
+- the market or the basket takes sales only, or does not exist;
+- the pool or the subnet is switched off;
+- the payer is not on the allowlist, while there is one.
+
+The swap page shows the reason.
+
+## Limits
+
+Base has limits in dollars on what the bridge carries. They start tight and root
+raises them later.
+
+| Limit | First value | What it bounds |
+| --- | --- | --- |
+| Least deposit | 5 dollars | One deposit. The protocol pays to carry it, so it must be worth carrying. |
+| One message | 2,000 dollars | One deposit, one sale, one payment from Bittensor. |
+| The chain, per hour | 5,000 dollars | All orders of the chain, each way. |
+| A subnet, per hour | 2,000 dollars | The orders that buy or sell one subnet's token or credits, each way. |
+| A basket, per hour | 2,000 dollars | The orders that buy or sell one basket, each way. |
+| A basket on the chain | 25,000 dollars | What one basket's tokens on Base are worth. |
+| Escrow | 50,000 dollars | The stablecoin that the vault on Base holds. |
+
+An hourly limit refills evenly over one hour. The portal refuses a deposit that does
+not fit before it takes your stablecoin, and the swap page says so first. The hub checks
+every order again, and refunds one that does not fit.
+
+The portal also takes an order only while the hub has room to answer it: an **order
+slot**. Without one, a deposit fails at once and nothing leaves your wallet. Try again
+a little later.
+
+## Is it safe
+
+- **One canonical token for each asset.** The hub keeps the registry of the canonical
+  tokens on each chain (`Rails.Tokens`). A token with the same name at another address
+  is a copy. The swap page uses only the registry.
+- **Nobody holds the funds.** The vault on Base cannot be upgraded, and the portal can
+  only release stablecoin within a rate limit. On Bittensor, the vaults of TAO, of the
+  subnets and of the baskets are accounts without a key.
+- **The validators decide, not the relayers.** An order settles only when the threshold
+  of bridge validators attested it, and an answer is valid on Base only with their
+  signatures. A relayer can only deliver.
+- **Limits bound a fault.** Even if the threshold of validators were wrong, the limits
+  of the chain and the vault's rate limit bound what could move in an hour.
+- **Pause.** A guardian can pause the hub, the portal and the vault. It cannot resume
+  or move funds. The contracts' owner is a 48-hour timelock behind a multisig.
+
+## For a service that takes credits
+
+A credits order spends gamma at your service for the payer. The payer is an address on
+the chain that it paid on: the chain id and the address together, `evm:8453:0x…` for
+Base. Keep one account for each such pair. The same address on another chain is another
+payer: a contract wallet at an address on one chain says nothing about who controls
+that address on another.
+
+Read a purchase in either way:
+
+- the storage `SubtensorModule.GammaSpentByPayer(netuid, service, payer)`: a total that
+  only grows;
+- the event `SubtensorModule.GammaSpentV2`, with the payer, the origin chain and the
+  order's number.
+
+Credit the payer from finalized blocks. Use the total to check that you missed no event.
+
+A spend by a hotkey still emits `GammaSpent`, and now also `GammaSpentV2` with the hotkey
+as the payer. Credit a hotkey from one of the two, not from both.
+
+The payer then signs its requests to you with the wallet that paid. See
+[payers on another chain](/docs/guides/signed-requests#payers-on-another-chain-btauth1-evm)
+for the request format, how to verify a key, and how to verify a contract wallet
+(ERC-1271 on the payer's chain, and EIP-6492 for a wallet that is not deployed yet).
+
+## For developers
+
+The hub's runtime API `RailsApi` serves wallets and integrators: `quote_order` and
+`quote_bridge_out` (what an order would deliver now), `markets` and `baskets` (what a
+bridge lists, and in which state), `alpha_rate`, `basket_rate` and `tao_vault` (what a
+token is worth), `bridge_limits` and `bridge_limit_available`, and `relayable` (the
+hub's signed messages, ready for Base). How each order settled is in the storage
+`Rails.Receipts`.
+
+The [design document](/docs/design/canonical-rails) says how each part works.
+[Operate the bridge](/docs/guides/bridge-operations) is for the team that runs it, and
+[run a bridge validator](/docs/guides/bridge-validators) is for validator node operators.

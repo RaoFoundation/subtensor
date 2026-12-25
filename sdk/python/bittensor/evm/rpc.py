@@ -56,7 +56,10 @@ class EvmRpc:
             {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params or []}
         ).encode()
         request = urllib.request.Request(
-            self.url, data=body, headers={"Content-Type": "application/json"}
+            self.url,
+            data=body,
+            # Public endpoints refuse the default `Python-urllib` agent.
+            headers={"Content-Type": "application/json", "User-Agent": "bittensor-sdk/1"},
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:

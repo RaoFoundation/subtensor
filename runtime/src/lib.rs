@@ -40,7 +40,9 @@ use frame_support::{
     dispatch::{DispatchErrorWithPostInfo, DispatchResult, PostDispatchInfo},
     genesis_builder_helper::{build_state, get_preset},
     pallet_prelude::Get,
-    traits::{Contains, InsideBoth, LinearStoragePrice, fungible::HoldConsideration},
+    traits::{
+        Contains, EitherOfDiverse, InsideBoth, LinearStoragePrice, fungible::HoldConsideration,
+    },
 };
 use frame_system::{EnsureRoot, EnsureRootWithSuccess, EnsureSigned};
 use pallet_commitments::{CanCommit, OnMetadataCommitment};
@@ -294,6 +296,12 @@ impl frame_system::offchain::CreateBare<pallet_drand::Call<Runtime>> for Runtime
     }
 }
 
+impl frame_system::offchain::CreateBare<pallet_rails::Call<Runtime>> for Runtime {
+    fn create_bare(call: Self::RuntimeCall) -> Self::Extrinsic {
+        UncheckedExtrinsic::new_bare(call)
+    }
+}
+
 // Subtensor module
 pub use pallet_scheduler;
 pub use pallet_subtensor;
@@ -347,7 +355,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 602,
+    spec_version: 603,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -404,7 +412,16 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
         old: &AccountId,
         new: &AccountId,
     ) -> Result<Weight, pallet_subtensor::DestinationHoldsLendingPositions> {
-        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_coldkey_swap(old, new)
+        let weight =
+            <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_coldkey_swap(old, new)?;
+        // The tUSD of the coldkey and its shares in the tUSD/TAO pool follow it too: a
+        // swap after a theft would otherwise leave them to the old key.
+        let accounts = pallet_tusd::Pallet::<Runtime>::rekey(old, new);
+        let positions = pallet_liquidity_book::Pallet::<Runtime>::rekey(old, new);
+        let touched = accounts.saturating_add(positions.saturating_mul(2));
+        Ok(weight.saturating_add(
+            <Runtime as frame_system::Config>::DbWeight::get().reads_writes(touched, touched),
+        ))
     }
 
     fn coldkey_swap_weight(budget: Weight) -> Weight {
@@ -562,7 +579,18 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
     ) {
         <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_root_stake_hotkey_swap(
             coldkey, old_hotkey, new_hotkey,
-        )
+        );
+        // A validator basket of the rails follows its validator's new hotkey in the same
+        // swap.
+        pallet_rails::Pallet::<Runtime>::on_root_hotkey_swap(coldkey, old_hotkey, new_hotkey);
+    }
+
+    fn on_root_slot_swap(old_hotkey: &AccountId, new_hotkey: &AccountId) {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_root_slot_swap(
+            old_hotkey, new_hotkey,
+        );
+        // A blocked validator stays blocked under its new hotkey, however it swaps.
+        pallet_rails::Pallet::<Runtime>::on_root_slot_swap(old_hotkey, new_hotkey);
     }
 
     fn on_lock_change(coldkey: &AccountId, netuid: NetUid, hotkey: &AccountId) {
@@ -2324,6 +2352,90 @@ impl pallet_limit_orders::Config for Runtime {
     type LinkedOutputTtl = LimitOrdersLinkedOutputTtl;
 }
 
+parameter_types! {
+    /// An account holds no tUSD or at least a cent.
+    pub const TusdMinBalance: TusdBalance = TusdBalance::new(10_000_000);
+    pub const LiquidityBookPalletId: PalletId = PalletId(*b"bt/lbook");
+    /// Two bins differ in price by 0.2%: 0.3% of base fee covers a step and a half.
+    pub const LiquidityBookBinStep: u16 = 20;
+    /// One swap moves the price at most 64 bins, some 13.6%.
+    pub const LiquidityBookMaxBinsPerSwap: u32 = 64;
+    /// 1,024 bins span a factor of some 7.7 around the price.
+    pub const LiquidityBookMaxBins: u32 = 1_024;
+    pub const LiquidityBookMaxBinsPerCall: u32 = 64;
+    /// The pool's time-weighted price covers an hour.
+    pub const LiquidityBookTwapPeriod: u32 = prod_or_fast!(300, 20);
+    pub const RailsPalletId: PalletId = PalletId(*b"bt/rails");
+    pub const RailsMaxOutbox: u32 = 1_024;
+    /// Anyone can defer a message that has been at the head of a queue for an hour.
+    /// The hub's domain in Hyperlane's messages: Bittensor's EVM chain id, as Hyperlane
+    /// names the chain.
+    pub const RailsHubDomain: u32 = 964;
+    pub const RailsMaxAttestationsPerBlock: u32 = 256;
+    pub const RailsReceiptsKept: u64 = 100_000;
+    /// The windows of a chain's hourly rates refill over an hour.
+    pub const RailsLimitPeriod: u32 = prod_or_fast!(300, 40);
+    /// A day: a validator basket is rebalanced at most once in it, and what a harvest
+    /// stakes enters the basket's index over it.
+    pub const RailsBasketPeriod: u32 = prod_or_fast!(7_200, 60);
+    /// A harvest at a validator of a basket's list brings at least 0.1 TAO. A claim of
+    /// the staking pallet pays nothing for the parts of what the claimant earned that
+    /// are too small to sell (`BasketClaimSliceDustTao`, 0.0001 TAO for each subnet
+    /// position of the validator's fund). On mainnet's state of 2 December 2026, a
+    /// claim of 0.02 TAO at one of the nine largest root validators left 6% to 22% of
+    /// it in the validator's fund, and a claim of 0.1 TAO left 0.2% to 2.4%.
+    pub const RailsMinHarvest: TaoBalance = TaoBalance::new(100_000_000);
+}
+
+/// Root, or the guardian account that root named: may pause the rails and nothing else.
+pub type RailsPauseOrigin =
+    EitherOfDiverse<EnsureRoot<AccountId>, pallet_rails::EnsureGuardian<Runtime>>;
+
+impl pallet_tusd::Config for Runtime {
+    type AdminOrigin = EnsureRoot<AccountId>;
+    type PauseOrigin = RailsPauseOrigin;
+    type MinBalance = TusdMinBalance;
+    type WeightInfo = pallet_tusd::weights::SubstrateWeight<Runtime>;
+}
+
+/// The root-fed TAO/USD price that gamma mints at, while it is fresh.
+pub struct RootTaoUsdOracle;
+impl pallet_liquidity_book::TaoUsdOracle for RootTaoUsdOracle {
+    fn tao_usd_price() -> Option<u64> {
+        SubtensorModule::mint_tao_usd_price(SubtensorModule::get_current_block_as_u64()).ok()
+    }
+}
+
+impl pallet_liquidity_book::Config for Runtime {
+    type Currency = Balances;
+    type AdminOrigin = EnsureRoot<AccountId>;
+    type PauseOrigin = RailsPauseOrigin;
+    type PriceOracle = RootTaoUsdOracle;
+    type PalletId = LiquidityBookPalletId;
+    type BinStep = LiquidityBookBinStep;
+    type MaxBinsPerSwap = LiquidityBookMaxBinsPerSwap;
+    type MaxBins = LiquidityBookMaxBins;
+    type MaxBinsPerCall = LiquidityBookMaxBinsPerCall;
+    type TwapPeriod = LiquidityBookTwapPeriod;
+    type WeightInfo = pallet_liquidity_book::weights::SubstrateWeight<Runtime>;
+}
+
+impl pallet_rails::Config for Runtime {
+    type Staking = SubtensorModule;
+    type Time = Timestamp;
+    type AdminOrigin = EnsureRoot<AccountId>;
+    type PauseOrigin = RailsPauseOrigin;
+    type PalletId = RailsPalletId;
+    type MaxOutbox = RailsMaxOutbox;
+    type HubDomain = RailsHubDomain;
+    type MaxAttestationsPerBlock = RailsMaxAttestationsPerBlock;
+    type ReceiptsKept = RailsReceiptsKept;
+    type LimitPeriod = RailsLimitPeriod;
+    type BasketPeriod = RailsBasketPeriod;
+    type MinHarvest = RailsMinHarvest;
+    type WeightInfo = pallet_rails::weights::SubstrateWeight<Runtime>;
+}
+
 fn contracts_schedule<T: pallet_contracts::Config>() -> pallet_contracts::Schedule<T> {
     pallet_contracts::Schedule {
         limits: pallet_contracts::Limits {
@@ -2461,6 +2573,9 @@ construct_runtime!(
         PqKeys: pallet_pq_keys = 34,
         Lending: pallet_lending = 35,
         TransactionFeeParameters: subtensor_transaction_fee::transaction_fee_parameters = 36,
+        Tusd: pallet_tusd = 37,
+        LiquidityBook: pallet_liquidity_book = 38,
+        Rails: pallet_rails = 39,
     }
 );
 
@@ -2645,6 +2760,9 @@ mod benches {
         [pallet_hashed_accounts, HashedAccounts]
         [pallet_pq_keys, PqKeys]
         [pallet_lending, Lending]
+        [pallet_tusd, Tusd]
+        [pallet_liquidity_book, LiquidityBook]
+        [pallet_rails, Rails]
     );
 }
 
@@ -3708,6 +3826,134 @@ impl_runtime_apis! {
             _key_owner_proof: sp_consensus_babe::OpaqueKeyOwnershipProof,
         ) -> Option<()> {
             None
+        }
+    }
+
+    impl pallet_liquidity_book::runtime_api::LiquidityBookApi<Block> for Runtime {
+        fn quote_tusd_for_tao(amount: TusdBalance) -> Option<TaoBalance> {
+            LiquidityBook::quote_tusd_for_tao(amount)
+        }
+
+        fn quote_tao_for_tusd(amount: TaoBalance) -> Option<TusdBalance> {
+            LiquidityBook::quote_tao_for_tusd(amount)
+        }
+
+        fn spot_price() -> Option<u64> {
+            LiquidityBook::spot_price()
+        }
+
+        fn twap_price() -> Option<u64> {
+            LiquidityBook::twap_price()
+        }
+    }
+
+    impl pallet_rails::runtime_api::RailsApi<Block, AccountId> for Runtime {
+        fn quote_order(
+            bridge: subtensor_runtime_common::rails::BridgeId,
+            source: pallet_rails::SpokeAsset,
+            amount: u64,
+            destination: pallet_rails::Destination<AccountId>,
+        ) -> Result<u64, sp_runtime::DispatchError> {
+            Rails::quote_order(bridge, source, amount, destination)
+        }
+
+        fn quote_bridge_out(
+            who: AccountId,
+            bridge: subtensor_runtime_common::rails::BridgeId,
+            source: pallet_rails::NativeAsset,
+            amount: u64,
+            destination: pallet_rails::Destination<AccountId>,
+        ) -> Result<u64, sp_runtime::DispatchError> {
+            Rails::quote_bridge_out(&who, bridge, source, amount, destination)
+        }
+
+        fn alpha_rate(netuid: NetUid) -> Option<u128> {
+            Rails::alpha_rate(netuid)
+        }
+
+        fn relayable(
+            bridge: subtensor_runtime_common::rails::BridgeId,
+        ) -> Vec<pallet_rails::transport::Relayable> {
+            Rails::relayable(bridge)
+        }
+
+        fn hub_identity() -> (u32, sp_core::H256, sp_core::H256) {
+            (RailsHubDomain::get(), Rails::hub_sender(), Rails::hook_id())
+        }
+
+        fn bridge_authorities() -> (u32, Vec<sp_core::H160>, u32) {
+            (
+                pallet_rails::AuthorityEpoch::<Runtime>::get(),
+                pallet_rails::BridgeAuthorities::<Runtime>::get().into_inner(),
+                pallet_rails::BridgeThreshold::<Runtime>::get(),
+            )
+        }
+
+        fn bridge_limits(
+            chain: subtensor_runtime_common::rails::OriginChain,
+        ) -> (subtensor_runtime_common::rails::ChainLimits, u64) {
+            Rails::bridge_limits(chain)
+        }
+
+        fn bridge_limit_available(
+            chain: subtensor_runtime_common::rails::OriginChain,
+            netuid: Option<NetUid>,
+            direction: subtensor_runtime_common::rails::Direction,
+        ) -> TusdBalance {
+            Rails::limit_available(chain, netuid, direction)
+        }
+
+        fn chain_escrow(chain: subtensor_runtime_common::rails::OriginChain) -> TusdBalance {
+            Rails::chain_escrow(chain)
+        }
+
+        fn bridge_escrow(
+            netuid: NetUid,
+            chain: subtensor_runtime_common::rails::OriginChain,
+        ) -> subtensor_runtime_common::GammaBalance {
+            pallet_rails::BridgeEscrow::<Runtime>::get(netuid, chain)
+        }
+
+        fn basket_rate(basket: subtensor_runtime_common::rails::BasketId) -> Option<u128> {
+            Rails::basket_rate(basket)
+        }
+
+        fn basket_stakes(
+            basket: subtensor_runtime_common::rails::BasketId,
+        ) -> Vec<(AccountId, TaoBalance)> {
+            Rails::basket_stakes(basket)
+        }
+
+        fn basket_idle(basket: subtensor_runtime_common::rails::BasketId) -> TaoBalance {
+            Rails::basket_idle(basket)
+        }
+
+        fn basket_limit_available(
+            chain: subtensor_runtime_common::rails::OriginChain,
+            basket: subtensor_runtime_common::rails::BasketId,
+            direction: subtensor_runtime_common::rails::Direction,
+        ) -> TusdBalance {
+            Rails::basket_limit_available(chain, basket, direction)
+        }
+
+        fn markets(
+            bridge: subtensor_runtime_common::rails::BridgeId,
+        ) -> Vec<pallet_rails::MarketView> {
+            Rails::markets_of(bridge)
+        }
+
+        fn baskets(
+            bridge: subtensor_runtime_common::rails::BridgeId,
+        ) -> Vec<pallet_rails::BasketView<AccountId>> {
+            Rails::baskets_of(bridge)
+        }
+
+        fn tao_vault() -> (TaoBalance, u64, u128) {
+            (
+                Rails::tao_index().into(),
+                pallet_rails::TaoShares::<Runtime>::get(),
+                Rails::tao_rate(),
+            )
         }
     }
 

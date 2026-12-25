@@ -10,6 +10,7 @@
 !sdk/python/uv.lock
 !.github/scripts/try-runtime-keys-proxy.py.lock
 !sudo/package-lock.json
+!contracts/evm/soldeer.lock
 
 *.ipynb
 
@@ -95,3 +96,4 @@ sdk/python/dist/
 .github/scripts/deploy/proxy_proxy_blob.hex
 .github/scripts/deploy/pending-release.json
 .github/scripts/deploy/deployment-multisig-proposal.hex
+
