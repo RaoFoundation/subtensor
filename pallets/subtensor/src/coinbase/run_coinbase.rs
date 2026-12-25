@@ -110,21 +110,14 @@ impl<T: Config> Pallet<T> {
         let _ = SubnetRootSellTao::<T>::clear(u32::MAX, None);
 
         log::debug!("All subnets: {subnets:?}");
-        log::debug!(
-            "Subnets to emit to: {subnets_to_emit_to:?} ({} of {})",
-            subnets_to_emit_to.len(),
-            subnets.len()
-        );
+        log::debug!("Subnets to emit to: {subnets_to_emit_to:?}");
 
         // --- 3. Get emissions for subnets to emit to
         let (subnet_emissions, total_moving_prices) =
             Self::get_subnet_block_emissions_with_total_price(subnets_to_emit_to, block_emission);
-        log::debug!(
-            "Subnet emissions: {subnet_emissions:?} for {} subnets",
-            subnet_emissions.len()
-        );
+        log::debug!("Subnet emissions: {subnet_emissions:?}");
         let root_sell_flag = Self::root_sell_flag_for_total_price(total_moving_prices);
-        log::debug!("Root sell flag: {root_sell_flag:?}, total price {total_moving_prices:?}");
+        log::debug!("Root sell flag: {root_sell_flag:?}");
 
         // --- 4. Emit to subnets for this block.
         Self::emit_to_subnets(
@@ -719,8 +712,7 @@ impl<T: Config> Pallet<T> {
 
         // Sort by BlockAtRegistration (descending), then by uid (ascending)
         // Recent registration is priority so that we can let older keys expire (get non-immune)
-        triples.sort_by_key(|(block, uid, _)| (core::cmp::Reverse(*block), *uid));
-        log::debug!("owner hotkeys of {netuid:?}: {} registered", triples.len());
+        triples.sort_by(|(b1, u1, _), (b2, u2, _)| b2.cmp(b1).then(u1.cmp(u2)));
 
         // Project to just hotkeys
         let mut owner_hotkeys: Vec<T::AccountId> =
