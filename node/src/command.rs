@@ -180,7 +180,7 @@ pub fn run() -> sc_cli::Result<()> {
                 RemarkBuilder, TransferKeepAliveBuilder, inherent_benchmark_data,
             };
             use frame_benchmarking_cli::{
-                BenchmarkCmd, ExtrinsicFactory, SUBSTRATE_REFERENCE_HARDWARE,
+                BenchmarkCmd, ExtrinsicFactory, GenesisBuilderPolicy, SUBSTRATE_REFERENCE_HARDWARE,
             };
             use node_subtensor_runtime::EXISTENTIAL_DEPOSIT;
             use sc_service::PartialComponents;
@@ -188,6 +188,17 @@ pub fn run() -> sc_cli::Result<()> {
             use sp_runtime::traits::HashingFor;
 
             let runner = cli.create_runner(cmd)?;
+
+            // A runtime from a file that also builds its genesis state needs no client, whose
+            // start compiles the embedded runtime. Otherwise the state comes from the chain spec.
+            if let BenchmarkCmd::Pallet(cmd) = cmd
+                && cmd.runtime.is_some()
+                && matches!(cmd.genesis_builder, Some(GenesisBuilderPolicy::Runtime))
+            {
+                return runner.sync_run(|_| {
+                    cmd.run_with_spec::<HashingFor<Block>, crate::client::HostFunctions>(None)
+                });
+            }
 
             runner.sync_run(|config| {
                 let PartialComponents {

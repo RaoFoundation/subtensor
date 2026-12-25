@@ -26,8 +26,9 @@ shield=false
 topology_audit=false
 plain_release=false
 # Run the Shield suite on the production runtime with its 12 s blocks instead of
-# the same runtime with 2 s blocks.
+# the same runtime with 2 s blocks. The reason is the last path that asks for it.
 shield_12s=false
+shield_12s_reason=""
 
 enable_all() {
   evm=true
@@ -151,24 +152,25 @@ else
       # Shield in the pallet, the node, the SDK, and the suite with its helpers,
       # finality waits and network.
       *shield*|*mlkem*|runtime/src/check_mortality.rs|ts-tests/utils/transactions.ts|ts-tests/configs/zombie_extended.json)
-        shield_12s=true
+        shield_12s_reason=$path
         ;;
       # Block production and finality in the node.
       node/src/consensus/*|node/src/service.rs|node/src/service/*|node/src/conditional_evm_block_import.rs)
-        shield_12s=true
+        shield_12s_reason=$path
         ;;
       # The same in the vendored Polkadot SDK: proposer, consensus clients and
       # primitives, consensus pallets.
       vendor/polkadot-sdk/substrate/client/basic-authorship/*|vendor/polkadot-sdk/substrate/*/consensus/*|vendor/polkadot-sdk/substrate/frame/aura/*|vendor/polkadot-sdk/substrate/frame/babe/*|vendor/polkadot-sdk/substrate/frame/grandpa/*|vendor/polkadot-sdk/substrate/frame/timestamp/*)
-        shield_12s=true
+        shield_12s_reason=$path
         ;;
       # Block time and consensus configuration. Most runtime changes edit these
       # files elsewhere, for example to raise spec_version.
       runtime/src/lib.rs|common/src/lib.rs)
-        ! touches_block_timing "$path" || shield_12s=true
+        ! touches_block_timing "$path" || shield_12s_reason=$path
         ;;
     esac
   done
+  [[ -z "$shield_12s_reason" ]] || shield_12s=true
 fi
 
 e2e=false
@@ -188,4 +190,5 @@ fi
   echo "topology_audit=$topology_audit"
   echo "plain_release=$plain_release"
   echo "shield_12s=$shield_12s"
+  echo "shield_12s_reason=$shield_12s_reason"
 } >> "$output_file"

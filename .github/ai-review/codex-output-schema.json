@@ -217,7 +217,7 @@
           },
           "note": {
             "type": "string",
-            "description": "The evidence in one sentence."
+            "description": "The evidence in one sentence. If somebody answered in the thread: why that does or does not settle it."
           }
         }
       }

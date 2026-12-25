@@ -12,7 +12,8 @@ The review threads on GitHub are the only memory, see threads.py:
     its thread is open, or after somebody with write access closed it, unless it is
     CRITICAL or HIGH now and the thread is less serious. Then the new one replaces it.
   - When the problem is gone, or an answer showed that it never was one, the review says
-    so in the thread and closes it.
+    so in the thread and closes it. If the finding stays although somebody answered, it
+    says why, once per answer.
   - A thread that somebody without write access closed is opened again as a new one.
   - The check is red if a CRITICAL or HIGH thread is open at the end. If a thread
     cannot be opened or closed, the commit does not count as reviewed.
@@ -31,7 +32,8 @@ Usage:
     --pr 2668 --repo RaoFoundation/subtensor --commit-sha <sha> --base-ref main \
     --input /tmp/ai-review-result
 
-The input directory holds review.json, unless MODE is none, and pr-files.json.
+The input directory holds review.json, unless MODE is none, and pr-files.json and
+review-threads.json as the review saw them.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ from pathlib import Path
 from typing import Any
 
 from scope import MARKER_RE, last_run
-from threads import BLOCKING, BOT, SEVERITIES, close_thread, gh, newest_threads, read_threads
+from threads import BLOCKING, BOT, SEVERITIES, close_thread, gh, newest_threads, read_threads, reply
 
 RANK = {severity: n for n, severity in enumerate(SEVERITIES)}
 SUMMARY_MARKER = "<!-- ai-review:summary -->"
@@ -307,6 +309,9 @@ def main() -> int:
     # What does the review say about its open threads?
     notes = [f"- 🤝 Closed by {t['closed_by']}, still in the code: [{t['title']}]({t['url']})"
              for t in decided.values()]
+    seen_file = args.input / "review-threads.json"
+    seen = json.loads(seen_file.read_text()) if seen_file.exists() else []
+    last_seen = {t["number"]: t["comments"][-1] for t in seen}
     closed = []
     failed = False
     for entry in doc["open_threads"]:
@@ -321,6 +326,13 @@ def main() -> int:
                 else:
                     failed = True
                     label += ", but the thread could not be closed and still counts. The next round tries again"
+            # An answer that came during the review has not been read yet.
+            elif (entry["status"] == "still_there" and t["answered"]
+                  and last_seen.get(t["number"]) == t["comments"][-1]):
+                try:
+                    reply(args.repo, args.pr, t, f"The finding stays. {entry['note']}")
+                except RuntimeError as e:  # nobody has answered then, so the next round does
+                    print(f"::warning::no reply in {t['url']}: {e}", file=sys.stderr)
             notes.append(f"- {label}: [{t['title']}]({t['url']}) — {one_line(entry['note'], 500)}")
     for t in threads:
         if t["open"] and t["resolved"] and t not in closed:

@@ -32,7 +32,7 @@ pub use overhead::{
 	remark_builder::{DynamicRemarkBuilder, SubstrateRemarkBuilder},
 	OpaqueBlock, OverheadCmd,
 };
-pub use pallet::PalletCmd;
+pub use pallet::{GenesisBuilderPolicy, PalletCmd};
 pub use sc_service::BasePath;
 pub use storage::StorageCmd;
 
