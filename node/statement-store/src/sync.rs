@@ -1,10 +1,8 @@
 //! Millisecond Negentropy range-based set reconciliation and body fetch wire protocol.
 
-use crate::{
-    Store,
-    negentropy::{Id, Negentropy, NegentropyStorageVector},
-};
+use crate::Store;
 use codec::{Decode, DecodeAll, Encode};
+use negentropy::{Id, Negentropy, NegentropyStorageVector};
 use subtensor_statement::Hash;
 
 /// Maximum Negentropy frame size in bytes (64 KiB).
@@ -209,7 +207,7 @@ pub fn handle_request_with_limit(
 
 /// Initiator session over one inclusive `[min, max]` composite range.
 pub struct RangeSession {
-    neg: Negentropy<'static>,
+    neg: Negentropy<'static, NegentropyStorageVector>,
     rounds: usize,
     stagnant_rounds: usize,
 }

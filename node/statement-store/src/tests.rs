@@ -8,8 +8,8 @@
 use crate::{
     Chain, ChainError, ChainSnapshot, Config, SUBSCRIBER_QUEUE_CAP, Store,
     sync::{
-        BuildStorageError, MAX_RANGE_SPLITS, RangeSession, SyncRequest, SyncResponse,
-        full_time_range, handle_request, handle_request_with_limit, split_sync_range,
+        BuildStorageError, MAX_FETCH_HASHES, MAX_RANGE_SPLITS, RangeSession, SyncRequest,
+        SyncResponse, full_time_range, handle_request, handle_request_with_limit, split_sync_range,
     },
 };
 use codec::{DecodeAll, Encode};
@@ -891,7 +891,8 @@ fn negentropy_per_round_sync_transfers_same_millisecond_statements() {
     let now = 1_800_000_000_000u64;
 
     let mut expected = HashSet::new();
-    for i in 0..100u32 {
+    // More ids than fit in one reply frame.
+    for i in 0..3_000u32 {
         let raw = make_stmt(
             &chain.genesis,
             &pair,
@@ -927,18 +928,23 @@ fn negentropy_per_round_sync_transfers_same_millisecond_statements() {
         }
     }
     assert_eq!(learned.len(), expected.len());
-    let fetch_req = SyncRequest::Fetch { hashes: learned }.encode();
-    let raw_fetch = handle_request(&store1, &fetch_req).unwrap();
-    let SyncResponse::Fetch { items } =
-        SyncResponse::decode_all(&mut raw_fetch.as_slice()).unwrap()
-    else {
-        panic!("expected fetch reply");
-    };
-    for raw in items.into_iter().flatten() {
-        assert_eq!(
-            store2.submit_bytes_at(raw, StatementSource::Sync, now),
-            SubmitResult::New
-        );
+    for hashes in learned.chunks(MAX_FETCH_HASHES) {
+        let req = SyncRequest::Fetch {
+            hashes: hashes.to_vec(),
+        }
+        .encode();
+        let raw_resp = handle_request(&store1, &req).unwrap();
+        let SyncResponse::Fetch { items } =
+            SyncResponse::decode_all(&mut raw_resp.as_slice()).unwrap()
+        else {
+            panic!("expected fetch reply");
+        };
+        for raw in items.into_iter().flatten() {
+            assert_eq!(
+                store2.submit_bytes_at(raw, StatementSource::Sync, now),
+                SubmitResult::New
+            );
+        }
     }
     for id in expected {
         assert!(store2.has_statement_id(&id));
@@ -1342,34 +1348,6 @@ fn read_scan_cap_sets_truncated_on_empty_page() {
     assert!(page.statements.is_empty());
     assert!(page.truncated);
     assert!(page.next_cursor.is_some());
-}
-
-#[test]
-fn negentropy_rejects_malformed_and_oversized_peer_frames() {
-    use crate::negentropy::{Error as NegError, Id, Negentropy, NegentropyStorageVector};
-
-    let mut storage = NegentropyStorageVector::new();
-    storage
-        .insert(1_000, Id::from_byte_array([0x11; 32]))
-        .unwrap();
-    storage.seal().unwrap();
-
-    let mut neg = Negentropy::borrowed(&storage, 64 * 1024).unwrap();
-    assert_eq!(neg.reconcile(&[]), Err(NegError::ParseEndsPrematurely));
-    assert_eq!(neg.reconcile(&[0x60]), Err(NegError::BadProtocolVersion));
-    // Valid version + bound(ts=0, id_len=0) + Mode::IdList(2) + huge varint count claiming 2^30 IDs.
-    let huge_count = vec![0x61, 0x00, 0x00, 0x02, 0x84, 0x80, 0x80, 0x80, 0x00];
-    assert_eq!(
-        neg.reconcile(&huge_count),
-        Err(NegError::ParseEndsPrematurely)
-    );
-    // Bound id_len = 33 (> ID_SIZE) rejected.
-    assert_eq!(neg.reconcile(&[0x61, 0x00, 33]), Err(NegError::IdTooLong));
-    // Unknown mode = 9 rejected.
-    assert_eq!(
-        neg.reconcile(&[0x61, 0x00, 0x00, 0x09]),
-        Err(NegError::UnexpectedMode)
-    );
 }
 
 #[test]

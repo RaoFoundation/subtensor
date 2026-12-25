@@ -9273,6 +9273,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "negentropy"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd6f12461d14b5768028d39fab3cdfbcefb0bc7f09e95f413a00b6fdedcc9c2d"
+
+[[package]]
 name = "netlink-packet-core"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -20251,6 +20257,7 @@ version = "0.1.0"
 dependencies = [
  "jsonrpsee",
  "log",
+ "negentropy",
  "parity-db",
  "parity-scale-codec",
  "parking_lot 0.12.5",

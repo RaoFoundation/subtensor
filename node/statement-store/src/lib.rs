@@ -1,6 +1,5 @@
 //! Disk-backed, chain-gated Subtensor statement store.
 
-pub mod negentropy;
 pub mod rpc;
 pub mod sync;
 #[cfg(test)]
