@@ -51,7 +51,12 @@
                         "suites/zombienet_staking/00-add-stake.test.ts",
                         "suites/zombienet_staking/01-add-stake-limit.test.ts",
                         "suites/zombienet_staking/02.02-claim-root.test.ts",
-                        "suites/zombienet_staking/04-remove-stake.test.ts",
+                        "suites/zombienet_staking/04-remove-stake.test.ts"
+                    ]
+                },
+                {
+                    "name": "zombienet_staking_e",
+                    "files": [
                         "suites/zombienet_staking/05-remove-stake-full-limit.test.ts",
                         "suites/zombienet_staking/10-unstake-all.test.ts",
                         "suites/zombienet_staking/11-unstake-all-alpha.test.ts"
