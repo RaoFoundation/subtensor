@@ -42,7 +42,7 @@ Subnet spaces evaluate rules against that subnet; the general space evaluates ac
 
 - `messaging_spaces()` returns all live spaces (`netuid`, `id`, `owner`, `channels`, `moderators`).
 - `messaging_can_sign(author, signer)` returns `true` when `pallet_pq_keys::is_ec_allowed(signer)` holds and either `author == signer` or `signer` is a zero-delay `ProxyType::Messaging` proxy of `author`.
-- `messaging_budget(account)` returns `0` when the account has neither at least `0.1 TAO` staked nor a registered neuron, and otherwise `max(stake_bytes, neuron_floor).min(64 MiB)` with `256 KiB / TAO` and a `1 MiB` floor for registered neurons (bounding stake valuation to at most 256 `(hotkey, netuid)` reads).
+- `messaging_budget(account)` returns `16 MiB` when the account holds and stakes at least `0.1 TAO` together (deposits included) or is a registered neuron, and `0` otherwise (bounding stake valuation to at most 256 `(hotkey, netuid)` reads).
 - `messaging_can_post(account, netuid, channel_id)` evaluates the channel's `PostRule`.
 
 ## Statements
@@ -84,9 +84,9 @@ struct Statement {
 
 ### Retention, quotas, and moderation
 
-Full nodes reconcile and enforce quotas over a 30-day active window (`RETENTION_SECS = 2_592_000`) with 60 seconds of allowed clock skew. Local `statement_submit` requires `|time / 1000 - now| <= 60 s`; network gossip and sync accept `[now - 30 d, now + 60 s]` strictly above any local disk horizon. Nodes may retain statements longer locally via `--statement-retention-days` (`>= 30`) or permanently via `--statement-archive`.
+Full nodes reconcile and enforce quotas over a 30-day active window (`RETENTION_SECS = 2_592_000`) with 60 seconds of allowed clock skew. Local `statement_submit` requires `|time / 1000 - now| <= 60 s`; network gossip and sync accept `[now - 30 d, now + 60 s]`. Nodes may retain statements longer locally via `--statement-retention-days` (`>= 30`) or permanently via `--statement-archive`.
 
-Each stored statement is charged `encoded_len + 256` bytes. Within the 30-day window, statements under an account's quota are ordered with slotted (`channel.is_some()`) statements before unslotted statements, and newest-first by `(time, hash)` within each group. A statement is retained while the bytes strictly before it total less than `messaging_budget(author)`. Slotted private statements keep only the highest `(time, hash)` per `(author, scope, channel)`.
+Each stored statement is charged `encoded_len + 256` bytes. Within the 30-day window, statements under an account's quota are ordered with slotted (`channel.is_some()`) statements before unslotted statements, and newest-first by `(time, hash)` within each group. A statement is retained while the bytes strictly before it total less than `messaging_budget(author)`, or less than the node's per-account cap while its store is full. An account that loses its budget cannot publish, but its statements stay until they expire or a full store deletes them. Slotted private statements keep only the highest `(time, hash)` per `(author, scope, channel)`.
 
 Active moderators of a public space post canonical `SCALE(ModAction)` under `Scope::Moderation { space }`, sharing a `1 MiB` per-space moderation quota and shared `(space, channel)` slots:
 
@@ -137,8 +137,7 @@ Higher-level client features build on `Scope::Public` and `Scope::Private` witho
 | `CLOCK_SKEW_SECS` | 60 s |
 | `MAX_MESSAGE_SIZE` / `MAX_RECORD_SIZE` | 16 KiB / 64 KiB (+256 B overhead) |
 | `MESSAGING_MIN_STAKE` | 0.1 TAO |
-| `MESSAGING_BUDGET_PER_TAO` / `MESSAGING_BUDGET_CAP` | 256 KiB / 64 MiB |
-| `MESSAGING_BUDGET_NEURON` | 1 MiB |
+| `MESSAGING_BUDGET` | 16 MiB per account |
 | `SPACE_MOD_BUDGET` | 1 MiB per space |
 | `DEFAULT_MAX_STORE_BYTES` | 16 GiB |
 | `MAX_CHANNELS` / `MAX_MODERATORS` | 32 / 16 |

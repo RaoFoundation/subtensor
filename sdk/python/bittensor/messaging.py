@@ -36,12 +36,12 @@ _SIGNER_CACHE_TTL_S = 60.0
 
 _REFUSAL_HINTS: dict[str, str] = {
     "outOfWindow": "timestamp outside node clock skew or retention window",
-    "unauthorized": "signer not authorized, account below stake floor, or PostRule failed",
+    "unauthorized": "signer not authorized, account without a messaging budget, or PostRule failed",
     "removed": "message was removed by a space moderator",
     "banned": "author is banned in this space",
     "superseded": "a newer statement already occupies this replacement slot",
-    "budgetExceeded": "account byte quota exceeded; stake more TAO or let older messages age out",
-    "rateLimited": "local ingress rate limit reached; retry shortly",
+    "budgetExceeded": "account byte quota exceeded; let older messages age out",
+    "rateLimited": "node rate limit reached; retry later",
     "malformed": "invalid statement encoding, size limit exceeded, or bad signature",
     "internalError": "node statement store reported an internal error",
 }
@@ -439,7 +439,6 @@ class StatementStatus:
     retention_ms: int
     max_store_bytes: int
     global_bytes: int
-    disk_horizon_ms: int
     caught_up: bool
     account: Optional[AccountStatus] = None
 
@@ -451,7 +450,6 @@ class StatementStatus:
             retention_ms=int(value["retentionMs"]),
             max_store_bytes=int(value["maxStoreBytes"]),
             global_bytes=int(value["globalBytes"]),
-            disk_horizon_ms=int(value["diskHorizonMs"]),
             caught_up=bool(value["caughtUp"]),
             account=AccountStatus.from_rpc(acc) if isinstance(acc, dict) else None,
         )

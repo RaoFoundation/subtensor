@@ -229,7 +229,6 @@ def test_btcli_msg_commands_and_escaping(monkeypatch, tmp_path):
                 retention_ms=30 * 86_400_000,
                 max_store_bytes=16 * 1024**3,
                 global_bytes=1024,
-                disk_horizon_ms=0,
                 caught_up=True,
                 account=AccountStatus(512, 262_144, 261_632, 262_144) if account else None,
             )

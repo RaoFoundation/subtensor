@@ -87,7 +87,6 @@ export interface StatementStatus {
   retentionMs: number
   maxStoreBytes: number
   globalBytes: number
-  diskHorizonMs: number
   caughtUp: boolean
   account: AccountStatus | null
 }
@@ -206,12 +205,12 @@ export interface MessagingHostClient {
 
 const REFUSAL_HINTS: Record<string, string> = {
   outOfWindow: 'timestamp outside node clock skew or retention window',
-  unauthorized: 'signer not authorized, account below stake floor, or PostRule failed',
+  unauthorized: 'signer not authorized, account without a messaging budget, or PostRule failed',
   removed: 'message was removed by a space moderator',
   banned: 'author is banned in this space',
   superseded: 'a newer statement already occupies this replacement slot',
-  budgetExceeded: 'account byte quota exceeded; stake more TAO or let older messages age out',
-  rateLimited: 'local ingress rate limit reached; retry shortly',
+  budgetExceeded: 'account byte quota exceeded; let older messages age out',
+  rateLimited: 'node rate limit reached; retry later',
   malformed: 'invalid statement encoding, size limit exceeded, or bad signature',
   internalError: 'node statement store reported an internal error',
 }
@@ -550,7 +549,6 @@ function parseStatementStatus(raw: unknown): StatementStatus {
     retentionMs: Number(obj.retentionMs ?? 0),
     maxStoreBytes: Number(obj.maxStoreBytes ?? 0),
     globalBytes: Number(obj.globalBytes ?? 0),
-    diskHorizonMs: Number(obj.diskHorizonMs ?? 0),
     caughtUp: Boolean(obj.caughtUp),
     account: acc
       ? {

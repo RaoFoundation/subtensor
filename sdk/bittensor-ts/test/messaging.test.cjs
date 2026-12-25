@@ -46,7 +46,6 @@ test('TS messaging: proxy DM, private groups, moderation, and live subscriptions
           retentionMs: 2592000000,
           maxStoreBytes: 17179869184,
           globalBytes: 1024,
-          diskHorizonMs: 0,
           caughtUp: true,
           account: { usedBytes: 512, budgetBytes: 262144, remainingBytes: 261632, tokenBucketBytes: 262144 },
         }

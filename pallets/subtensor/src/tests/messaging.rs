@@ -7,7 +7,7 @@ use super::leasing::{setup_crowdloan, setup_leased_network};
 use super::mock::*;
 use crate::utils::messaging::{MessagingChannel, MessagingSpaceConfig, PostRule};
 use crate::*;
-use frame_support::{BoundedVec, assert_noop, assert_ok};
+use frame_support::{BoundedVec, assert_noop, assert_ok, traits::ReservableCurrency};
 use frame_system::pallet_prelude::BlockNumberFor;
 use sp_core::{H256, U256, hashing::blake2_256};
 use sp_runtime::Percent;
@@ -154,7 +154,7 @@ fn messaging_owner_of_plain_and_leased_subnets() {
 }
 
 #[test]
-fn messaging_auth_and_units_enforce_post_rules_and_stake_scaling() {
+fn messaging_post_rules_and_budget_follow_stake_and_registration() {
     new_test_ext(1).execute_with(|| {
         add_network(NetUid::ROOT, 1, 0);
         let (owner_hot, owner, moderator) = (U256::from(1), U256::from(2), U256::from(11));
@@ -192,7 +192,7 @@ fn messaging_auth_and_units_enforce_post_rules_and_stake_scaling() {
         permits[uid as usize] = true;
         ValidatorPermit::<Test>::insert(netuid, permits);
 
-        // At price 0.5: 2 alpha = 1 TAO -> 10 units; 20 alpha = 10 TAO -> 100 units.
+        // At price 0.5: 2 alpha = 1 TAO; 20 alpha = 10 TAO.
         SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
             &owner_hot,
             &staker,
@@ -280,35 +280,35 @@ fn messaging_auth_and_units_enforce_post_rules_and_stake_scaling() {
             4,
         ));
 
-        // Budgets (256 KiB / TAO with 256 KiB floor at >= 0.1 TAO, 1 MiB neuron floor, 0 unstaked).
-        assert_eq!(
-            SubtensorModule::messaging_budget(&staker),
-            MESSAGING_BUDGET_PER_TAO
-        );
-        assert_eq!(
-            SubtensorModule::messaging_budget(&whale),
-            10 * MESSAGING_BUDGET_PER_TAO
-        );
-        assert_eq!(
-            SubtensorModule::messaging_budget(&outsider),
-            3 * MESSAGING_BUDGET_PER_TAO
-        );
-        assert_eq!(
-            SubtensorModule::messaging_budget(&neuron),
-            MESSAGING_BUDGET_NEURON
-        );
-        // Small staker (0.1 TAO = 0.2 alpha at price 0.5) gets linear 0.1 * 256 KiB.
+        // Every eligible account gets the same budget: any stake >= 0.1 TAO, or a registered neuron.
+        let bare_neuron = U256::from(8);
+        register_ok_neuron(netuid, bare_neuron, U256::from(9), 0);
+        for account in [staker, whale, outsider, bare_neuron] {
+            assert_eq!(
+                SubtensorModule::messaging_budget(&account),
+                MESSAGING_BUDGET
+            );
+        }
+
+        // Held TAO counts together with stake: 0.05 TAO staked needs another 0.05 TAO held.
         let small = U256::from(88);
         SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
             &owner_hot,
             &small,
             netuid,
-            (TAO / 5).into(),
+            (TAO / 10).into(),
         );
-        assert_eq!(
-            SubtensorModule::messaging_budget(&small),
-            MESSAGING_BUDGET_PER_TAO / 10
-        );
+        add_balance_to_coldkey_account(&small, (TAO / 20 - 1).into());
+        assert_eq!(SubtensorModule::messaging_budget(&small), 0);
+        add_balance_to_coldkey_account(&small, 1.into());
+        assert_eq!(SubtensorModule::messaging_budget(&small), MESSAGING_BUDGET);
+
+        // A holder without stake, deposits included, gets the budget but does not satisfy `PostRule::Staked`.
+        let holder = U256::from(89);
+        add_balance_to_coldkey_account(&holder, MESSAGING_MIN_STAKE);
+        assert_ok!(Balances::reserve(&holder, (TAO / 20).into()));
+        assert_eq!(SubtensorModule::messaging_budget(&holder), MESSAGING_BUDGET);
+        assert!(!SubtensorModule::messaging_can_post(&holder, None, 0));
     });
 }
 

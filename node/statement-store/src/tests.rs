@@ -725,7 +725,7 @@ fn replayed_superseded_records_do_not_drain_author_token_bucket() {
 }
 
 #[test]
-fn expiry_archive_cursor_disk_horizon_and_chain_sweep() {
+fn expiry_archive_cursor_and_chain_sweep() {
     let chain = Arc::new(MockChain::new());
     let space = [0xCC; 32];
     let author = [0x66; 32];
@@ -766,64 +766,7 @@ fn expiry_archive_cursor_disk_horizon_and_chain_sweep() {
         assert!(store.has_statement_id(&id));
     }
 
-    // 2. Non-archive global disk cap advances `disk_horizon_ms` and rejects older re-submissions.
-    {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = Config {
-            max_store_bytes: 700,
-            ..Default::default()
-        };
-        let store = Store::open(dir.path(), cfg, chain.clone()).unwrap();
-        let scope = Scope::Private {
-            topic: blake2_256(&[b"cap"]),
-        };
-        let s1 = make_stmt(
-            &chain.genesis,
-            &pair,
-            author,
-            scope,
-            None,
-            now,
-            vec![1; 200],
-        );
-        let s2 = make_stmt(
-            &chain.genesis,
-            &pair,
-            author,
-            scope,
-            None,
-            now + 100,
-            vec![2; 200],
-        );
-        let s3 = make_stmt(
-            &chain.genesis,
-            &pair,
-            author,
-            scope,
-            None,
-            now + 200,
-            vec![3; 200],
-        );
-        assert_eq!(
-            store.submit_bytes_at(s1.clone(), StatementSource::Local, now),
-            SubmitResult::New
-        );
-        assert_eq!(
-            store.submit_bytes_at(s2, StatementSource::Local, now + 100),
-            SubmitResult::New
-        );
-        assert_eq!(
-            store.submit_bytes_at(s3, StatementSource::Local, now + 200),
-            SubmitResult::New
-        );
-        assert!(store.disk_horizon_ms() >= now);
-        assert_eq!(
-            store.submit_bytes_at(s1, StatementSource::Sync, now + 200),
-            SubmitResult::Refused(RefusalReason::OutOfWindow)
-        );
-    }
-
-    // 3. PostRule revocation and key rotation sweep remove affected statements.
+    // 2. PostRule revocation and key rotation sweep remove affected statements.
     {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path(), Config::default(), chain.clone()).unwrap();
@@ -872,6 +815,144 @@ fn expiry_archive_cursor_disk_horizon_and_chain_sweep() {
         store.maintain_at(now + 2000).unwrap();
         assert!(!store.has_statement_id(&priv_id));
     }
+}
+
+#[test]
+fn full_store_trims_unfunded_then_largest_authors_and_recovers() {
+    let now = 1_800_000_000_000u64;
+    let scope = Scope::Private {
+        topic: blake2_256(&[b"cap"]),
+    };
+    for archive in [false, true] {
+        let chain = Arc::new(MockChain::new());
+        let accounts = [[0x71; 32], [0x72; 32], [0x73; 32]];
+        let pairs = [71, 72, 73].map(|seed| sr25519::Pair::from_seed(&[seed; 32]));
+        let [small, large, unfunded] = [0, 1, 2];
+        for (account, pair) in accounts.iter().zip(&pairs) {
+            chain.register_account(*account, pair.public().0, 1024 * 1024);
+        }
+        let stmt = |who: usize, time| {
+            let data = vec![0; 200];
+            make_stmt(
+                &chain.genesis,
+                &pairs[who],
+                accounts[who],
+                scope,
+                None,
+                time,
+                data,
+            )
+        };
+        let size = Statement::effective_size(stmt(small, now).len()) as u64;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            archive,
+            max_store_bytes: 8 * size,
+            ..Default::default()
+        };
+        let store = Store::open(dir.path(), cfg, chain.clone()).unwrap();
+        let submit = |raw: &Vec<u8>, at| {
+            let res = store.submit_bytes_at(raw.clone(), StatementSource::Local, at);
+            assert_eq!(res, SubmitResult::New);
+        };
+        let has = |raw: &Vec<u8>| store.has_statement_id(&Statement::hash_encoded(raw));
+        let cap = || {
+            let status = store.status(Some(accounts[large])).unwrap();
+            status.account.unwrap().budget_bytes
+        };
+
+        // A store at its limit keeps everything: statements past the active window do not count,
+        // and an account that lost its budget keeps what it stored.
+        let old = stmt(large, now - RETENTION_MS);
+        submit(&old, now - RETENTION_MS);
+        let lost = stmt(unfunded, now + 20);
+        let smalls = [1, 2].map(|i| stmt(small, now + i));
+        let larges: Vec<_> = (3..11).map(|i| stmt(large, now + i)).collect();
+        for raw in smalls.iter().chain(&larges[..5]).chain([&lost]) {
+            submit(raw, now);
+        }
+        chain.budgets.lock().insert(accounts[unfunded], 0);
+        store.maintain_at(now + 1).unwrap();
+        assert_eq!(cap(), 8 * size);
+        assert_eq!(has(&old), archive);
+        assert!(has(&lost) && smalls.iter().chain(&larges[..5]).all(has));
+
+        // Over the limit, the account without a budget goes first and nobody else is trimmed.
+        submit(&larges[5], now);
+        store.maintain_at(now + 1).unwrap();
+        assert_eq!(cap(), 8 * size);
+        assert!(!has(&lost) && smalls.iter().chain(&larges[..6]).all(has));
+
+        // Still over the limit, only the largest account loses its oldest statements.
+        submit(&larges[6], now);
+        store.maintain_at(now + 1).unwrap();
+        assert!(cap() > 5 * size && cap() <= 6 * size);
+        assert!(!has(&larges[0]) && smalls.iter().chain(&larges[1..7]).all(has));
+        assert_eq!(has(&old), archive);
+
+        // A trimmed statement stays out when a peer offers it again, while new posts still land.
+        assert_eq!(
+            store.submit_bytes_at(larges[0].clone(), StatementSource::Sync, now),
+            SubmitResult::Refused(RefusalReason::BudgetExceeded)
+        );
+        submit(&larges[7], now);
+        assert!(!has(&larges[1]) && smalls.iter().chain(&larges[2..]).all(has));
+
+        // The cap holds while the store is nearly full and rises once there is room.
+        let lowered = cap();
+        store.maintain_at(now + 1).unwrap();
+        assert_eq!(cap(), lowered);
+        store.maintain_at(now + RETENTION_MS + 9).unwrap();
+        assert!(cap() > lowered);
+    }
+}
+
+#[test]
+fn token_bucket_refills_over_retention_and_skips_catch_up_history() {
+    let mut ingress = crate::IngressState::default();
+    let (key, budget) = ((b'A', [0x81; 32]), 64 * 1024 * 1024);
+    assert_eq!(ingress.bucket_tokens(key, 0, 0, 0), None);
+    let full = ingress.bucket_tokens(key, budget, 0, 0).unwrap();
+    assert_eq!(
+        ingress.bucket_tokens(key, budget, 0, full as usize),
+        Some(0)
+    );
+    assert_eq!(ingress.bucket_tokens(key, budget, 0, 256), None);
+    assert_eq!(
+        ingress.bucket_tokens(key, budget, RETENTION_MS / 2, 0),
+        Some(budget / 2)
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let chain = Arc::new(MockChain::new());
+    let pair = sr25519::Pair::from_seed(&[82; 32]);
+    let author = pair.public().0;
+    chain.register_account(author, author, 1024 * 1024);
+    let store = Store::open(dir.path(), Config::default(), chain.clone()).unwrap();
+    let scope = Scope::Private { topic: [0x82; 32] };
+    let tokens = || {
+        let status = store.status(Some(author)).unwrap();
+        status.account.unwrap().token_bucket_bytes
+    };
+    let full = tokens();
+    let now = crate::now_ms();
+    for (caught_up, time) in [(false, now), (true, now + 1)] {
+        store.set_caught_up(caught_up);
+        let data = vec![0; 16 * 1024 - 256];
+        let raw = make_stmt(&chain.genesis, &pair, author, scope, None, time, data);
+        assert_eq!(
+            store.submit_bytes_at(raw, StatementSource::Sync, now),
+            SubmitResult::New
+        );
+        assert_eq!(tokens() < full, caught_up);
+    }
+
+    // Maintenance keeps a used bucket and drops it once it is full again.
+    store.maintain_at(now + 1).unwrap();
+    assert!(tokens() < full);
+    store.maintain_at(now + RETENTION_MS).unwrap();
+    assert!(store.ingress.lock().full_at.is_empty());
 }
 
 #[test]

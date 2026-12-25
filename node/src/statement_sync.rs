@@ -187,9 +187,7 @@ pub async fn run_sync<B: BlockT>(
 
             let cfg = store.config();
             let now = now_ms();
-            let window_start = now
-                .saturating_sub(cfg.active_window_ms)
-                .max(store.disk_horizon_ms());
+            let window_start = now.saturating_sub(cfg.active_window_ms);
             let window_end = now.saturating_add(cfg.clock_skew_ms);
 
             if !caught_up_once {
@@ -203,7 +201,7 @@ pub async fn run_sync<B: BlockT>(
                         &protocol,
                         &peers,
                         &mut peer_cursor,
-                        cursor,
+                        &mut cursor,
                         slice_end,
                     )
                     .await
@@ -229,9 +227,10 @@ pub async fn run_sync<B: BlockT>(
                     .div_ceil(SYNC_SLICE_MS)
                     .max(1);
                 let slice_idx = rolling_slice_idx.checked_rem(total_slices).unwrap_or(0);
-                let roll_lo = window_start.saturating_add(slice_idx.saturating_mul(SYNC_SLICE_MS));
+                let mut roll_lo =
+                    window_start.saturating_add(slice_idx.saturating_mul(SYNC_SLICE_MS));
                 let roll_hi = roll_lo.saturating_add(SYNC_SLICE_MS).min(window_end);
-                let recent_lo = now.saturating_sub(RECENT_SYNC_SPAN_MS).max(window_start);
+                let mut recent_lo = now.saturating_sub(RECENT_SYNC_SPAN_MS).max(window_start);
 
                 let _ = reconcile_range_rotating(
                     &store,
@@ -239,7 +238,7 @@ pub async fn run_sync<B: BlockT>(
                     &protocol,
                     &peers,
                     &mut peer_cursor,
-                    recent_lo,
+                    &mut recent_lo,
                     window_end,
                 )
                 .await;
@@ -249,7 +248,7 @@ pub async fn run_sync<B: BlockT>(
                     &protocol,
                     &peers,
                     &mut peer_cursor,
-                    roll_lo,
+                    &mut roll_lo,
                     roll_hi,
                 )
                 .await;
@@ -287,7 +286,7 @@ async fn reconcile_range_rotating(
     protocol: &ProtocolName,
     peers: &[PeerId],
     peer_cursor: &mut usize,
-    min_time_ms: u64,
+    min_time_ms: &mut u64,
     max_time_ms: u64,
 ) -> bool {
     let n = peers.len();
@@ -326,20 +325,23 @@ enum SliceError {
     Fatal(String),
 }
 
+/// Reconciles `[min_time_ms, max_time_ms]` in ascending order, moving `min_time_ms` past what is done
+/// so that another attempt continues there.
 async fn reconcile_range(
     store: &Arc<Store>,
     network: &dyn NetworkService,
     protocol: &ProtocolName,
     peer: PeerId,
-    min_time_ms: u64,
+    min_time_ms: &mut u64,
     max_time_ms: u64,
 ) -> Result<(), RangeError> {
     let deadline = Instant::now()
         .checked_add(MAX_RANGE_DURATION)
         .unwrap_or_else(Instant::now);
-    let mut stack = vec![full_time_range(min_time_ms, max_time_ms)];
+    let mut stack = vec![full_time_range(*min_time_ms, max_time_ms)];
     let mut splits = 0usize;
     while let Some((lo, hi)) = stack.pop() {
+        *min_time_ms = lo.0;
         if Instant::now() >= deadline {
             return Err(RangeError::Stalled);
         }

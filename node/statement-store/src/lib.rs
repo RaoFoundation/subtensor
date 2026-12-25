@@ -12,7 +12,10 @@ use sp_core::{Pair, ed25519, sr25519};
 use std::{
     collections::{BinaryHeap, HashMap, HashSet},
     path::Path,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use subtensor_statement::{
@@ -33,10 +36,9 @@ const COL_TOTALS: u8 = 5; // BTree: b'A'||author -> u64; b'M'||space -> u64; met
 const NUM_COLS: u8 = 6;
 
 const KEY_GLOBAL_BYTES: &[u8] = b"\x00global_bytes";
-const KEY_DISK_HORIZON: &[u8] = b"\x00disk_horizon";
 const KEY_ARCHIVE_CURSOR: &[u8] = b"\x00archive_cursor";
 
-/// Default maximum disk storage on non-archive full nodes (16 GiB).
+/// Default limit on accounts' statements inside the active window (16 GiB).
 pub const DEFAULT_MAX_STORE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 /// Maximum statements returned per `statement_read` page.
 pub const MAX_READ_LIMIT: usize = 1024;
@@ -154,6 +156,7 @@ pub struct Config {
     pub retention_ms: u64,
     pub clock_skew_ms: u64,
     pub archive: bool,
+    /// Limit on accounts' statements inside the active window, kept by capping the largest authors.
     pub max_store_bytes: u64,
     pub space_mod_budget: u64,
     pub initially_caught_up: bool,
@@ -201,7 +204,6 @@ pub struct StatementStatus {
     pub retention_ms: u64,
     pub max_store_bytes: u64,
     pub global_bytes: u64,
-    pub disk_horizon_ms: u64,
     pub caught_up: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<AccountStatus>,
@@ -369,19 +371,16 @@ struct QuotaMeta {
     scope: Scope,
 }
 
-#[derive(Clone, Copy)]
-struct TokenBucket {
-    tokens: f64,
-    last_ms: u64,
-}
-
 #[derive(Default)]
 struct IngressState {
-    buckets: HashMap<(u8, [u8; 32]), TokenBucket>,
+    /// Token buckets by quota key, each stored as the time (ms) it is full again. A past time equals
+    /// no entry.
+    full_at: HashMap<(u8, [u8; 32]), u64>,
     refused: HashMap<Hash, u64>,
 }
 
 impl IngressState {
+    /// Charges `cost` bytes and returns the bytes left, or `None` when the bucket holds too few.
     fn bucket_tokens(
         &mut self,
         key: (u8, [u8; 32]),
@@ -389,39 +388,26 @@ impl IngressState {
         now: u64,
         cost: usize,
     ) -> Option<u64> {
-        let cap = (budget
-            .saturating_add(MAX_RECORD_SIZE as u64)
-            .saturating_add(STATEMENT_OVERHEAD as u64)) as f64;
-        // User accounts refill linearly over 24 h; shared per-space moderation refills over 1 h.
+        // User accounts refill linearly over 30 days; shared per-space moderation refills over 1 h.
         let window_ms = if key.0 == b'M' {
-            3_600_000.0
+            3_600_000
         } else {
-            86_400_000.0
+            RETENTION_MS
         };
-        let rate_per_ms = (budget as f64) / window_ms;
-        let current = match self.buckets.get(&key) {
-            Some(b) => (b.tokens + (now.saturating_sub(b.last_ms) as f64) * rate_per_ms).min(cap),
-            None => cap,
-        };
-        if cost == 0 {
-            return Some(current.max(0.0) as u64);
+        let refill_ms = |bytes: u64| bytes.saturating_mul(window_ms).checked_div(budget);
+        let cap = budget
+            .saturating_add(MAX_RECORD_SIZE as u64)
+            .saturating_add(STATEMENT_OVERHEAD as u64);
+        let full_at = self
+            .full_at
+            .get(&key)
+            .map_or(now, |at| now.max(*at))
+            .saturating_add(refill_ms(cost as u64)?);
+        let left_ms = refill_ms(cap)?.checked_sub(full_at.saturating_sub(now))?;
+        if cost > 0 {
+            self.full_at.insert(key, full_at);
         }
-        let cost_f = cost as f64;
-        if current < cost_f {
-            return None;
-        }
-        if self.buckets.len() >= 131_072 && !self.buckets.contains_key(&key) {
-            self.buckets.clear();
-        }
-        let next = current - cost_f;
-        self.buckets.insert(
-            key,
-            TokenBucket {
-                tokens: next,
-                last_ms: now,
-            },
-        );
-        Some(next.max(0.0) as u64)
+        left_ms.saturating_mul(budget).checked_div(window_ms)
     }
 
     fn record_refused(&mut self, hash: Hash, reason: RefusalReason, now: u64) {
@@ -485,6 +471,8 @@ pub struct Store {
     gossip_rx: Mutex<Option<mpsc::Receiver<(Hash, Vec<u8>)>>>,
     caught_up_tx: watch::Sender<bool>,
     maintain_cursor: Mutex<Option<AccountId>>,
+    /// Bytes any one author may keep in the active window while the store is short of room.
+    author_cap: AtomicU64,
 }
 
 fn encode_time_id(time: u64, id: &Hash) -> Vec<u8> {
@@ -690,6 +678,7 @@ impl Store {
             gossip_rx: Mutex::new(Some(gossip_rx)),
             caught_up_tx,
             maintain_cursor: Mutex::new(None),
+            author_cap: AtomicU64::new(config.max_store_bytes),
         })
     }
 
@@ -708,14 +697,6 @@ impl Store {
 
     pub fn caught_up_receiver(&self) -> watch::Receiver<bool> {
         self.caught_up_tx.subscribe()
-    }
-
-    /// Timestamp lower bound (ms) enforced by local disk eviction (`0` when uncapped or archive).
-    pub fn disk_horizon_ms(&self) -> u64 {
-        if self.config.archive {
-            return 0;
-        }
-        self.get_disk_horizon().map_or(0, |(t, _)| t)
     }
 
     pub fn encoded_statement(&self, id: &Hash) -> Result<Option<Vec<u8>>> {
@@ -862,15 +843,6 @@ impl Store {
             .map_err(db_err)?
             .and_then(|v| decode_u64_be(&v))
             .unwrap_or(0))
-    }
-
-    fn get_disk_horizon(&self) -> Result<(u64, Hash)> {
-        Ok(self
-            .db
-            .get(COL_TOTALS, KEY_DISK_HORIZON)
-            .map_err(db_err)?
-            .and_then(|v| decode_time_id(&v))
-            .unwrap_or((0, [0u8; 32])))
     }
 
     fn quota_cutoff_ms(&self) -> Result<u64> {
@@ -1072,9 +1044,6 @@ impl Store {
         if self.db.get(COL_OBJECTS, &id).map_err(db_err)?.is_some() {
             return Ok(SubmitResult::Known);
         }
-        if !self.config.archive && (stmt.body.time, id) <= self.get_disk_horizon()? {
-            return Ok(SubmitResult::Refused(RefusalReason::OutOfWindow));
-        }
         if let Scope::Public { space, .. } = stmt.body.scope {
             if !is_mod && self.is_banned(&space, &stmt.body.author)? {
                 return Ok(SubmitResult::Refused(RefusalReason::Banned));
@@ -1114,7 +1083,12 @@ impl Store {
                 .push((COL_SLOTS, sk, Some(encode_time_id(stmt.body.time, &id))));
         }
 
-        // 5b. O(evicted) per-author / per-space quota check equivalent to `bytes_before < budget`.
+        // 5b. O(evicted) per-author / per-space quota check equivalent to `bytes_before < quota`.
+        let quota = if qkind == b'A' {
+            budget.min(self.author_cap.load(Ordering::Relaxed))
+        } else {
+            budget
+        };
         let cur_total = self.get_u64_total(&quota_total_key(qkind, &qowner))?;
         let superseded_delta = batch
             .quota_deltas
@@ -1130,7 +1104,7 @@ impl Store {
         let mut new_checked = false;
         let mut to_evict: Vec<Hash> = Vec::new();
 
-        if projected > budget {
+        if projected > quota {
             let mut stop = false;
             for &slotted_flag in &[0u8, 1u8] {
                 if stop {
@@ -1164,13 +1138,13 @@ impl Store {
                     }
                     if !new_checked && new_order < (slotted_flag, t, ev_id) {
                         new_checked = true;
-                        if projected.saturating_sub(eff_size as u64) >= budget {
+                        if projected.saturating_sub(eff_size as u64) >= quota {
                             return Ok(SubmitResult::Refused(RefusalReason::BudgetExceeded));
                         }
                         stop = true;
                         break;
                     }
-                    if projected.saturating_sub(u64::from(meta.eff_size)) < budget {
+                    if projected.saturating_sub(u64::from(meta.eff_size)) < quota {
                         stop = true;
                         break;
                     }
@@ -1178,17 +1152,20 @@ impl Store {
                     to_evict.push(ev_id);
                 }
             }
-            if !stop && !new_checked && projected.saturating_sub(eff_size as u64) >= budget {
+            if !stop && !new_checked && projected.saturating_sub(eff_size as u64) >= quota {
                 return Ok(SubmitResult::Refused(RefusalReason::BudgetExceeded));
             }
         }
 
-        // 5c. Local ingress token bucket charged only on genuinely admitted statements.
-        if self
-            .ingress
-            .lock()
-            .bucket_tokens((qkind, qowner), budget, now, eff_size)
-            .is_none()
+        // 5c. Local ingress token bucket charged only on genuinely admitted statements. History
+        // loaded by the initial catch-up is free, or a new node would refuse its authors' next posts.
+        let charged = source != StatementSource::Sync || *self.caught_up_tx.borrow();
+        if charged
+            && self
+                .ingress
+                .lock()
+                .bucket_tokens((qkind, qowner), budget, now, eff_size)
+                .is_none()
         {
             return Ok(SubmitResult::Refused(RefusalReason::RateLimited));
         }
@@ -1252,21 +1229,10 @@ impl Store {
             )?;
         }
 
-        let mut next_global = self.commit_batch(batch)?;
-
-        // 6. Global disk cap (non-archive): evict oldest `(time, id)` and advance `disk_horizon`.
-        if !self.config.archive
-            && next_global > self.config.max_store_bytes
-            && let Err(err) = self.evict_oldest_while(&mut next_global, true, |_, gb| {
-                gb > self.config.max_store_bytes
-            })
-        {
-            log::warn!(target: "statement-store", "Global disk cap enforcement failed: {err}");
-        }
-
+        self.commit_batch(batch)?;
         drop(guard);
 
-        // 7. Fan out to matching live subscribers & enqueue for live gossip (skip gossip on sync).
+        // 6. Fan out to matching live subscribers & enqueue for live gossip (skip gossip on sync).
         self.live_hub
             .publish(stmt.body.scope, stmt.body.author, stmt.body.time, &raw);
         if source != StatementSource::Sync {
@@ -1275,82 +1241,22 @@ impl Store {
         Ok(SubmitResult::New)
     }
 
-    /// Evicts oldest entries from `COL_BY_TIME` in bounded batches while `should_evict(time_ms, global_bytes)` holds.
-    fn evict_oldest_while(
-        &self,
-        global_bytes: &mut u64,
-        update_horizon: bool,
-        should_evict: impl Fn(u64, u64) -> bool,
-    ) -> Result<()> {
-        let archive_cursor = self.get_u64_total(KEY_ARCHIVE_CURSOR)?;
-        let mut horizon = if update_horizon {
-            Some(self.get_disk_horizon()?)
-        } else {
-            None
-        };
-        loop {
-            let mut batch = Batch::new();
-            let mut count = 0usize;
-            {
-                let mut iter = self.db.iter(COL_BY_TIME).map_err(db_err)?;
-                iter.seek_to_first().map_err(db_err)?;
-                while count < MAX_EVICT_BATCH
-                    && let Some((k, _)) = iter.next().map_err(db_err)?
-                {
-                    let Some((t, id)) = decode_time_id(&k) else {
-                        break;
-                    };
-                    if !should_evict(t, *global_bytes) {
-                        break;
-                    }
-                    if let Some((stmt, raw)) = self.load(&id)? {
-                        let eff = Statement::effective_size(raw.len()) as u64;
-                        self.queue_delete(&id, &stmt, raw.len(), archive_cursor, true, &mut batch)?;
-                        *global_bytes = global_bytes.saturating_sub(eff);
-                        if let Some(ref mut h) = horizon
-                            && (t, id) > *h
-                        {
-                            *h = (t, id);
-                        }
-                    } else {
-                        batch.changes.push((COL_BY_TIME, k, None));
-                    }
-                    count = count.saturating_add(1);
-                }
-            }
-            if count == 0 {
-                break;
-            }
-            if let Some((ht, hid)) = horizon {
-                batch.changes.push((
-                    COL_TOTALS,
-                    KEY_DISK_HORIZON.to_vec(),
-                    Some(encode_time_id(ht, &hid)),
-                ));
-            }
-            *global_bytes = self.commit_batch(batch)?;
-            if count < MAX_EVICT_BATCH {
-                break;
-            }
-        }
-        Ok(())
-    }
-
     /// Store capacity, retention/archive mode, sync state, and optional per-account quota snapshot.
     pub fn status(&self, account: Option<AccountId>) -> Result<StatementStatus> {
         let global_bytes = self.get_u64_total(KEY_GLOBAL_BYTES)?;
         let account_status = match account {
             Some(acc) => {
                 let used_bytes = self.get_u64_total(&quota_total_key(b'A', &acc))?;
-                let budget_bytes = self
+                let budget = self
                     .chain
                     .snapshot()
                     .messaging_budget(&acc)
                     .map_err(|_| Error::Chain)?;
+                let budget_bytes = budget.min(self.author_cap.load(Ordering::Relaxed));
                 let token_bucket_bytes = self
                     .ingress
                     .lock()
-                    .bucket_tokens((b'A', acc), budget_bytes, now_ms(), 0)
+                    .bucket_tokens((b'A', acc), budget, now_ms(), 0)
                     .unwrap_or(0);
                 Some(AccountStatus {
                     used_bytes,
@@ -1366,7 +1272,6 @@ impl Store {
             retention_ms: self.config.retention_ms,
             max_store_bytes: self.config.max_store_bytes,
             global_bytes,
-            disk_horizon_ms: self.disk_horizon_ms(),
             caught_up: *self.caught_up_tx.borrow(),
             account: account_status,
         })
@@ -1708,79 +1613,82 @@ impl Store {
         // 1. Age statements past the active window out of active quotas, and on non-archive
         // nodes delete entries older than local retention (releasing writer lock between chunks).
         self.sweep_expiry(active_start_ms, retain_start_ms)?;
+        self.ingress.lock().full_at.retain(|_, at| *at > now);
 
-        // Archive nodes preserve all admitted history on disk regardless of later subnet
+        // 2. Keep the active window within `max_store_bytes`.
+        let mut totals = self.author_totals()?;
+        self.enforce_store_limit(&mut totals)?;
+
+        // Archive nodes otherwise preserve all admitted history on disk regardless of later subnet
         // dissolution, channel removal, proxy rotation, or unstaking (explicit `Remove` still
         // deletes on admission and retains its tombstone).
         if self.config.archive {
             return Ok(());
         }
 
-        // 2. Collect next batch of distinct authors from `COL_TOTALS` using incremental cursor.
-        let authors = self.next_author_batch(max_authors)?;
-
-        // 3. Evaluate each author strictly from `COL_BY_QUOTA` metadata (zero `COL_OBJECTS` reads
-        // on healthy statements); acquire writer lock only when deletions or trimming are needed.
-        for author in authors {
-            let chain = self.chain.snapshot();
-            let Ok(budget) = chain.messaging_budget(&author) else {
-                continue;
-            };
-            let to_delete = self.plan_author_deletions(&*chain, &author, budget)?;
-            if !to_delete.is_empty() {
-                let _guard = self.writer.lock();
-                self.delete_ids_locked(&to_delete)?;
-            }
+        // 3. Evaluate the next authors strictly from `COL_BY_QUOTA` metadata (zero `COL_OBJECTS`
+        // reads on healthy statements).
+        let limit = max_authors.unwrap_or(usize::MAX);
+        let last = max_authors.and(*self.maintain_cursor.lock());
+        let start = last.map_or(0, |last| totals.partition_point(|(a, _)| *a <= last));
+        let batch = totals.iter().skip(start).take(limit);
+        *self.maintain_cursor.lock() = batch.clone().nth(limit.saturating_sub(1)).map(|(a, _)| *a);
+        for (author, _) in batch {
+            self.delete_ids(&self.plan_revoked(&*self.chain.snapshot(), author)?)?;
         }
 
-        // 4. Moderation convergence from `COL_BY_QUOTA` metadata; lock only when deletions exist.
-        let mod_deletes = self.plan_moderation_deletions()?;
-        if !mod_deletes.is_empty() {
-            let _guard = self.writer.lock();
-            self.delete_ids_locked(&mod_deletes)?;
-        }
-
-        Ok(())
+        // 4. Moderation convergence from `COL_BY_QUOTA` metadata.
+        self.delete_ids(&self.plan_moderation_deletions()?)
     }
 
-    fn next_author_batch(&self, max_authors: Option<usize>) -> Result<Vec<AccountId>> {
-        let start_after = if max_authors.is_some() {
-            *self.maintain_cursor.lock()
-        } else {
-            None
-        };
-        let mut authors = Vec::new();
+    /// In-window bytes of every author, ordered by author.
+    fn author_totals(&self) -> Result<Vec<(AccountId, u64)>> {
+        let mut totals = Vec::new();
         let mut iter = self.db.iter(COL_TOTALS).map_err(db_err)?;
-        let seek_key = match start_after {
-            Some(a) => quota_total_key(b'A', &a),
-            None => vec![b'A'],
+        iter.seek(b"A").map_err(db_err)?;
+        while let Some((k, v)) = iter.next().map_err(db_err)? {
+            let Some((b'A', author)) = k.split_first() else {
+                break;
+            };
+            if let (Ok(author), Some(total)) = (AccountId::try_from(author), decode_u64_be(&v)) {
+                totals.push((author, total));
+            }
+        }
+        Ok(totals)
+    }
+
+    /// Over `max_store_bytes`, deletes the statements of authors without a budget, then shrinks the
+    /// per-author cap by an eighth until the rest fits and trims every author above it. The cap
+    /// grows back once an eighth of the limit is free, which never puts the store over the limit.
+    fn enforce_store_limit(&self, totals: &mut [(AccountId, u64)]) -> Result<()> {
+        let limit = self.config.max_store_bytes;
+        let used = |totals: &[(AccountId, u64)], cap: u64| {
+            totals
+                .iter()
+                .fold(0u64, |sum, (_, total)| sum.saturating_add(cap.min(*total)))
         };
-        iter.seek(&seek_key).map_err(db_err)?;
-        let mut hit_cap = false;
-        while let Some((k, _)) = iter.next().map_err(db_err)? {
-            if k.first() != Some(&b'A') {
-                break;
-            }
-            let Some(Ok(a)) = k.get(1..33).map(AccountId::try_from) else {
-                continue;
-            };
-            if start_after == Some(a) {
-                continue;
-            }
-            authors.push(a);
-            if max_authors.is_some_and(|cap| authors.len() >= cap) {
-                hit_cap = true;
-                break;
+        let old = self.author_cap.load(Ordering::Relaxed);
+        if used(totals, old) > limit {
+            let chain = self.chain.snapshot();
+            for (author, total) in totals.iter_mut() {
+                if chain.messaging_budget(author) == Ok(0) {
+                    self.delete_ids(&self.plan_trim(author, 0)?)?;
+                    *total = 0;
+                }
             }
         }
-        if max_authors.is_some() {
-            *self.maintain_cursor.lock() = if hit_cap {
-                authors.last().copied()
-            } else {
-                None
-            };
+        let mut cap = old;
+        if used(totals, cap) <= limit.saturating_sub(limit / 8) {
+            cap = (cap.saturating_mul(8) / 7).min(limit);
         }
-        Ok(authors)
+        while used(totals, cap) > limit {
+            cap = cap.saturating_mul(7) / 8;
+        }
+        self.author_cap.store(cap, Ordering::Relaxed);
+        for (author, _) in totals.iter().filter(|(_, total)| *total > cap) {
+            self.delete_ids(&self.plan_trim(author, cap)?)?;
+        }
+        Ok(())
     }
 
     fn sweep_expiry(&self, active_start_ms: u64, retain_start_ms: u64) -> Result<()> {
@@ -1822,7 +1730,7 @@ impl Store {
             if count == 0 {
                 break;
             }
-            let _ = self.commit_batch(batch)?;
+            self.commit_batch(batch)?;
             if count < MAX_EVICT_BATCH {
                 break;
             }
@@ -1879,7 +1787,7 @@ impl Store {
                 KEY_ARCHIVE_CURSOR.to_vec(),
                 Some(new_cursor.to_be_bytes().to_vec()),
             ));
-            let _ = self.commit_batch(batch)?;
+            self.commit_batch(batch)?;
             if done {
                 break;
             }
@@ -1892,17 +1800,14 @@ impl Store {
         Ok(())
     }
 
-    fn plan_author_deletions(
+    /// Visits the in-window statements of `author` in trim order (unslotted before slotted, oldest
+    /// first) until `visit` returns `false`.
+    fn visit_author(
         &self,
-        chain: &dyn ChainSnapshot,
         author: &AccountId,
-        budget: u64,
-    ) -> Result<Vec<Hash>> {
+        mut visit: impl FnMut(Hash, QuotaMeta) -> Result<bool>,
+    ) -> Result<()> {
         let quota_cutoff_ms = self.quota_cutoff_ms()?;
-        let mut to_delete = Vec::new();
-        let mut kept: Vec<(Hash, u64)> = Vec::new();
-        let mut total: u64 = 0;
-
         for &slotted_flag in &[0u8, 1u8] {
             let mut iter = self.db.iter(COL_BY_QUOTA).map_err(db_err)?;
             iter.seek(&quota_index_key(
@@ -1927,34 +1832,46 @@ impl Store {
                 ) else {
                     break;
                 };
-                let mut drop_it =
-                    budget == 0 || chain.messaging_can_sign(author, &meta.signer) == Ok(false);
-                if !drop_it
-                    && let Scope::Public { space, channel_id } = meta.scope
-                    && (chain.messaging_can_post(author, &space, channel_id) == Ok(false)
+                if !visit(id, meta)? {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Statements `author` lost the right to publish.
+    fn plan_revoked(&self, chain: &dyn ChainSnapshot, author: &AccountId) -> Result<Vec<Hash>> {
+        let mut revoked = Vec::new();
+        self.visit_author(author, |id, meta| {
+            if chain.messaging_can_sign(author, &meta.signer) == Ok(false)
+                || matches!(meta.scope, Scope::Public { space, channel_id }
+                    if chain.messaging_can_post(author, &space, channel_id) == Ok(false)
                         || (chain.is_moderator(&space, author) == Ok(false)
                             && self.is_banned(&space, author)?))
-                {
-                    drop_it = true;
-                }
-                if drop_it {
-                    to_delete.push(id);
-                } else {
-                    let eff = u64::from(meta.eff_size);
-                    total = total.saturating_add(eff);
-                    kept.push((id, eff));
-                }
+            {
+                revoked.push(id);
             }
-        }
+            Ok(true)
+        })?;
+        Ok(revoked)
+    }
 
-        for (id, eff) in kept {
-            if total.saturating_sub(eff) < budget {
-                break;
+    /// Oldest statements of `author` beyond `bytes_before < quota`.
+    fn plan_trim(&self, author: &AccountId, quota: u64) -> Result<Vec<Hash>> {
+        // A statement admitted during the scan would make the total stale and trim too much.
+        let _guard = self.writer.lock();
+        let mut left = self.get_u64_total(&quota_total_key(b'A', author))?;
+        let mut excess = Vec::new();
+        self.visit_author(author, |id, meta| {
+            left = left.saturating_sub(u64::from(meta.eff_size));
+            if left < quota {
+                return Ok(false);
             }
-            to_delete.push(id);
-            total = total.saturating_sub(eff);
-        }
-        Ok(to_delete)
+            excess.push(id);
+            Ok(true)
+        })?;
+        Ok(excess)
     }
 
     fn plan_moderation_deletions(&self) -> Result<Vec<Hash>> {
@@ -1986,23 +1903,23 @@ impl Store {
         Ok(to_delete)
     }
 
-    fn delete_ids_locked(&self, ids: &[Hash]) -> Result<()> {
-        let quota_cutoff_ms = self.quota_cutoff_ms()?;
-        let mut batch = Batch::new();
-        for id in ids {
-            if let Some((stmt, raw)) = self.load(id)? {
-                self.queue_delete(id, &stmt, raw.len(), quota_cutoff_ms, true, &mut batch)?;
+    /// Deletes `ids`, releasing the writer lock between chunks.
+    fn delete_ids(&self, ids: &[Hash]) -> Result<()> {
+        for chunk in ids.chunks(MAX_EVICT_BATCH) {
+            let _guard = self.writer.lock();
+            let quota_cutoff_ms = self.quota_cutoff_ms()?;
+            let mut batch = Batch::new();
+            for id in chunk {
+                if let Some((stmt, raw)) = self.load(id)? {
+                    self.queue_delete(id, &stmt, raw.len(), quota_cutoff_ms, true, &mut batch)?;
+                }
             }
+            self.commit_batch(batch)?;
         }
-        let _ = self.commit_batch(batch)?;
         Ok(())
     }
 
-    fn commit_batch(&self, mut batch: Batch) -> Result<u64> {
-        let cur_global = self.get_u64_total(KEY_GLOBAL_BYTES)?;
-        if batch.changes.is_empty() && batch.quota_deltas.is_empty() && batch.global_delta == 0 {
-            return Ok(cur_global);
-        }
+    fn commit_batch(&self, mut batch: Batch) -> Result<()> {
         for ((k, owner), delta) in batch.quota_deltas {
             if delta == 0 {
                 continue;
@@ -2015,16 +1932,17 @@ impl Store {
                 (next != 0).then(|| next.to_be_bytes().to_vec()),
             ));
         }
-        let next_global = cur_global.saturating_add_signed(batch.global_delta);
         if batch.global_delta != 0 {
+            let next_global = self
+                .get_u64_total(KEY_GLOBAL_BYTES)?
+                .saturating_add_signed(batch.global_delta);
             batch.changes.push((
                 COL_TOTALS,
                 KEY_GLOBAL_BYTES.to_vec(),
                 Some(next_global.to_be_bytes().to_vec()),
             ));
         }
-        self.db.commit(batch.changes).map_err(db_err)?;
-        Ok(next_global)
+        self.db.commit(batch.changes).map_err(db_err)
     }
 
     /// Background maintenance task spawned by the node service.

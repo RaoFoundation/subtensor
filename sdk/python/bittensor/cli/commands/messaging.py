@@ -417,7 +417,7 @@ def show_status(
     if st.account is not None and addr is not None:
         fields["account"] = app_ctx.output.account_text(addr, kind="coldkey")
         if st.account.budget_bytes == 0:
-            fields["quota"] = "0 B (stake >= 0.1 TAO or register as a neuron to post)"
+            fields["quota"] = "0 B (hold or stake >= 0.1 TAO, or register as a neuron)"
         else:
             used = _format_bytes(st.account.used_bytes)
             budget = _format_bytes(st.account.budget_bytes)
@@ -430,14 +430,14 @@ def show_status(
         fields["sync"] = "catching up"
     if app_ctx.output.verbosity > 0 or st.account is None:
         fields["node_storage"] = (
-            f"{_format_bytes(st.global_bytes)} / {_format_bytes(st.max_store_bytes)}"
+            f"{_format_bytes(st.global_bytes)} "
+            f"(limit {_format_bytes(st.max_store_bytes)} per 30 days)"
         )
     json_fields: dict[str, Any] = {
         "archive": st.archive,
         "retention_ms": st.retention_ms,
         "max_store_bytes": st.max_store_bytes,
         "global_bytes": st.global_bytes,
-        "disk_horizon_ms": st.disk_horizon_ms,
         "caught_up": st.caught_up,
     }
     if st.account is not None and addr is not None:

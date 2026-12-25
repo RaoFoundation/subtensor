@@ -430,15 +430,11 @@ pub mod pallet {
     /// Minimum balance required to perform a coldkey swap
     pub const MIN_BALANCE_TO_PERFORM_COLDKEY_SWAP: TaoBalance = TaoBalance::new(100_000_000); // 0.1 TAO in RAO
 
-    /// Stake value at which an account satisfies `PostRule::Staked` and earns stake budget (0.1 TAO in RAO).
+    /// Stake that satisfies `PostRule::Staked`, and held plus staked value that earns a messaging budget (0.1 TAO in RAO).
     pub const MESSAGING_MIN_STAKE: TaoBalance = TaoBalance::new(100_000_000);
 
-    /// Messaging storage budget per TAO staked (256 KiB / TAO).
-    pub const MESSAGING_BUDGET_PER_TAO: u64 = 256 * 1024;
-    /// Maximum per-account storage budget (64 MiB, reached at 256 TAO).
-    pub const MESSAGING_BUDGET_CAP: u64 = 64 * 1024 * 1024;
-    /// Storage budget floor for a registered neuron on any active subnet (1 MiB).
-    pub const MESSAGING_BUDGET_NEURON: u64 = 1024 * 1024;
+    /// Messaging storage budget of every eligible account (16 MiB).
+    pub const MESSAGING_BUDGET: u64 = 16 * 1024 * 1024;
     /// Maximum number of channels per public messaging space.
     pub const MESSAGING_MAX_CHANNELS: u32 = 32;
     /// Maximum UTF-8 byte length of a public channel name.

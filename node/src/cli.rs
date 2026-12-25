@@ -55,7 +55,7 @@ pub struct Cli {
     #[arg(long, default_value_t = false)]
     pub enable_statement_store: bool,
 
-    /// Keep all admitted statements permanently instead of expiring them after local retention.
+    /// Keep statements permanently instead of expiring them after local retention.
     #[arg(
         long,
         requires = "enable_statement_store",
@@ -71,11 +71,11 @@ pub struct Cli {
     )]
     pub statement_retention_days: Option<u64>,
 
-    /// Maximum statement store disk budget in GiB for non-archive nodes (default 16).
+    /// Maximum statements in GiB kept from the last 30 days, trimming the largest accounts first (default 16).
     #[arg(
         long,
         requires = "enable_statement_store",
-        conflicts_with = "statement_archive"
+        value_parser = clap::value_parser!(u64).range(1..),
     )]
     pub statement_max_gib: Option<u64>,
 }
