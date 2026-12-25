@@ -32,7 +32,14 @@ impl<T: Config> Pallet<T> {
     /// # Returns
     /// * `u64`: The total alpha issuance for the specified subnet.
     pub fn get_alpha_issuance(netuid: NetUid) -> AlphaBalance {
-        SubnetAlphaIn::<T>::get(netuid)
+        Self::get_alpha_issuance_with_alpha_in(netuid, SubnetAlphaIn::<T>::get(netuid))
+    }
+
+    pub(crate) fn get_alpha_issuance_with_alpha_in(
+        netuid: NetUid,
+        alpha_in: AlphaBalance,
+    ) -> AlphaBalance {
+        alpha_in
             .saturating_add(SubnetAlphaOut::<T>::get(netuid))
             .saturating_add(T::SwapInterface::protocol_alpha_reservoir(netuid))
     }
@@ -87,10 +94,12 @@ impl<T: Config> Pallet<T> {
 
     #[cfg(test)]
     pub fn update_moving_price(netuid: NetUid) {
-        let spot = T::SwapInterface::current_alpha_price(netuid.into());
+        let mechanism = SubnetMechanism::<T>::get(netuid);
+        let spot = T::SwapInterface::current_alpha_price_with_mechanism(netuid.into(), mechanism);
         Self::update_moving_price_with_spot(
             netuid,
             spot,
+            mechanism,
             Self::fast_moving_price_weight(),
             Self::get_current_block_as_u64(),
             U64F64::saturating_from_num(SubnetMovingAlpha::<T>::get()),
@@ -100,6 +109,7 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn update_moving_price_with_spot(
         netuid: NetUid,
         spot: U64F64,
+        mechanism: u16,
         fast_alpha: U64F64,
         current_block: u64,
         moving_alpha: U64F64,
@@ -117,13 +127,24 @@ impl<T: Config> Pallet<T> {
         let one_minus_alpha: U64F64 = U64F64::saturating_from_num(1.0).saturating_sub(alpha);
         let current_price: U64F64 =
             alpha.saturating_mul(spot.min(U64F64::saturating_from_num(1.0)));
-        let current_moving: U64F64 = one_minus_alpha.saturating_mul(U64F64::saturating_from_num(
-            Self::get_moving_alpha_price(netuid),
-        ));
+        let (stored_moving, prev_moving_price) = if netuid.is_root() || mechanism == 0 {
+            (None, U64F64::saturating_from_num(1.0))
+        } else {
+            let stored = SubnetMovingPrice::<T>::try_get(netuid).ok();
+            let price =
+                U64F64::saturating_from_num(stored.unwrap_or_else(DefaultMovingPrice::<T>::get));
+            (stored, price)
+        };
+        let current_moving: U64F64 = one_minus_alpha.saturating_mul(prev_moving_price);
         // Convert batch to signed I96F32 to avoid migration of SubnetMovingPrice for now``
         let new_moving: I96F32 =
             I96F32::saturating_from_num(current_price.saturating_add(current_moving));
-        SubnetMovingPrice::<T>::insert(netuid, new_moving);
+        // Skip redundant equal-value writes while still materializing absent keys
+        // (matches the unchanged-write suppression pattern of `SubnetFastMovingPrice` /
+        // `SubnetGammaPrice`).
+        if stored_moving != Some(new_moving) {
+            SubnetMovingPrice::<T>::insert(netuid, new_moving);
+        }
 
         Self::update_fast_moving_price_with_spot(netuid, spot, fast_alpha);
     }

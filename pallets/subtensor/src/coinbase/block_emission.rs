@@ -36,11 +36,26 @@ impl<T: Config> Pallet<T> {
 
     /// Returns the block emission for an issuance value.
     pub fn get_block_emission_for_issuance(issuance: u64) -> Result<u64, &'static str> {
+        let total_supply = I96F32::saturating_from_num(TotalSupply::<T>::get());
+        if I96F32::saturating_from_num(issuance) >= total_supply {
+            return Ok(0);
+        }
+        let default_block_emission = I96F32::saturating_from_num(DefaultBlockEmission::<T>::get());
+        Self::get_block_emission_for_issuance_with(issuance, total_supply, default_block_emission)
+    }
+
+    /// Same as [`Self::get_block_emission_for_issuance`], using hoisted `total_supply` and
+    /// `default_block_emission` values so per-subnet loops do not re-fetch or re-convert them.
+    pub(crate) fn get_block_emission_for_issuance_with(
+        issuance: u64,
+        total_supply: I96F32,
+        default_block_emission: I96F32,
+    ) -> Result<u64, &'static str> {
         // Convert issuance to a float for calculations below.
         let total_issuance: I96F32 = I96F32::saturating_from_num(issuance);
         // Check to prevent division by zero when the total supply is reached
         // and creating an issuance greater than the total supply.
-        if total_issuance >= I96F32::saturating_from_num(TotalSupply::<T>::get()) {
+        if total_issuance >= total_supply {
             return Ok(0);
         }
         // Calculate the logarithmic residual of the issuance against half the total supply.
@@ -73,8 +88,8 @@ impl<T: Config> Pallet<T> {
         let block_emission_percentage: I96F32 =
             I96F32::saturating_from_num(1.0).safe_div(multiplier);
         // Calculate the actual emission based on the emission rate
-        let block_emission: I96F32 = block_emission_percentage
-            .saturating_mul(I96F32::saturating_from_num(DefaultBlockEmission::<T>::get()));
+        let block_emission: I96F32 =
+            block_emission_percentage.saturating_mul(default_block_emission);
         // Convert to u64
         let block_emission_u64: u64 = block_emission.saturating_to_num::<u64>();
         Ok(block_emission_u64)
