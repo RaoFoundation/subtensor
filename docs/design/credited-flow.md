@@ -173,8 +173,9 @@ and never enters the emission denominator directly.
 
 ## Subnet-level LIFO accounting
 
-`FlowNet` (`N`) is the signed net in RAO and `FlowUnmatured` (`U`) holds pure
-subnet-level `(last, withheld, covers, new_covers)`. Both RPC and gate use
+`FlowNet` (`N`) is the signed net in RAO and `FlowUnmatured` holds pure
+subnet-level `(last, withheld, covers, new_covers)`. Reported unmatured `U`
+and both RPC and gate use `U = withheld` only (covers do not mature) and
 `R = N − U`. For a fresh purchase `A`, `d = exp(−t / τd)` (`τd = 432,000`
 blocks = 60d) and `m = exp(−t / τm)` (`τm = 216,000` blocks = 30d):
 `N = A d`, `U = A d m`, `R = A d (1 − m)`.
@@ -189,24 +190,28 @@ toward zero to whole RAO.
 | Sell, unstake, block-author alpha-fee swap, or cross-subnet swap | Immediate debit `N -= c` | Subnet-level LIFO: retires `min(U.withheld, c)` from `U.withheld`. |
 | Conviction locks (standalone `lock_stake`) | No flow event | Pure subnet-level `U`; locking pre-existing stake does not accelerate `U` or earn a bonus. |
 | Atomic buy-and-lock (`add_stake_and_lock`, `call_index 180`) | Normal `flow_buy` + `bonus_rao(tao_spent, FlowLockBonusBps)` in `FlowNet` | Locks 100% of newly acquired `alpha_out` under the existing conviction lock system (decaying or perpetual). Bonus applies strictly to actual `tao_spent` (after fees/partial fill) without touching `U.withheld`. Fully transactional: lock failure reverts the buy. |
-| Gamma direct mint or target buy of emission conversion | Irreversible alpha burn, 100% of actual TAO fill | `N += c + scaled(c, FlowBurnBonusBps)` immediately; `U` unchanged. Source leg debits `flow_out`. |
+| Gamma direct mint or target buy of emission conversion | Irreversible alpha burn, 100% of actual TAO fill | `N += c + scaled(c, FlowBurnBonusBps)` immediately; `U` unchanged. Source emission sale debits `flow_borrow_out` (does not retire `U.withheld`), so circular gamma routing cannot mint credited flow from each other's pending inflows. |
 | Alpha burn, mint gamma from stake, recycle, or terminal basket write-off | Valued at current realizable TAO `v = lending_sim_sell(net, alpha)` | Retires `min(U.withheld, v)` LIFO and credits `scaled(v, FlowBurnBonusBps)` immediately into `FlowNet`. |
 | Registration burn | 100% of burned TAO | `N += c + scaled(c, FlowBurnBonusBps)` immediately. |
 | Buy long (open, close, default) | Pool-financed, zero principal flow | Interest sales debit `flow_out`. |
 | Cash borrow long | Lift debits `FlowNet` by `-L` only (`flow_borrow_out`, `U` unchanged) | Repayment (`flow_borrow_repay`) credits `FlowNet` directly by `min(paid, decayed_cap)` without adding to `U`. |
-| Mint or Lift short | Open debits `FlowNet` by `-proceeds` only (`flow_borrow_out`, `U` unchanged) | Close/default (`flow_cover`) adds `+C` to `N` and `+C` to `U.covers` under the decayed cap. |
+| Mint or Lift short | Open debits `FlowNet` by `-proceeds` only (`flow_borrow_out`, `U` unchanged) | Close/default (`flow_cover`) credits `+C` to `N` (restoring `R`) and records `+C` in `U.covers` under the decayed cap for the short open-interest limit only. |
 | Transfers, coldkey swaps, lending collateral custody | No flow event | Subnet-level `U` is unaffected; coldkey swap still moves `ShortFlowOpened` / `LongFlowOpened`. |
 | Subnet registration / dissolution | Starts at `0`; `SubnetInitialFunding` records price-only seed | Cleared on dissolution and before netuid reuse. |
 
 ### Covers and short churn
 
-For a tracked opening debit `B`, `C = min(payment, B × d since open × FlowCoverCapBps / 10,000)`.
-* **Shorts (`flow_cover`):** adds `+C` to `N` and `+C` to `U.covers` (buy-like,
-  closing leaves `R` unchanged). Pending short covers count toward the short
-  open-interest cap (`short_cap_counted`) from the following block, never toward
-  `short_rate_bps` utilisation. A tracked voluntary close pays base APR on
-  opening principal for the unserved part of `FlowShortMinHold`; both voluntary
-  close and `default_short` snapshot `pos.proceeds` before interest write-downs.
+For a tracked opening debit `B`,
+`C = min(payment, B × d since open × min(FlowCoverCapBps, 10,000) / 10,000)`.
+Effective cover credit never exceeds 100% of the remaining opening debit.
+* **Shorts (`flow_cover`):** credits `+C` to `N` (so closing restores `R`,
+  matching cash-borrow repay) and records `+C` in `U.covers`. Covers do not
+  enter reported `U` or subtract from `R`. Pending short covers still count
+  toward the short open-interest cap (`short_cap_counted`) from the following
+  block, never toward `short_rate_bps` utilisation. A tracked voluntary close
+  pays base APR on opening principal for the unserved part of
+  `FlowShortMinHold`; both voluntary close and `default_short` snapshot
+  `pos.proceeds` before interest write-downs.
 * **Cash borrow longs (`flow_borrow_repay`):** credits `FlowNet` directly by `C`
   without adding to `U`, and `open_long` debits `FlowNet` without shrinking `U`.
 
@@ -223,7 +228,7 @@ All indices are local to `AdminUtils` unless marked `Lending`.
 | FlowGateEnabled | false | enable once | 143 | sudo_enable_flow_gate |
 | FlowDecayRate | 432,000 | nonzero u64 | 144 | sudo_set_flow_decay_rate |
 | FlowMaturityRate | 216,000 | nonzero u64 | 145 | sudo_set_flow_maturity_rate |
-| FlowCoverCapBps | 10,000 | u64 | 148 | sudo_set_flow_cover_cap_bps |
+| FlowCoverCapBps | 10,000 | u64 (credit uses `min(value, 10,000)`) | 148 | sudo_set_flow_cover_cap_bps |
 | FlowShortMinHold | 50,400 | u64 | 149 | sudo_set_flow_short_min_hold |
 | FlowPendingCoverBps | 10,000 | u64 | 150 | sudo_set_flow_pending_cover_bps |
 | FlowBurnBonusBps | 0 | u64 | 151 | sudo_set_flow_burn_bonus_bps |

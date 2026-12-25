@@ -23,6 +23,15 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v603',
+    date: 'Proposed',
+    title: 'Credited flow short cover and circular gamma fixes',
+    summary:
+      'Closing or defaulting a short restores credited flow immediately (pending covers stay out of reported U/R but still count toward the short open-interest cap; cover credit capped at 100% of remaining debit), and emission-funded gamma sales no longer cancel pending inflows so circular gamma cannot mint credited flow. ' +
+      'Raises the runtime spec from 602 to 603. Fixes issue #3564.',
+    href: '/releases/v603-upgrade',
+  },
+  {
     tag: 'v602',
     date: 'Proposed',
     title: 'Direct basket redemption and runtime fixes',

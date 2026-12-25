@@ -2770,11 +2770,13 @@ pub mod pallet {
         StorageValue<_, u64, ValueQuery, DefaultFlowMaturityRate<T>>;
 
     /// Scale of the surviving opening debit eligible for cover.
+    /// Credit application clamps this to `<= 10_000` (100% of remaining debit).
     #[pallet::type_value]
     pub fn DefaultFlowCoverCapBps<T: Config>() -> u64 {
         10_000
     }
     /// Scale of the surviving opening debit eligible for cover.
+    /// Credit application clamps this to `<= 10_000` (100% of remaining debit).
     #[pallet::storage]
     pub type FlowCoverCapBps<T: Config> =
         StorageValue<_, u64, ValueQuery, DefaultFlowCoverCapBps<T>>;
