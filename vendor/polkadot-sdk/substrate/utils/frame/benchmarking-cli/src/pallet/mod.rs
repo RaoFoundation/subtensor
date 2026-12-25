@@ -76,6 +76,9 @@ pub struct PalletCmd {
 	pub all: bool,
 
 	/// Select how many samples we should take across the variable components.
+	///
+	/// Storage accesses and the proof size are counted once per sample, so their slopes need at
+	/// least three.
 	#[arg(short, long, default_value_t = 50)]
 	pub steps: u32,
 
