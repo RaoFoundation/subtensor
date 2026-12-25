@@ -124,7 +124,7 @@ impl<T: Config> Pallet<T> {
             subnet_emissions.len()
         );
         let root_sell_flag = Self::root_sell_flag_for_total_price(total_moving_prices);
-        log::debug!("Root sell flag: {root_sell_flag:?}");
+        log::debug!("Root sell flag: {root_sell_flag:?}, total price {total_moving_prices:?}");
 
         // --- 4. Emit to subnets for this block.
         Self::emit_to_subnets(
