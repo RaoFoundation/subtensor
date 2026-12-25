@@ -1,32 +1,37 @@
 #!/usr/bin/env python3
 """
-Post a persona's review to a PR.
+Post the review to a PR.
 
-Input: a JSON document produced by Codex against `codex-output-schema.json`.
-Behaviour:
+Input: the JSON that Codex wrote against `codex-output-schema.json`. It is data: nothing
+in it is run.
 
-  1. Post a fresh sticky comment with the new verdict and a findings table.
-     Each finding gets a stable ID = sha1(path:line:title)[:8], embedded in
-     the row as `<!-- fid:xxxxxxxx -->` so future runs can match.
-  2. Open a PR review with each inline finding as a review comment (with
-     ```suggestion blocks where applicable, giving the one-click 'Apply'
-     button on GitHub).
-  3. If a previous sticky comment exists (matched by the persona marker),
-     EDIT it in place to:
-       - prepend a 'Superseded by <new comment URL>' header
-       - render its findings table with strikethrough on every prior finding,
-         annotated with status from the new comment's prior_reconciliation:
-           addressed         -> ✅ Addressed
-           no_longer_applies -> ⏭️ No longer applies
-           not_addressed     -> ➡️ Carried forward to <new comment URL>
-       - remove the old prior-reconciliation and conclusion sections
-     The OLD comment thus becomes a compact historical record; the NEW comment
-     is the live status.
+The review threads on GitHub are the only memory, see threads.py:
+
+  - A CRITICAL, HIGH or MEDIUM finding gets a thread: on its line, else on the changed
+    file it names, else on the first changed file. It does not get another one while
+    its thread is open, or after somebody with write access closed it, unless it is
+    CRITICAL or HIGH now and the thread is less serious. Then the new one replaces it.
+  - When the problem is gone, or an answer showed that it never was one, the review says
+    so in the thread and closes it.
+  - A thread that somebody without write access closed is opened again as a new one.
+  - The check is red if a CRITICAL or HIGH thread is open at the end. If a thread
+    cannot be opened or closed, the commit does not count as reviewed.
+  - A result is applied only once, and only if no other round was published since it was
+    made. Otherwise only the threads count if this commit has a published review, as for
+    a PR that did not change; if it has none, the job fails.
+
+LOW findings and likely nits are only lines in the summary comment. That comment is
+output; only its last line is read again, by scope.py.
+
+Two cases have no threads, so there the result of this round decides: a PR that the
+review calls malicious, and SUMMARY_ONLY=true.
 
 Usage:
-  GH_TOKEN=... python3 post_review.py \
-    --persona skeptic --pr 2668 --repo RaoFoundation/subtensor \
-    --commit-sha <sha> --input-file skeptic-output.json
+  GH_TOKEN=... MODE=full STARTED_FROM=none python3 post_review.py \
+    --pr 2668 --repo RaoFoundation/subtensor --commit-sha <sha> --base-ref main \
+    --input /tmp/ai-review-result
+
+The input directory holds review.json, unless MODE is none, and pr-files.json.
 """
 
 from __future__ import annotations
@@ -36,630 +41,350 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
+from scope import MARKER_RE, last_run
+from threads import BLOCKING, BOT, SEVERITIES, close_thread, gh, newest_threads, read_threads
 
-SEVERITY_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
-
-
-def gh_api(
-    method: str,
-    path: str,
-    body: dict | None = None,
-    paginate: bool = False,
-) -> dict | list:
-    """
-    Call gh api; raise on non-zero. Returns parsed JSON, or {} for empty.
-
-    paginate=True is for GET list endpoints — uses `--paginate --slurp` so
-    multi-page responses come back as [[page1], [page2], ...], then we flatten
-    page-of-arrays into a single array in Python. (gh rejects --slurp together
-    with --jq, so we do the flatten here instead of via `--jq add`.)
-    """
-    cmd = ["gh", "api"]
-    if paginate:
-        cmd += ["--paginate", "--slurp"]
-    cmd += ["-X", method, path]
-    if body is not None:
-        cmd += ["--input", "-"]
-    proc = subprocess.run(
-        cmd,
-        input=json.dumps(body) if body is not None else None,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"gh api {method} {path} failed:\n  stdout={proc.stdout}\n  stderr={proc.stderr}"
-        )
-    parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
-    if paginate and isinstance(parsed, list):
-        # Slurp gives us a list of pages. If each page is itself a list (the
-        # usual case for list endpoints), flatten into a single array. Object
-        # endpoints would yield a list of objects, which is also fine to return.
-        if all(isinstance(p, list) for p in parsed):
-            flat: list = []
-            for page in parsed:
-                flat.extend(page)
-            return flat
-    return parsed
+RANK = {severity: n for n, severity in enumerate(SEVERITIES)}
+SUMMARY_MARKER = "<!-- ai-review:summary -->"
+HEADING = "# 🔍 AI review"
+NOTICE_BEGIN, NOTICE_END = "<!-- ai-review:notice -->", "<!-- ai-review:notice-end -->"
+NOTICE_RE = re.compile(f"{NOTICE_BEGIN}.*?{NOTICE_END}", re.DOTALL)
 
 
-def finding_id(path: str, line: int | str, title: str) -> str:
-    """Stable 8-char ID derived from a finding's location + title."""
-    key = f"{path}:{line}:{title.strip().lower()}"
-    return hashlib.sha1(key.encode()).hexdigest()[:8]
+def finding_key(*parts: str) -> str:
+    return hashlib.sha1(":".join(parts).encode()).hexdigest()[:8]
 
 
-def render_inline_comment_body(f: dict) -> str:
-    """Build the markdown body of an inline review comment (incl. fid marker + suggestion fence)."""
-    severity = f["severity"]
-    title = f["title"].strip()
-    body = (f.get("body_markdown") or "").strip()
-    fid = finding_id(f["path"], f["line"], title)
-    parts = [
-        f"**[{severity}] {title}**",
-        "",
-        body,
-    ]
-    suggestion = f.get("suggestion")
-    if suggestion is not None and suggestion != "":
-        parts += ["", "```suggestion", suggestion.rstrip("\n"), "```"]
-    parts += ["", f"<!-- fid:{fid} -->"]
-    return "\n".join(parts).strip() + "\n"
+def finding_text(f: dict) -> str:
+    return (f"{f['description'].strip()}\n\n**Impact:** {f['impact'].strip()}\n\n"
+            f"**Decision:** {f['decision'].strip()}")
 
 
-def to_review_comment(f: dict) -> dict:
-    """Translate our inline-finding schema to GitHub's review-comment schema."""
-    side = (f.get("side") or "RIGHT").upper()
-    c: dict[str, Any] = {
-        "path": f["path"],
-        "line": int(f["line"]),
-        "side": side,
-        "body": render_inline_comment_body(f),
-    }
-    if f.get("start_line") is not None:
-        c["start_line"] = int(f["start_line"])
-        c["start_side"] = side
+def thread_for(f: dict) -> dict:
+    """What a new thread needs, from a finding of this round."""
+    body = f"**[{f['severity']}] {f['title']}**\n\n{finding_text(f)}"
+    if f.get("suggestion"):
+        body += "\n\n```suggestion\n" + f["suggestion"].rstrip("\n") + "\n```"
+    c = {"severity": f["severity"], "title": f["title"], "where": f["where"],
+         "body": f"{body}\n\n<!-- ai-review:finding {f['key']} -->\n", "on_line": None}
+    if "path" in f:
+        c["on_line"] = {"path": f["path"], "line": f["line"], "side": f["side"]}
+        if f["start_line"] is not None:
+            c["on_line"] |= {"start_line": f["start_line"], "start_side": f["side"]}
     return c
 
 
-def post_review(
-    repo: str, pr: int, commit_sha: str, comments: list[dict]
-) -> tuple[int, list[dict]]:
-    if not comments:
-        return (0, [])
-    review = gh_api(
-        "POST",
-        f"repos/{repo}/pulls/{pr}/reviews",
-        {
-            "commit_id": commit_sha,
-            "event": "COMMENT",
-            "body": "AI review — see the sticky summary comment for the verdict and the inline comments below for specific findings.",
-            "comments": comments,
-        },
-    )
-    review_id = int(review.get("id", 0))
-    # A single review can technically exceed 100 comments; paginate to be safe.
-    posted = gh_api(
-        "GET",
-        f"repos/{repo}/pulls/{pr}/reviews/{review_id}/comments?per_page=100",
-        paginate=True,
-    )
-    return (review_id, posted if isinstance(posted, list) else [])
+def thread_again(t: dict) -> dict:
+    """The same for a thread that somebody without write access closed. Its suggestion
+    may no longer fit the line."""
+    body = re.sub(r"```suggestion\n.*?\n```\n*", "", t["comments"][0]["body"], flags=re.DOTALL)
+    on_line = {"path": t["path"], "line": t["line"], "side": "RIGHT"} if t["line"] else None
+    return {"severity": t["severity"], "title": t["title"], "where": where(t), "body": body, "on_line": on_line}
 
 
-def render_findings_table(
-    inline: list[dict], off_diff: list[dict], inline_urls: dict[str, str]
+def open_thread(repo: str, pr: int, commit_sha: str, c: dict, paths: list[str]) -> str | None:
+    """Returns the link, or None after an error. Then only GitHub knows whether the
+    thread exists."""
+    named = max((p for p in paths if p in c["where"]), key=len, default=None)
+    body = c["body"] if "**Where:**" in c["body"] else f"{c['body']}\n**Where:** `{c['where']}`\n"
+    places = [{**c["on_line"], "body": c["body"]}] if c["on_line"] else []
+    places += [{"path": p, "subject_type": "file", "body": body} for p in dict.fromkeys([named, *paths[:1]]) if p]
+    for place in places:
+        try:
+            return gh("-X", "POST", f"repos/{repo}/pulls/{pr}/comments",
+                      body={"commit_id": commit_sha, **place})["html_url"]
+        except RuntimeError as e:
+            print(f"::warning::no thread for {c['where']}: {e}", file=sys.stderr)
+            if "HTTP 422" not in str(e):  # a 422 means that the place is not in the diff
+                break
+    return None
+
+
+def where(f: dict) -> str:
+    if "path" in f:
+        return f"{f['path']}:{f['line']}" if f["line"] else f["path"]
+    return f.get("approximate_location") or "—"
+
+
+def code(text: str) -> str:
+    return "`" + " ".join(text.replace("`", "").replace("|", "/").split())[:300] + "`"
+
+
+def one_line(text: str, limit: int) -> str:
+    """Text of the model as part of one line, without HTML outside of code spans."""
+    # A backslash hides a backtick from Markdown, but not from this pattern.
+    text = re.sub(r"\\+`", "`", " ".join(text.split()))[:limit]
+    return re.sub(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|<", lambda m: "&lt;" if m[0] == "<" else m[0], text)
+
+
+def render_summary(
+    doc: dict, verdict: str, commit_sha: str, rows: list[dict], details: list[dict],
+    low: list[dict], nits: list[dict], notes: list[str],
 ) -> str:
-    """Build the live findings table for the new sticky comment."""
-    rows: list[tuple[str, str, str, str, str, str]] = []  # (sev_rank, sev, file, title, link, fid)
-    for f in inline:
-        fid = finding_id(f["path"], f["line"], f["title"])
-        sev = f["severity"].upper()
-        link = inline_urls.get(fid, "")
-        link_md = f"[inline]({link})" if link else "_(post-failed)_"
-        rows.append(
-            (
-                str(SEVERITY_RANK.get(sev, 99)),
-                sev,
-                f"`{f['path']}:{f['line']}`",
-                f["title"].strip().replace("|", "\\|"),
-                link_md,
-                fid,
-            )
-        )
-    for f in off_diff:
-        title = f["title"].strip().replace("|", "\\|")
-        sev = f["severity"].upper()
-        loc = f.get("approximate_location") or "—"
-        fid = finding_id(loc, 0, title)
-        rows.append(
-            (str(SEVERITY_RANK.get(sev, 99)), sev, f"_{loc}_", title, "_(off-diff)_", fid),
-        )
-    if not rows:
-        return "_No findings._"
-    rows.sort()
-    lines = ["| Sev | File | Finding |  |", "| --- | --- | --- | --- |"]
-    for _, sev, fileloc, title, link, fid in rows:
-        lines.append(f"| **{sev}** | {fileloc} | {title} <!-- fid:{fid} --> | {link} |")
-    return "\n".join(lines)
+    parts = [f"**VERDICT:** {verdict} for commit {commit_sha[:9]}", "", doc["scrutiny_note"].strip()[:1000]]
+    if doc["unread_files"]:
+        parts += ["", "⚠️ **Not read in full:** " + ", ".join(code(p) for p in doc["unread_files"][:100])
+                  + ". The next round reviews everything again."]
+    if doc["summary_markdown"].strip():
+        parts += ["", doc["summary_markdown"].strip()[:5000]]
+    parts += ["", "## Findings", ""]
+    if rows:
+        parts += ["| Sev | File | Finding |  |", "| --- | --- | --- | --- |"]
+    for r in sorted(rows, key=lambda r: RANK[r["severity"]]):
+        title = one_line(r["title"], 200).replace("|", "\\|")
+        link = f"[thread]({r['url']})" if r.get("url") else "below"
+        parts.append(f"| **{r['severity']}** | {code(r['where'])} | {title} | {link} |")
+    if low:
+        parts += ["", "**Low**", ""]
+        parts += ["- " + one_line(f"{code(f['where'])} **{f['title']}** {f['description']} {f['decision']}", 600)
+                  for f in low]
+    if not rows and not low:
+        parts.append("_No findings._")
+    if nits:
+        parts += ["", f"<details><summary>Likely nits ({len(nits)})</summary>", ""]
+        parts += ["- " + one_line(f"{f['severity']} {code(f['where'])} **{f['title']}** {f['description']}", 400)
+                  for f in nits]
+        parts += ["", "</details>"]
+    for f in details:
+        parts += ["", f"**[{f['severity']}] {f['title']}** ({code(f['where'])})", "", finding_text(f)]
+    if notes:
+        parts += ["", "## Earlier findings", "", *notes]
+    parts += ["", "## Conclusion", "", doc["conclusion_markdown"].strip()]
+    return "\n".join(parts)
 
 
-def parse_prior_findings(prior_body: str) -> list[dict]:
-    """
-    Parse rows out of the prior sticky comment's findings table.
-    Returns list of {fid, sev, fileloc, title, link_md}.
-    """
-    rows: list[dict] = []
-    pattern = re.compile(
-        r"^\|\s*\*\*(?P<sev>[A-Z]+)\*\*\s*\|\s*(?P<fileloc>[^|]+?)\s*\|\s*(?P<title>.+?)<!--\s*fid:(?P<fid>[A-Za-z0-9]+)\s*-->\s*\|\s*(?P<link>[^|]+?)\s*\|",
-        re.MULTILINE,
-    )
-    for m in pattern.finditer(prior_body):
-        rows.append(
-            {
-                "fid": m.group("fid"),
-                "sev": m.group("sev"),
-                "fileloc": m.group("fileloc").strip(),
-                "title": m.group("title").strip().rstrip(),
-                "link_md": m.group("link").strip(),
-            }
-        )
-    return rows
+def write_summary(repo: str, pr: int, body: str, prior: dict | None) -> str:
+    """Create or edit the summary comment; returns its URL."""
+    comment = {"body": f"{SUMMARY_MARKER}\n\n{HEADING}\n\n{body}\n"}
+    if prior:
+        return gh("-X", "PATCH", f"repos/{repo}/issues/comments/{prior['id']}", body=comment)["html_url"]
+    return gh("-X", "POST", f"repos/{repo}/issues/{pr}/comments", body=comment)["html_url"]
 
 
-_PERSONA_HEADER = {
-    "skeptic": "# 🛡️ AI Review — **Skeptic** (security review)",
-    "auditor": "# 🔍 AI Review — **Auditor** (domain review)",
-}
+def post_failure(
+    repo: str, pr: int, prior: dict | None, commit_sha: str, message: str, marker: str = ""
+) -> int:
+    """Say in the summary comment that this commit is not reviewed. The last review stays
+    below, with its marker, so the next round covers everything since then. A new marker
+    replaces that one."""
+    print(f"::error::{message}")
+    text = f"⚠️ **Commit {commit_sha[:9]} has not been reviewed.** {message[:4000]}"
+    last = NOTICE_RE.sub("", prior["body"].split(HEADING, 1)[-1]).strip() if prior else ""
+    if last:
+        text += "\n\nWhat follows is the last finished review."
+    if marker:
+        last = MARKER_RE.sub("", last) + marker
+    write_summary(repo, pr, f"{NOTICE_BEGIN}\n{text}\n{NOTICE_END}\n\n{last}", prior)
+    return 1
 
 
-def render_new_sticky(
-    persona: str,
-    verdict: str,
-    scrutiny_note: str,
-    summary_markdown: str,
-    conclusion_markdown: str,
-    findings_table: str,
-    off_diff: list[dict],
-    reconciliation: list[dict],
-    prior_url: str | None,
-) -> str:
-    """Build the body of the new sticky comment."""
-    parts = [
-        _PERSONA_HEADER.get(persona, f"# AI Review — {persona}"),
-        "",
-        f"**VERDICT:** {verdict}",
-        "",
-        scrutiny_note.strip(),
-    ]
-    if prior_url:
-        parts += ["", f"_Supersedes [previous review]({prior_url})._"]
-    if summary_markdown.strip():
-        parts += ["", summary_markdown.strip()]
-    parts += ["", "## Findings", "", findings_table.strip()]
-    if off_diff:
-        parts += ["", "## Other findings", ""]
-        for f in off_diff:
-            sev = f["severity"].upper()
-            title = f["title"].strip()
-            body = f.get("body_markdown", "").strip()
-            loc = f.get("approximate_location")
-            loc_md = f" _({loc})_" if loc else ""
-            parts.append(f"- **[{sev}]** {title}{loc_md} — {body}")
-    if reconciliation:
-        parts += ["", "## Prior-comment reconciliation", ""]
-        for r in reconciliation:
-            status = r["status"].replace("_", " ")
-            note = r.get("note_markdown")
-            line = f"- `{r['prior_finding_id']}`: **{status}**"
-            if note:
-                line += f" — {note.strip()}"
-            parts.append(line)
-    parts += ["", "## Conclusion", "", conclusion_markdown.strip(),
-              "", f"<!-- ai-review:{persona} -->"]
-    return "\n".join(parts).strip() + "\n"
-
-
-def _post_error_sticky(repo: str, pr: int, persona: str, message: str, raw: str) -> None:
-    """
-    Surface a Codex-output failure in the persona's section of the unified
-    sticky. On the next run, the agent reads `prior-<persona>-comment.md`
-    (which contains this section), giving it direct feedback to self-correct.
-    """
-    marker = f"<!-- ai-review:{persona} -->"
-    header = _PERSONA_HEADER.get(persona, f"# AI Review — {persona}")
-    # Truncate raw output so the comment isn't enormous.
-    raw_trim = raw if len(raw) <= 4000 else raw[:2000] + "\n\n[... truncated ...]\n\n" + raw[-2000:]
-    body = (
-        f"{header}\n\n"
-        f"**VERDICT:** ERROR\n\n"
-        f"⚠️ **Codex output failed validation.** {message}\n\n"
-        f"<details><summary>Raw model output ({len(raw)} chars)</summary>\n\n"
-        f"```\n{raw_trim}\n```\n\n</details>\n\n"
-        f"{marker}\n"
-    )
+def fill_pr_body(repo: str, pr: int, proposed: str) -> str:
+    """Write the proposed description if there is none yet: empty, or exactly the template."""
+    template = Path(__file__).parent.parent / "pull_request_template.md"
     try:
-        # Error path emits no reconciliation; archive of prior findings is
-        # preserved as-is by render_section_archive (the prior section's
-        # findings show "❔ Status unknown in current run").
-        upsert_persona_section(repo, pr, persona, body, reconciliation=[])
-    except Exception as e:  # last-resort: surface in logs
-        print(f"::error::Failed to post error sticky: {e}", file=sys.stderr)
-        print(f"::error::Original Codex output ({len(raw)} chars):", file=sys.stderr)
-        print(raw_trim, file=sys.stderr)
-
-
-_PR_BODY_TRIVIAL_MAX_CHARS = 150
-
-
-def _pr_body_is_trivial(body: str) -> bool:
-    """
-    A PR body is considered 'trivial' if (after stripping the GitHub PR template
-    boilerplate, checkbox lines, and headings) less than ~150 chars of real
-    prose remain. Used to decide whether the auditor's proposed_pr_body should
-    auto-apply.
-    """
-    if body is None:
-        return True
-    # Strip lines that are just headers, checkboxes, comments, or empty.
-    keep_lines: list[str] = []
-    for line in body.splitlines():
-        s = line.strip()
-        if not s:
-            continue
-        if s.startswith("#"):
-            continue
-        if s.startswith("<!--") and s.endswith("-->"):
-            continue
-        if re.match(r"^[-*]\s*\[[ xX]\]", s):  # markdown checkbox
-            continue
-        if re.match(r"^[-*]\s+(N/A|TBD|—|-)\s*$", s, re.IGNORECASE):
-            continue
-        if s in {"## Description", "## Related Issue(s)", "## Type of Change",
-                 "## Breaking Change", "## Checklist", "## Screenshots (if applicable)",
-                 "## Additional Notes"}:
-            continue
-        keep_lines.append(s)
-    substance = " ".join(keep_lines)
-    return len(substance) < _PR_BODY_TRIVIAL_MAX_CHARS
-
-
-def maybe_patch_pr_body(
-    repo: str, pr: int, proposed: str | None
-) -> str | None:
-    """
-    If the auditor proposed a body AND the current body is trivial, PATCH it.
-    Returns a short note for the sticky summary, or None if no action taken.
-    """
-    if not proposed or not proposed.strip():
-        return None
-    try:
-        pr_obj = gh_api("GET", f"repos/{repo}/pulls/{pr}")
+        body = (gh(f"repos/{repo}/pulls/{pr}")["body"] or "").replace("\r\n", "\n").strip()
+        if body not in ("", template.read_text().strip() if template.exists() else ""):
+            return ""
+        gh("-X", "PATCH", f"repos/{repo}/pulls/{pr}", body={"body": proposed})
     except RuntimeError as e:
-        print(f"::warning::Could not read PR for body check: {e}", file=sys.stderr)
-        return None
-    if not isinstance(pr_obj, dict):
-        return None
-    current = pr_obj.get("body") or ""
-    if not _pr_body_is_trivial(current):
-        return (
-            "_The Auditor proposed a replacement PR description, but the "
-            "current body is non-trivial; not overwriting. Maintainers: ask "
-            "the Auditor to regenerate if you want it._"
-        )
-    try:
-        gh_api("PATCH", f"repos/{repo}/pulls/{pr}", {"body": proposed})
-        print("Patched PR body with auditor's proposal.", file=sys.stderr)
-        return "_PR body was empty/trivial; the Auditor has auto-filled it. Please review._"
-    except RuntimeError as e:
-        print(f"::warning::Failed to patch PR body: {e}", file=sys.stderr)
-        return f"_Auditor proposed a PR body but the PATCH failed: {e}_"
-
-
-UNIFIED_MARKER = "<!-- ai-review:unified -->"
-_ARCHIVE_BEGIN_RE = re.compile(
-    r"<details>\s*<summary>[^<]*Previous run \(superseded\)[^<]*</summary>.*?</details>",
-    re.DOTALL,
-)
-_STATUS_LABEL = {
-    "addressed": "✅ Addressed",
-    "no_longer_applies": "⏭️ No longer applies",
-    "not_addressed": "➡️ Carried forward to current findings",
-}
-
-
-def _section_markers(persona: str) -> tuple[str, str]:
-    return (f"<!-- ai-review:{persona}:begin -->",
-            f"<!-- ai-review:{persona}:end -->")
-
-
-def render_persona_section(persona: str, body: str) -> str:
-    begin, end = _section_markers(persona)
-    return f"{begin}\n\n{body.strip()}\n\n{end}"
-
-
-def render_placeholder_section(persona: str) -> str:
-    label = persona.capitalize()
-    return render_persona_section(
-        persona,
-        f"_{_PERSONA_HEADER.get(persona, label)} has not yet run on this PR._",
-    )
-
-
-def render_unified_comment(skeptic_section: str, auditor_section: str) -> str:
-    """Compose the unified sticky body. Both sections always present."""
-    return (
-        f"{UNIFIED_MARKER}\n\n"
-        f"{skeptic_section}\n\n"
-        f"---\n\n"
-        f"{auditor_section}\n"
-    )
-
-
-def extract_section_body(unified_body: str, persona: str) -> str:
-    """Pull out the inner content between this persona's begin/end markers."""
-    begin, end = _section_markers(persona)
-    pattern = re.compile(
-        re.escape(begin) + r"\s*(.*?)\s*" + re.escape(end), re.DOTALL
-    )
-    m = pattern.search(unified_body)
-    return m.group(1).strip() if m else ""
-
-
-def replace_persona_section(body: str, persona: str, new_section: str) -> str:
-    """
-    Replace the persona's existing section in the unified comment body. If
-    absent (e.g. the comment was created with just the other persona's section),
-    append it after a horizontal rule.
-    """
-    begin, end = _section_markers(persona)
-    pattern = re.compile(re.escape(begin) + r".*?" + re.escape(end), re.DOTALL)
-    # re.sub treats backslashes in `repl` as escape sequences; pass a lambda
-    # to insert new_section literally.
-    if pattern.search(body):
-        return pattern.sub(lambda _m: new_section, body)
-    return body.rstrip() + "\n\n---\n\n" + new_section + "\n"
-
-
-def find_unified_sticky(
-    repo: str, pr: int
-) -> tuple[int | None, str, str]:
-    """Find the single unified ai-review sticky on the PR, if it exists."""
-    comments = gh_api(
-        "GET",
-        f"repos/{repo}/issues/{pr}/comments?per_page=100",
-        paginate=True,
-    )
-    if not isinstance(comments, list):
-        return (None, "", "")
-    for c in comments:
-        if UNIFIED_MARKER in c.get("body", ""):
-            return (int(c["id"]), c.get("body", ""), c.get("html_url", ""))
-    return (None, "", "")
-
-
-def post_new_sticky(repo: str, pr: int, body: str) -> dict:
-    return gh_api("POST", f"repos/{repo}/issues/{pr}/comments", {"body": body})
-
-
-def edit_comment(repo: str, comment_id: int, body: str) -> None:
-    gh_api("PATCH", f"repos/{repo}/issues/comments/{comment_id}", {"body": body})
-
-
-def render_section_archive(
-    prior_section_body: str, reconciliation: list[dict]
-) -> str:
-    """
-    Build a collapsed <details> block showing the just-superseded findings
-    with strikethrough + addressed/not-addressed/no-longer-applies status from
-    the new run's reconciliation. Each rerun replaces the prior archive (we
-    don't chain history — comment would grow forever; GitHub's comment 'edited'
-    tab preserves the full trail anyway).
-    """
-    # Strip any pre-existing archive from the prior section before parsing, so
-    # we only annotate the LAST live findings, not older archives.
-    section_no_archive = _ARCHIVE_BEGIN_RE.sub("", prior_section_body)
-    rows = parse_prior_findings(section_no_archive)
-    if not rows:
+        print(f"::warning::the description was not filled: {e}", file=sys.stderr)
         return ""
-    status_by_fid: dict[str, dict] = {
-        r["prior_finding_id"]: r
-        for r in reconciliation
-        if r.get("prior_finding_id")
-    }
-    table_lines = [
-        "| ~~Sev~~ | ~~File~~ | ~~Finding~~ | Status |",
-        "| --- | --- | --- | --- |",
-    ]
-    for r in rows:
-        rec = status_by_fid.get(r["fid"])
-        if rec is None:
-            status_md = "❔ Status unknown in current run"
-        else:
-            status_md = _STATUS_LABEL.get(rec["status"], rec["status"])
-            note = rec.get("note_markdown")
-            if note:
-                status_md += f"<br/>_{note.strip()}_"
-        table_lines.append(
-            f"| ~~**{r['sev']}**~~ | ~~{r['fileloc']}~~ | ~~{r['title']}~~ | {status_md} |"
-        )
-    return (
-        "<details>\n"
-        "<summary>📜 Previous run (superseded)</summary>\n\n"
-        + "\n".join(table_lines)
-        + "\n\n</details>"
-    )
+    return "_The description was empty; the review has filled it. Please check._\n\n"
 
 
-def upsert_persona_section(
-    repo: str,
-    pr: int,
-    persona: str,
-    new_inner: str,
-    reconciliation: list[dict],
-) -> str:
-    """
-    Find or create the unified sticky and replace this persona's section with
-    `new_inner` plus an archive of the prior section's findings. Returns the
-    html_url of the (created or updated) unified comment.
-    """
-    existing_id, existing_body, existing_url = find_unified_sticky(repo, pr)
+def find_summary(repo: str, pr: int) -> dict | None:
+    """The summary comment of this reviewer's own account."""
+    pages = gh("--paginate", "--slurp", f"repos/{repo}/issues/{pr}/comments?per_page=100")
+    return next((c for page in pages for c in page
+                 if c["user"]["login"] == f"{BOT}[bot]" and SUMMARY_MARKER in c["body"]), None)
 
-    if existing_id is None:
-        # First run on this PR — initialize the unified sticky. No prior to
-        # archive.
-        full_section = render_persona_section(persona, new_inner)
-        other = "auditor" if persona == "skeptic" else "skeptic"
-        placeholder = render_placeholder_section(other)
-        unified = (
-            render_unified_comment(full_section, placeholder)
-            if persona == "skeptic"
-            else render_unified_comment(placeholder, full_section)
-        )
-        created = post_new_sticky(repo, pr, unified)
-        return created.get("html_url", "")
 
-    # Sticky exists. Extract this persona's prior section content (if any) and
-    # build an archive of its findings annotated with reconciliation status.
-    prior_inner = extract_section_body(existing_body, persona)
-    archive = render_section_archive(prior_inner, reconciliation) if prior_inner else ""
-    new_inner_full = new_inner.rstrip()
-    if archive:
-        new_inner_full += "\n\n---\n\n" + archive
-    full_section = render_persona_section(persona, new_inner_full)
-    new_body = replace_persona_section(existing_body, persona, full_section)
-    edit_comment(repo, existing_id, new_body)
-    return existing_url
+NOTHING: dict[str, Any] = {
+    "verdict": "REVIEWED", "scrutiny_note": "", "summary_markdown": "", "conclusion_markdown": "",
+    "inline_findings": [], "off_diff_findings": [], "open_threads": [], "unread_files": [],
+    "proposed_pr_body": None,
+}
+
+
+def load_review(raw: str) -> dict:
+    """Parse the model output; raises ValueError with what is wrong."""
+    doc = json.loads(raw)
+    wrong = [k for k, v in NOTHING.items() if not isinstance(doc, dict) or k not in doc
+             or not isinstance(doc[k], (str, type(None)) if v is None else type(v))]
+    if wrong:
+        raise ValueError("missing or of the wrong type: " + ", ".join(wrong))
+    for f in doc["inline_findings"]:
+        if "<!--" in (f["suggestion"] or ""):  # it could carry a marker, and must stay exact
+            f["suggestion"] = None
+    doc = without_comments(doc)
+    for f in doc["inline_findings"] + doc["off_diff_findings"]:
+        f["title"] = " ".join(f["title"].split()).replace("**", "")
+        f["where"] = " ".join(where(f).split())
+        # Nobody has to look for a CRITICAL finding among the nits.
+        f["likely_nit"] &= f["severity"] != "CRITICAL" and doc["verdict"] != "MALICIOUS"
+    return doc
+
+
+def without_comments(value: Any) -> Any:
+    """The model has read text from the PR. The markers are HTML comments, so its
+    output must not contain any."""
+    if isinstance(value, str):
+        return value.replace("<!--", "< !--")
+    if isinstance(value, dict):
+        return {k: without_comments(v) for k, v in value.items()}
+    return [without_comments(v) for v in value] if isinstance(value, list) else value
 
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--persona", required=True, choices=["skeptic", "auditor"])
     p.add_argument("--pr", required=True, type=int)
     p.add_argument("--repo", required=True)
     p.add_argument("--commit-sha", required=True)
-    p.add_argument("--input-file", required=True,
-                   help="JSON file produced by Codex against codex-output-schema.json")
+    p.add_argument("--base-ref", required=True)
+    p.add_argument("--input", required=True, type=Path, help="Directory with the result")
     args = p.parse_args()
+    unchanged = os.environ["MODE"] == "none"  # no new review, only a look at the threads
+    summary_only = os.environ.get("SUMMARY_ONLY") == "true"
 
-    if not os.environ.get("GH_TOKEN"):
-        print("::error::GH_TOKEN must be set", file=sys.stderr)
-        return 1
-
-    with open(args.input_file) as f:
-        raw = f.read().strip()
-    if not raw:
-        # Even an empty Codex output should produce a sticky so the next run's
-        # `prior-*-comment.md` makes the failure visible to the agent.
-        _post_error_sticky(
-            args.repo, args.pr, args.persona,
-            "Codex produced no output. Check the workflow logs for the model error.",
-            raw="(empty)",
-        )
-        return 1
-    try:
-        doc = json.loads(raw)
-    except json.JSONDecodeError as e:
-        # Pass the error back to the agent via the next run's prior-comment.md.
-        _post_error_sticky(
-            args.repo, args.pr, args.persona,
-            f"Codex emitted output that did not parse as JSON: {e}. "
-            "On the next run, you (the agent) will see this comment as your "
-            "prior verdict — please re-emit the output strictly per "
-            "`codex-output-schema.json` (valid JSON, all required fields).",
-            raw=raw,
-        )
-        return 1
-
-    # Validate required top-level fields. If anything is missing, post an
-    # error sticky so the agent sees the schema mismatch on the next run.
-    required = {
-        "verdict": (str,),
-        "scrutiny_note": (str,),
-        "summary_markdown": (str,),
-        "conclusion_markdown": (str,),
-        "inline_findings": (list,),
-        "off_diff_findings": (list,),
-        "prior_reconciliation": (list,),
-        "proposed_pr_body": (str, type(None)),
-    }
-    problems: list[str] = []
-    for key, typs in required.items():
-        if key not in doc:
-            problems.append(f"missing required field `{key}`")
-        elif not isinstance(doc[key], typs):
-            names = "|".join(t.__name__ for t in typs)
-            problems.append(f"`{key}` must be {names}, got {type(doc[key]).__name__}")
-    if problems:
-        _post_error_sticky(
-            args.repo, args.pr, args.persona,
-            "Codex output parsed as JSON but does not match the schema: "
-            + "; ".join(problems)
-            + ". Re-emit strictly per `codex-output-schema.json`.",
-            raw=raw,
-        )
-        return 1
-
-    verdict = (doc.get("verdict") or "").strip()
-    inline = doc.get("inline_findings") or []
-    off_diff = doc.get("off_diff_findings") or []
-    reconciliation = doc.get("prior_reconciliation") or []
-
-    # Auditor-only: maybe PATCH the PR body. Prepend the resulting note to
-    # summary_markdown so the sticky reflects the action taken.
-    if args.persona == "auditor":
-        note = maybe_patch_pr_body(args.repo, args.pr, doc.get("proposed_pr_body"))
-        if note:
-            existing = doc.get("summary_markdown") or ""
-            doc["summary_markdown"] = note + ("\n\n" + existing if existing.strip() else "")
-
-    # 1. Post the inline review (if any findings have a pinnable line).
-    inline_urls: dict[str, str] = {}
-    posted: list[dict] = []
-    if inline:
+    prior = find_summary(args.repo, args.pr)
+    fail = (args.repo, args.pr, prior, args.commit_sha)
+    published = last_run(prior["body"]) if prior else "none"
+    if os.environ["STARTED_FROM"] and published not in ("none", os.environ["STARTED_FROM"]):
+        if MARKER_RE.search(prior["body"])[2] != args.commit_sha:
+            print("::error::Another round was published since this result was made. Rerun all jobs.")
+            return 1
+        print("::notice::This commit has a published review. Only the threads count.")
+        unchanged = True
+    # Codex leaves no result, or an empty one, if it fails.
+    result = args.input / "review.json"
+    raw = result.read_text().strip() if result.exists() else ""
+    if not (args.input / "pr-files.json").exists() or not (raw or unchanged):
+        return post_failure(*fail, "The review failed, was cancelled or ran out of time; see the workflow "
+                                   "log. Rerun all jobs.")
+    doc = NOTHING
+    if not unchanged:
         try:
-            review_comments = [to_review_comment(f) for f in inline]
-            _, posted = post_review(args.repo, args.pr, args.commit_sha, review_comments)
-        except RuntimeError as e:
-            print(f"::warning::review post failed; rendering without inline links: {e}",
-                  file=sys.stderr)
-        # Match returned comments back to our findings by fid embedded in the body.
-        for c in posted:
-            body = c.get("body", "")
-            m = re.search(r"<!--\s*fid:([A-Za-z0-9]+)\s*-->", body)
-            if m:
-                inline_urls[m.group(1)] = c.get("html_url", "")
+            doc = load_review(raw)
+        except ValueError as e:
+            print(raw)
+            return post_failure(*fail, f"The model's output is not usable: {e}. Rerun all jobs.")
+        if doc["verdict"] not in ("REVIEWED", "MALICIOUS"):
+            return post_failure(*fail, "The model declined the review. Rerun all jobs. " + doc["summary_markdown"])
+    if doc["proposed_pr_body"]:
+        doc["summary_markdown"] = (fill_pr_body(args.repo, args.pr, doc["proposed_pr_body"])
+                                   + doc["summary_markdown"])
+    # After an error with a thread, everything is reviewed again. The run stays the one
+    # before, so that this result can also be applied once more.
+    not_reviewed = f"\n\n<!-- ai-review:run {published} - {args.base_ref} -->"
 
-    # 2. Build this persona's section body and upsert into the unified sticky.
-    findings_table = render_findings_table(inline, off_diff, inline_urls)
-    section_body = render_new_sticky(
-        persona=args.persona,
-        verdict=verdict,
-        scrutiny_note=doc.get("scrutiny_note", ""),
-        summary_markdown=doc.get("summary_markdown", ""),
-        conclusion_markdown=doc.get("conclusion_markdown", ""),
-        findings_table=findings_table,
-        off_diff=off_diff,
-        reconciliation=reconciliation,
-        prior_url=None,
-    )
-    url = upsert_persona_section(
-        args.repo, args.pr, args.persona, section_body, reconciliation
-    )
-    print(f"Updated unified sticky ({args.persona} section): {url}", file=sys.stderr)
-    # If running inside a GitHub Actions step, surface the URL + verdict as
-    # step outputs so a downstream notify job can post a single "review
-    # updated" pointer comment at the bottom of the PR.
-    gh_output = os.environ.get("GITHUB_OUTPUT")
-    if gh_output and url:
-        with open(gh_output, "a") as f:
-            f.write(f"posted_url={url}\n")
-            f.write(f"verdict={verdict}\n")
+    threads = read_threads(args.repo, args.pr)
+    by_number = {t["number"]: t for t in threads}
+    newest = newest_threads(threads)
+
+    # Which findings need a thread?
+    wanted: dict[str, dict] = {}
+    decided: dict[str, dict] = {}
+    still_reported: dict[str, str] = {}  # descriptions by key
+    reported = sorted(doc["inline_findings"] + doc["off_diff_findings"], key=lambda f: RANK[f["severity"]])
+    for f in reported:
+        f["key"] = by_number.get(f["thread"], {}).get("key")
+        if not f["key"] or f["key"] in still_reported:  # new, or a second one for the same thread
+            f["key"] = finding_key(f["where"], f["title"].lower())
+            if still_reported.get(f["key"], f["description"]) != f["description"]:
+                f["key"] = finding_key(f["where"], f["title"].lower(), f["description"])
+        still_reported.setdefault(f["key"], f["description"])
+        t = newest.get(f["key"])
+        more_serious = t and f["severity"] in BLOCKING and RANK[f["severity"]] < RANK[t["severity"]]
+        if t and t["closed_by"] and not (more_serious and not f["likely_nit"]):
+            decided[f["key"]] = t
+        elif not f["likely_nit"] and f["severity"] != "LOW" and (not t or t["fixed"] or more_serious):
+            wanted.setdefault(f["key"], thread_for(f))
+
+    # What does the review say about its open threads?
+    notes = [f"- 🤝 Closed by {t['closed_by']}, still in the code: [{t['title']}]({t['url']})"
+             for t in decided.values()]
+    closed = []
+    failed = False
+    for entry in doc["open_threads"]:
+        t = by_number.get(entry["thread"])
+        if t and t["open"]:
+            label = "➡️ Still there"
+            if entry["status"] != "still_there" and t["key"] not in still_reported:
+                word = f"Fixed in {args.commit_sha[:9]}" if entry["status"] == "fixed" else "Withdrawn"
+                label = f"✅ {word}"
+                if close_thread(args.repo, args.pr, t, f"{word}. {entry['note']}"):
+                    closed.append(t)
+                else:
+                    failed = True
+                    label += ", but the thread could not be closed and still counts. The next round tries again"
+            notes.append(f"- {label}: [{t['title']}]({t['url']}) — {one_line(entry['note'], 500)}")
+    for t in threads:
+        if t["open"] and t["resolved"] and t not in closed:
+            wanted.setdefault(t["key"], thread_again(t))
+
+    # Open them, then see what is on GitHub.
+    if summary_only:
+        rows = [f for f in reported if not f["likely_nit"] and f["severity"] != "LOW"]
+    else:
+        paths = [f["path"] for f in json.loads((args.input / "pr-files.json").read_text())["files"]]
+        for c in wanted.values():
+            c["url"] = open_thread(args.repo, args.pr, args.commit_sha, c, paths)
+        last = max(by_number, default=0)
+        threads = read_threads(args.repo, args.pr)
+        for t in threads:
+            if t["number"] > last and t["key"] in wanted:
+                wanted[t["key"]]["url"] = t["url"]
+        missing = [c for c in wanted.values() if not c["url"]]
+        if missing:
+            texts = "\n\n".join(c["body"] for c in missing)
+            return post_failure(
+                *fail, f"GitHub did not open a thread for {len(missing)} finding(s). Rerun the failed job.\n\n{texts}",
+                not_reviewed)
+        newest = newest_threads(threads)
+        for t in threads:  # older threads for the same finding
+            if t["open"] and not t["resolved"]:
+                new = wanted.get(t["key"], newest[t["key"]])
+                if (new["url"] != t["url"] and new.get("open", True)
+                        and RANK[new["severity"]] <= RANK[t["severity"]]):
+                    if close_thread(args.repo, args.pr, t, f"Replaced by {new['url']}."):
+                        closed.append(t)
+                    else:
+                        failed = True
+        # A thread that was opened a moment ago may not be in the list yet.
+        gone = {t["number"] for t in closed}
+        rows = [{**t, "where": where(t)} for t in threads if t["open"] and t["number"] not in gone]
+        rows += [c for c in wanted.values() if c["url"] not in {t["url"] for t in threads}]
+
+    red = [r for r in rows if r["severity"] in BLOCKING]
+    verdict = "MALICIOUS" if doc["verdict"] == "MALICIOUS" else "BLOCK" if red else "PASS"
+    for r in red:
+        print(f"::error::{r['severity']}: {r['title']} {r.get('url', '')}")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        if not unchanged:
+            shown = [f for f in reported if f["key"] not in decided]
+            body = render_summary(
+                doc, verdict, args.commit_sha, rows, rows if summary_only else [],
+                [f for f in shown if f["severity"] == "LOW" and not f["likely_nit"]],
+                [f for f in shown if f["likely_nit"]], notes)
+            if len(body) > 60000:  # GitHub's limit is 65,536, and a failure may add a notice
+                print(body)
+                body = body[:60000] + "\n\n_(shortened, the full text is in the workflow log)_"
+            run = f"{os.environ['GITHUB_RUN_ID']}.{os.environ['GITHUB_RUN_ATTEMPT']}"
+            # Without a commit in the marker, the next round reviews everything.
+            again = doc["unread_files"] or verdict == "MALICIOUS" or summary_only
+            body += not_reviewed if failed else (
+                f"\n\n<!-- ai-review:run {run} {'-' if again else args.commit_sha} {args.base_ref} -->")
+            out.write(f"posted_url={write_summary(args.repo, args.pr, body, prior)}\n")
+        elif prior:  # No new text, but the threads may have changed the verdict.
+            line = f"**VERDICT:** {verdict} for commit {args.commit_sha[:9]}. The text below is from the last review."
+            body = re.sub(r"^\*\*VERDICT:\*\* .*", line, NOTICE_RE.sub("", prior["body"]), count=1, flags=re.MULTILINE)
+            if body != prior["body"]:
+                gh("-X", "PATCH", f"repos/{args.repo}/issues/comments/{prior['id']}", body={"body": body})
+        out.write(f"verdict={verdict}\n")
     return 0
 
 

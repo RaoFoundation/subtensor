@@ -8,29 +8,35 @@
     "conclusion_markdown",
     "inline_findings",
     "off_diff_findings",
-    "prior_reconciliation",
+    "open_threads",
+    "unread_files",
     "proposed_pr_body"
   ],
   "properties": {
     "verdict": {
       "type": "string",
-      "description": "Verdict line value. Skeptic: 'SAFE' | 'VULNERABLE' | 'MALICIOUS'. Auditor: '👍' | '👎'."
+      "enum": [
+        "REVIEWED",
+        "MALICIOUS",
+        "NOT_REVIEWED"
+      ],
+      "description": "REVIEWED unless there is evidence of intent, or the review was not possible. Whether the check is red follows from the findings."
     },
     "scrutiny_note": {
       "type": "string",
-      "description": "One-line scrutiny / calibration summary (contributor tier, gittensor association, etc.)."
+      "description": "One line on the author and on what the review concentrated on."
     },
     "summary_markdown": {
       "type": "string",
-      "description": "Markdown body for the sticky comment that goes between the verdict header and the findings table. Do NOT include the verdict line, the findings table, the prior-reconciliation list, or the conclusion — those are rendered by the post-script."
+      "description": "Goes between the verdict and the findings. Usually empty."
     },
     "conclusion_markdown": {
       "type": "string",
-      "description": "One- or two-sentence verdict justification rendered as the sticky's final paragraph."
+      "description": "One or two sentences: can this be merged, and why."
     },
     "inline_findings": {
       "type": "array",
-      "description": "Findings pinned to a specific line in the PR diff. Each becomes an inline PR review comment.",
+      "description": "Findings pinned to a specific line in the PR diff. CRITICAL, HIGH and MEDIUM open a review thread; LOW is one line in the summary comment.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -40,9 +46,13 @@
           "start_line",
           "side",
           "severity",
+          "likely_nit",
           "title",
-          "body_markdown",
-          "suggestion"
+          "description",
+          "impact",
+          "decision",
+          "suggestion",
+          "thread"
         ],
         "properties": {
           "path": {
@@ -54,79 +64,169 @@
             "description": "Diff line number; use the new-file line for RIGHT side, old-file line for LEFT."
           },
           "start_line": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "description": "First line of a multi-line range. Null for single-line findings."
           },
           "side": {
             "type": "string",
-            "enum": ["RIGHT", "LEFT"],
+            "enum": [
+              "RIGHT",
+              "LEFT"
+            ],
             "description": "RIGHT for added/context lines, LEFT for removed lines."
           },
           "severity": {
             "type": "string",
-            "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW"
+            ]
+          },
+          "likely_nit": {
+            "type": "boolean",
+            "description": "True for what review.md calls a likely nit: listed apart, no thread, no effect on the check. The severity stays."
           },
           "title": {
             "type": "string",
             "description": "Short headline (used as the table row title and the inline comment header)."
           },
-          "body_markdown": {
+          "description": {
             "type": "string",
-            "description": "Markdown body of the inline comment. Do NOT include a ```suggestion fence here — put replacement code in `suggestion`."
+            "description": "What goes wrong and how it is reached, with path:line."
+          },
+          "impact": {
+            "type": "string",
+            "description": "Who or what is affected, and how badly."
+          },
+          "decision": {
+            "type": "string",
+            "description": "The fix, or the options to choose from. No ```suggestion fence; put replacement code in `suggestion`."
           },
           "suggestion": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "description": "Optional replacement text. When non-null, the post-script wraps it in a ```suggestion fence so GitHub renders the 'Apply suggestion' button. Lines in the suggestion replace lines start_line..line (or just `line` when start_line is null)."
+          },
+          "thread": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "`number` of your earlier thread about the same problem in review-threads.json, or null for a new finding."
           }
         }
       }
     },
     "off_diff_findings": {
       "type": "array",
-      "description": "Findings that cannot be pinned to a diff line (e.g. 'missing test file entirely', 'PR description is wrong'). Rendered as a list under '## Other findings'.",
+      "description": "Findings that cannot be pinned to a diff line (e.g. a caller that the diff does not touch).",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["severity", "title", "body_markdown", "approximate_location"],
+        "required": [
+          "severity",
+          "likely_nit",
+          "title",
+          "description",
+          "impact",
+          "decision",
+          "approximate_location",
+          "thread"
+        ],
         "properties": {
           "severity": {
             "type": "string",
-            "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW"
+            ]
           },
-          "title": {"type": "string"},
-          "body_markdown": {"type": "string"},
+          "likely_nit": {
+            "type": "boolean",
+            "description": "True for what review.md calls a likely nit: listed apart, no thread, no effect on the check. The severity stays."
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "impact": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string"
+          },
           "approximate_location": {
-            "type": ["string", "null"],
-            "description": "Free-form hint like 'pallets/foo/' or 'PR body' when applicable."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Full path of the changed file it belongs to, then the place, like 'pallets/foo/src/lib.rs: caller in bar()'. Null if it belongs to no file, such as a problem with the description."
+          },
+          "thread": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "`number` of your earlier thread about the same problem in review-threads.json, or null for a new finding."
           }
         }
       }
     },
     "proposed_pr_body": {
-      "type": ["string", "null"],
-      "description": "Auditor-only. When the existing PR body is empty or trivial, populate this with a proposed PR description (full markdown, ready to drop into the body). The post-script PATCHes the PR body with this content ONLY when the current body is empty/trivial. Skeptic always sets this to null."
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A full description in markdown if the current one is empty or only the template, else null. Only then does the post-script write it into the pull request."
     },
-    "prior_reconciliation": {
+    "open_threads": {
       "type": "array",
-      "description": "One entry for each finding in the prior sticky comment (read from /tmp/ai-review-context/prior-<persona>-comment.md, which has finding IDs in HTML comment markers like <!-- fid:abc12345 -->). Skip if no prior comment exists.",
+      "description": "One entry for each thread in review-threads.json with `open` true.",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["prior_finding_id", "status", "note_markdown"],
+        "required": [
+          "thread",
+          "status",
+          "note"
+        ],
         "properties": {
-          "prior_finding_id": {
-            "type": "string",
-            "description": "The finding ID from the prior sticky's <!-- fid:... --> marker."
+          "thread": {
+            "type": "integer",
+            "description": "`number` of the thread."
           },
           "status": {
             "type": "string",
-            "enum": ["addressed", "not_addressed", "no_longer_applies"]
+            "enum": [
+              "fixed",
+              "withdrawn",
+              "still_there"
+            ],
+            "description": "fixed: gone from the code. withdrawn: an answer in the thread, checked against the code, shows that it never was a problem. The bot posts the note and closes both."
           },
-          "note_markdown": {
-            "type": ["string", "null"],
-            "description": "Optional short explanation."
+          "note": {
+            "type": "string",
+            "description": "The evidence in one sentence."
           }
         }
+      }
+    },
+    "unread_files": {
+      "type": "array",
+      "description": "Full paths of all changed files that you did not read in full. Usually empty.",
+      "items": {
+        "type": "string"
       }
     }
   }
