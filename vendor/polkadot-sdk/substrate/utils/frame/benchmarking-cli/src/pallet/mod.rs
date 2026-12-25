@@ -97,6 +97,14 @@ pub struct PalletCmd {
 	#[arg(long, default_value_t = 1)]
 	pub external_repeat: u32,
 
+	/// Stop repeating an input from the client once its repetitions took this long.
+	///
+	/// Together with a high `--external-repeat`, fast benchmarks get many samples and slow ones
+	/// few, without knowing in advance which are slow. The analyses in the printed summary expect
+	/// the same number of repetitions for every input.
+	#[arg(long, value_name = "MILLISECONDS", requires = "quiet")]
+	external_repeat_limit: Option<u64>,
+
 	/// Print the raw results in JSON format.
 	#[arg(long = "json")]
 	pub json_output: bool,

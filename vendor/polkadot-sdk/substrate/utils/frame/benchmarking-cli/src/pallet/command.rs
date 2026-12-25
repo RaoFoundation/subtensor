@@ -519,7 +519,12 @@ impl PalletCmd {
 					batches_db.extend(batch);
 				}
 				// Finally run a bunch of loops to get extrinsic timing information.
+				let repeating_since = time::Instant::now();
 				for r in 0..self.external_repeat {
+					let limit = self.external_repeat_limit.map(time::Duration::from_millis);
+					if r > 0 && limit.is_some_and(|limit| repeating_since.elapsed() >= limit) {
+						break
+					}
 					let state = &state_without_tracking;
 					let batch = match Self::exec_state_machine::<
 						std::result::Result<Vec<BenchmarkBatch>, String>,
@@ -574,7 +579,10 @@ impl PalletCmd {
 			}
 		}
 
-		assert!(batches_db.len() == batches.len() / self.external_repeat as usize);
+		assert!(
+			self.external_repeat_limit.is_some() ||
+				batches_db.len() == batches.len() / self.external_repeat as usize
+		);
 
 		if !failed.is_empty() {
 			failed.sort();
