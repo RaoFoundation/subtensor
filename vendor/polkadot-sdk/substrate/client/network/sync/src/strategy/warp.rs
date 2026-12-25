@@ -287,14 +287,22 @@ where
 
 	/// Notify that a peer has disconnected.
 	pub fn remove_peer(&mut self, peer_id: &PeerId) {
-		if let Some(state) = self.peers.remove(peer_id) {
-			if !state.state.is_available() {
-				if let Some(bad_peer) =
-					self.disconnected_peers.on_disconnect_during_request(*peer_id)
-				{
-					self.actions.push(SyncingAction::DropPeer(bad_peer));
-				}
-			}
+		// A peer that leaves with a request in flight failed it.
+		self.on_request_failed(peer_id);
+		self.peers.remove(peer_id);
+	}
+
+	/// Notify that the request sent to a peer failed.
+	///
+	/// The peer is free for another request once its backoff is over.
+	pub fn on_request_failed(&mut self, peer_id: &PeerId) {
+		let Some(peer) = self.peers.get_mut(peer_id) else { return };
+		if peer.state.is_available() {
+			return
+		}
+		peer.state = PeerState::Available;
+		if let Some(bad_peer) = self.disconnected_peers.on_disconnect_during_request(*peer_id) {
+			self.actions.push(SyncingAction::DropPeer(bad_peer));
 		}
 	}
 

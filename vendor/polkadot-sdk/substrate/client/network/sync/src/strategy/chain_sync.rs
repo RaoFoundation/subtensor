@@ -655,6 +655,38 @@ where
 		}
 	}
 
+	fn on_request_failed(&mut self, peer_id: &PeerId, key: StrategyKey) {
+		if Self::STRATEGY_KEY != key {
+			warn!(target: LOG_TARGET, "Unexpected failed request strategy key {key:?}");
+			debug_assert!(false);
+			return;
+		}
+
+		// Release the work of the failed request as `remove_peer()` does, but keep the peer: it
+		// is asked again once its backoff is over.
+		let Some(peer) = self.peers.get_mut(peer_id) else { return };
+		match std::mem::replace(&mut peer.state, PeerSyncState::Available) {
+			PeerSyncState::Available => return,
+			PeerSyncState::DownloadingJustification(_) => {
+				// Retry the justification, from another peer first.
+				self.extra_justifications.on_response::<()>(*peer_id, None);
+			},
+			PeerSyncState::AncestorSearch { .. } |
+			PeerSyncState::DownloadingNew(_) |
+			PeerSyncState::DownloadingStale(_) |
+			PeerSyncState::DownloadingState |
+			PeerSyncState::DownloadingGap(_) => {},
+		}
+		self.blocks.clear_peer_download(peer_id);
+		if let Some(gap_sync) = &mut self.gap_sync {
+			gap_sync.blocks.clear_peer_download(peer_id)
+		}
+		if let Some(bad_peer) = self.disconnected_peers.on_disconnect_during_request(*peer_id) {
+			self.actions.push(SyncingAction::DropPeer(bad_peer));
+		}
+		self.allowed_requests.set_all();
+	}
+
 	fn on_blocks_processed(
 		&mut self,
 		imported: usize,
