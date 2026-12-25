@@ -712,7 +712,8 @@ impl<T: Config> Pallet<T> {
 
         // Sort by BlockAtRegistration (descending), then by uid (ascending)
         // Recent registration is priority so that we can let older keys expire (get non-immune)
-        triples.sort_by(|(b1, u1, _), (b2, u2, _)| b2.cmp(b1).then(u1.cmp(u2)));
+        triples.sort_by_key(|(block, uid, _)| (core::cmp::Reverse(*block), *uid));
+        log::debug!("owner hotkeys of {netuid:?}: {} registered", triples.len());
 
         // Project to just hotkeys
         let mut owner_hotkeys: Vec<T::AccountId> =
