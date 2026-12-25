@@ -22,7 +22,7 @@ coldkey holds on the subnet (a top-up of the remaining free mass).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.lock_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L2921-L2939) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.lock_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L2791-L2809) |
 
 ## Parameters
 
@@ -75,7 +75,7 @@ result = sub.execute_tool("lock_stake", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.lock_stake` — [`pallets/subtensor/src/macros/dispatches.rs#L2925`](/code/pallets/subtensor/src/macros/dispatches.rs#L2921-L2939):
+`SubtensorModule.lock_stake` — [`pallets/subtensor/src/macros/dispatches.rs#L2795`](/code/pallets/subtensor/src/macros/dispatches.rs#L2791-L2809):
 
 ```rust
 #[pallet::call_index(136)]
@@ -99,6 +99,6 @@ pub fn lock_stake(
 }
 ```
 
-Delegates to [`do_lock_stake`](/code/pallets/subtensor/src/staking/lock.rs#L883), [`with_actual_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L2001), [`staking_hotkeys_walk_actual`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1938).
+Delegates to [`do_lock_stake`](/code/pallets/subtensor/src/staking/lock.rs#L883), [`with_actual_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L2034), [`staking_hotkeys_walk_actual`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1971).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

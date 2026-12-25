@@ -109,7 +109,7 @@ pub(crate) fn constants() -> Value {
         },
         "DEFEATING_ZERO_DELAY_TYPES":["Any","NonCritical","Transfer","SmallTransfer","NonTransfer"],
         "PROTECTED_MANAGEMENT_OPS":["add_proxy","remove_proxy","remove_proxies","kill_pure_proxy"],
-        "PROTECTED_BYPASS_OPS":["announce_proxy_call","remove_proxy_announcement","reject_proxy_announcement","execute_proxy_announced","create_pure_proxy","swap_coldkey","swap_coldkey_announced","clear_coldkey_swap_announcement","dispute_coldkey_swap","release_own_coldkey_swap_destination_reservation"],
+        "PROTECTED_BYPASS_OPS":["announce_proxy_call","remove_proxy_announcement","reject_proxy_announcement","execute_proxy_announced","create_pure_proxy","swap_coldkey"],
         "ACTIVE_ANNOUNCEMENT_STATUSES":["pending","submitting","awaiting_approval"],
         "TRUSTED_ANNOUNCEMENT_LEAVES":TRUSTED_LEAVES
     })
@@ -609,7 +609,6 @@ const TRUSTED_LEAVES: &[&str] = &[
     "SubtensorModule.burned_register",
     "SubtensorModule.claim_root",
     "SubtensorModule.claim_root_with_hotkey",
-    "SubtensorModule.clear_coldkey_swap_announcement",
     "SubtensorModule.close_gamma_deposit",
     "SubtensorModule.commit_mechanism_weights",
     "SubtensorModule.commit_mechanism_weights_for",
@@ -618,7 +617,6 @@ const TRUSTED_LEAVES: &[&str] = &[
     "SubtensorModule.decrease_take",
     "SubtensorModule.deposit_gamma",
     "SubtensorModule.disassociate_hotkey",
-    "SubtensorModule.dispute_coldkey_swap",
     "SubtensorModule.increase_take",
     "SubtensorModule.lock_stake",
     "SubtensorModule.mint_gamma",
@@ -632,7 +630,6 @@ const TRUSTED_LEAVES: &[&str] = &[
     "SubtensorModule.register_leased_network",
     "SubtensorModule.register_limit",
     "SubtensorModule.register_network",
-    "SubtensorModule.release_own_coldkey_swap_destination_reservation",
     "SubtensorModule.remove_stake",
     "SubtensorModule.remove_stake_limit",
     "SubtensorModule.reveal_mechanism_weights",
@@ -664,7 +661,6 @@ const TRUSTED_LEAVES: &[&str] = &[
     "SubtensorModule.swap_basket",
     "SubtensorModule.swap_basket_many",
     "SubtensorModule.swap_coldkey",
-    "SubtensorModule.swap_coldkey_announced",
     "SubtensorModule.swap_hotkey",
     "SubtensorModule.swap_stake",
     "SubtensorModule.swap_stake_limit",
@@ -1810,7 +1806,6 @@ fn config_transition(input: &Value) -> Result<Value> {
                 "submitted",
                 "uncertain",
                 "awaiting_approval",
-                "announced",
                 "executed",
                 "swapped",
             ]
@@ -1974,23 +1969,6 @@ pub(crate) fn evaluate(operation: &str, input: Value) -> Result<Value> {
             Ok(json!({"found":found,"fields":fields}))
         }
         "protected.constants" => Ok(constants()),
-        "protected.migration_preimages" => {
-            let account = hex::decode(text(&input["account"]).trim_start_matches("0x"))
-                .map_err(|_| PolicyError::type_error("invalid migration account"))?;
-            if account.len() != 32 {
-                return Err(PolicyError::range_error(
-                    "migration account must be 32 bytes",
-                ));
-            }
-            let mut preimages = vec![json!(format!("0x{}", hex::encode(&account)))];
-            if let Some(policy) = input["policy"].as_bool() {
-                let mut payload = b"coldkey-swap-v2-policy".to_vec();
-                payload.extend(account);
-                payload.push(u8::from(policy));
-                preimages.push(json!(format!("0x{}", hex::encode(payload))));
-            }
-            Ok(json!(preimages))
-        }
         "protected.refill_supported" => Ok(json!(
             [
                 "transfer",
@@ -2167,8 +2145,12 @@ pub(crate) fn evaluate(operation: &str, input: Value) -> Result<Value> {
         }
         "protected.setup_pending" => Ok(json!(if !input["setup"].is_null() {
             input["setup"]["status"] != "ready"
+                || text(&input["coldkey_swap"]["status"]) == "announced"
         } else {
-            input["coldkey_swap"]["status"] == "pending"
+            matches!(
+                text(&input["coldkey_swap"]["status"]),
+                "pending" | "announced"
+            )
         })),
         "protected.rotation_complete" => {
             let new = &input["new_controller"];

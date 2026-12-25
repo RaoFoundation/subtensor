@@ -128,13 +128,10 @@ export async function fundController(backend: ProtectedProxyBackend, record: Pro
   if (protectedSetupPending(record)) throw new Error('finish protected setup before funding the controller')
   if (sameProtectedAccount(backend, fromAddress, record.controller_ss58) || sameProtectedAccount(backend, fromAddress, record.protected_ss58)) throw new Error('choose a separate funding account; protected refills must use the delayed workflow')
   const view = await backend.snapshot(); requireRecordChain(view, record)
-  const [proxyState, migration, dispute] = await Promise.all([
-    view.query('Proxy', 'Proxies', [record.protected_ss58]), view.query('SubtensorModule', 'ColdkeySwapAnnouncements', [record.controller_ss58]), view.query('SubtensorModule', 'ColdkeySwapDisputes', [record.controller_ss58]),
-  ])
+  const proxyState = await view.query('Proxy', 'Proxies', [record.protected_ss58])
   if (!Array.isArray(proxyState) || !Array.isArray(proxyState[0])) throw new TypeError('invalid protected proxy state')
   const delays = controllerAnyDelays(backend, proxyState[0] as ProxyGrant[], record.controller_ss58)
   if (!delays.length || Math.min(...delays) <= 0) throw new Error('controller has no live delayed Any grant on the protected account')
-  if (migration != null || dispute != null) throw new Error('complete the coldkey migration before topping up its controller')
   const funding = await controllerFunding(backend, record, { snapshot: view }), value = funding.top_up_rao
   if (options.expectedFundingRao != null && value !== amount(options.expectedFundingRao, 'approved funding amount')) throw new Error('controller funding amount changed since approval')
   if (options.maxFundingRao != null && value > amount(options.maxFundingRao, 'maximum controller funding')) throw new RangeError('controller funding exceeds maxFundingRao')

@@ -3228,30 +3228,37 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Sets the announcement delay for coldkey swap.
+        /// Deprecated compatibility entry point retained for call-index stability.
+        /// Coldkey swaps are immediate; always returns `Error::Deprecated`.
         #[pallet::call_index(86)]
-        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_coldkey_swap_announcement_delay())]
+        #[pallet::weight((
+            // Aliases `sudo_set_total_issuance`, the measured zero-DB-access deprecated stub weight.
+            <T as pallet::Config>::WeightInfo::sudo_set_total_issuance(),
+            DispatchClass::Normal,
+            Pays::Yes
+        ))]
+        #[deprecated(note = "Coldkey swaps are immediate; announcement delays are retired")]
         pub fn sudo_set_coldkey_swap_announcement_delay(
-            origin: OriginFor<T>,
-            duration: BlockNumberFor<T>,
+            _origin: OriginFor<T>,
+            _duration: BlockNumberFor<T>,
         ) -> DispatchResult {
-            ensure_root(origin)?;
-            pallet_subtensor::Pallet::<T>::set_coldkey_swap_announcement_delay(duration);
-            log::trace!("ColdkeySwapAnnouncementDelaySet( duration: {duration:?} )");
-            Ok(())
+            Err(Error::<T>::Deprecated.into())
         }
 
-        /// Sets the coldkey swap reannouncement delay.
+        /// Deprecated compatibility entry point retained for call-index stability.
+        /// Coldkey swaps are immediate; always returns `Error::Deprecated`.
         #[pallet::call_index(87)]
-        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_coldkey_swap_reannouncement_delay())]
+        #[pallet::weight((
+            <T as pallet::Config>::WeightInfo::sudo_set_total_issuance(),
+            DispatchClass::Normal,
+            Pays::Yes
+        ))]
+        #[deprecated(note = "Coldkey swaps are immediate; announcement delays are retired")]
         pub fn sudo_set_coldkey_swap_reannouncement_delay(
-            origin: OriginFor<T>,
-            duration: BlockNumberFor<T>,
+            _origin: OriginFor<T>,
+            _duration: BlockNumberFor<T>,
         ) -> DispatchResult {
-            ensure_root(origin)?;
-            pallet_subtensor::Pallet::<T>::set_coldkey_swap_reannouncement_delay(duration);
-            log::trace!("ColdkeySwapReannouncementDelaySet( duration: {duration:?} )");
-            Ok(())
+            Err(Error::<T>::Deprecated.into())
         }
 
         /// Set BurnHalfLife for a subnet.

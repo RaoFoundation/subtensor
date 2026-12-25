@@ -3,4 +3,4 @@ source: runtime/tests/fee_baseline.rs
 description: system_set_storage
 expression: fee
 ---
-67664
+52664

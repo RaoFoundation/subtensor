@@ -12,8 +12,8 @@ test("committed network files have every value and the correct network", () => {
   for (const network of ["devnet", "testnet", "mainnet"]) {
     const loaded = loadParams(fs.readFileSync(path.join(__dirname, "..", `${network}.toml`), "utf8"));
     assert.equal(loaded.metadata.network, network);
-    assert.equal(Object.keys(loaded.values).length, 51);
-    assert.equal(new Set(storagePlan().map((entry) => entry.key)).size, 51);
+    assert.equal(Object.keys(loaded.values).length, 49);
+    assert.equal(new Set(storagePlan().map((entry) => entry.key)).size, 49);
   }
 });
 

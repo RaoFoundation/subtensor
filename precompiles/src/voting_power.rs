@@ -1,15 +1,12 @@
 use core::marker::PhantomData;
 
 use fp_evm::PrecompileHandle;
-use frame_support::{
-    dispatch::{DispatchInfo, GetDispatchInfo, PostDispatchInfo},
-    traits::IsSubType,
-};
+use frame_support::dispatch::{DispatchInfo, GetDispatchInfo, PostDispatchInfo};
 use frame_system::RawOrigin;
 use pallet_evm::AddressMapping;
 use precompile_utils::EvmResult;
 use sp_core::{ByteArray, H256, U256};
-use sp_runtime::traits::{AsSystemOriginSigner, Dispatchable};
+use sp_runtime::traits::Dispatchable;
 use subtensor_runtime_common::NetUid;
 
 use crate::PrecompileExt;
@@ -27,20 +24,13 @@ where
         + pallet_balances::Config
         + pallet_subtensor::Config
         + pallet_evm::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + ByteArray,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
     const INDEX: u64 = 2061;
@@ -53,20 +43,13 @@ where
         + pallet_balances::Config
         + pallet_subtensor::Config
         + pallet_evm::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + ByteArray,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
     /// Get voting power for a hotkey on a subnet.

@@ -1867,78 +1867,6 @@ fn test_sudo_get_set_alpha() {
 }
 
 #[test]
-fn test_sudo_set_coldkey_swap_announcement_delay() {
-    new_test_ext().execute_with(|| {
-        // Arrange
-        let root = RuntimeOrigin::root();
-        let non_root = RuntimeOrigin::signed(U256::from(1));
-        let new_delay = 100u32.into();
-
-        // Act & Assert: Non-root account should fail
-        assert_noop!(
-            AdminUtils::sudo_set_coldkey_swap_announcement_delay(non_root, new_delay),
-            DispatchError::BadOrigin
-        );
-
-        // Act: Root account should succeed
-        assert_ok!(AdminUtils::sudo_set_coldkey_swap_announcement_delay(
-            root.clone(),
-            new_delay
-        ));
-
-        // Assert: Check if the delay was actually set
-        assert_eq!(
-            pallet_subtensor::ColdkeySwapAnnouncementDelay::<Test>::get(),
-            new_delay
-        );
-
-        // Act & Assert: Setting the same value again should succeed (idempotent operation)
-        assert_ok!(AdminUtils::sudo_set_coldkey_swap_announcement_delay(
-            root, new_delay
-        ));
-
-        // You might want to check for events here if your pallet emits them
-        System::assert_last_event(Event::ColdkeySwapAnnouncementDelaySet(new_delay).into());
-    });
-}
-
-#[test]
-fn test_sudo_set_coldkey_swap_reannouncement_delay() {
-    new_test_ext().execute_with(|| {
-        // Arrange
-        let root = RuntimeOrigin::root();
-        let non_root = RuntimeOrigin::signed(U256::from(1));
-        let new_delay = 100u32.into();
-
-        // Act & Assert: Non-root account should fail
-        assert_noop!(
-            AdminUtils::sudo_set_coldkey_swap_reannouncement_delay(non_root, new_delay),
-            DispatchError::BadOrigin
-        );
-
-        // Act: Root account should succeed
-        assert_ok!(AdminUtils::sudo_set_coldkey_swap_reannouncement_delay(
-            root.clone(),
-            new_delay
-        ));
-
-        // Assert: Check if the delay was actually set
-        assert_eq!(
-            pallet_subtensor::ColdkeySwapReannouncementDelay::<Test>::get(),
-            new_delay
-        );
-
-        // Act & Assert: Setting the same value again should succeed (idempotent operation)
-        assert_ok!(AdminUtils::sudo_set_coldkey_swap_reannouncement_delay(
-            root, new_delay
-        ));
-
-        // You might want to check for events here if your pallet emits them
-        System::assert_last_event(Event::ColdkeySwapReannouncementDelaySet(new_delay).into());
-    });
-}
-
-#[test]
 fn test_sudo_set_max_epochs_per_block() {
     new_test_ext().execute_with(|| {
         let root = RuntimeOrigin::root();
@@ -6603,5 +6531,29 @@ fn gate_and_flow_setters_accept_extreme_values_only_from_root() {
             FlowNormExponent,
             U64F64::max_value()
         );
+    });
+}
+
+#[test]
+fn retired_coldkey_swap_delay_calls_decode_at_original_indices_and_return_deprecated() {
+    use codec::{Decode, Encode};
+    use frame_support::dispatch::{GetDispatchInfo, Pays};
+    use sp_runtime::traits::Dispatchable;
+
+    new_test_ext().execute_with(|| {
+        for index in [86_u8, 87_u8] {
+            let mut bytes = vec![index];
+            bytes.extend(100_u64.encode());
+            let decoded = crate::Call::<Test>::decode(&mut &bytes[..]);
+            assert!(decoded.is_ok(), "index {index} must decode");
+            if let Ok(call) = decoded {
+                assert_eq!(call.encode(), bytes, "index {index} round-trip");
+                assert_eq!(call.get_dispatch_info().pays_fee, Pays::Yes);
+                assert_noop!(
+                    RuntimeCall::AdminUtils(call).dispatch(RuntimeOrigin::root()),
+                    Error::<Test>::Deprecated
+                );
+            }
+        }
     });
 }

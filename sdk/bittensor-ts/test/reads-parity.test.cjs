@@ -43,14 +43,14 @@ test('Python read contracts have concrete typed handlers and validate parameters
 })
 
 test('all query dependencies execute on the single snapshot acquired by dispatch', async () => {
-  const pinned = view({ queries: { 'SubtensorModule.ColdkeySwapAnnouncements': [120, '0xabc'], 'SubtensorModule.ColdkeySwapDisputes': 0 } })
+  const pinned = view({ block: 150, queries: { 'SubtensorModule.NetworkRegisteredAt': 100, 'SubtensorModule.StartCallDelay': 80 } })
   let snapshots = 0
   const head = { at: async () => { snapshots++; return pinned }, query: () => { throw new Error('unpinned read') } }
-  const result = await dispatchRead(head, 'coldkey_swap_announcement', { coldkey_ss58: 'cold' })
+  const result = await dispatchRead(head, 'subnet_start_schedule', { netuid: 2 })
   assert.equal(snapshots, 1)
-  assert.equal(result.recovery_locked, true)
-  assert.equal(result.execute_block, 120)
-  assert.equal(result.disputed, false)
+  assert.equal(result.registered_at, 100)
+  assert.equal(result.start_call_delay, 80)
+  assert.equal(result.earliest_start_block, 180)
 })
 
 test('lifecycle reads retain dissolving subnets and per-subnet emission state', async () => {
@@ -329,7 +329,7 @@ test('generated catalogs expose every metadata category and exact call parameter
   assert.deepEqual(Object.fromEntries(descriptors.callDescriptors.map(entry => [entry.pallet + '.' + entry.function, [...entry.args]])), snapshot.callParams)
   assert.deepEqual(descriptors.calls.AdminUtils.sudo_set_subnet_emission_weights_v2(1, []), ['AdminUtils', 'sudo_set_subnet_emission_weights_v2', { netuid: 1, split: [] }])
   assert.deepEqual(descriptors.calls.AdminUtils.sudo_set_subnet_gamma_emission_whitelisted(2, true), ['AdminUtils', 'sudo_set_subnet_gamma_emission_whitelisted', { netuid: 2, whitelisted: true }])
-  assert.deepEqual(descriptors.calls.SubtensorModule.announce_coldkey_swap('0x1234'), ['SubtensorModule', 'announce_coldkey_swap', { new_coldkey_hash: '0x1234' }])
+  assert.deepEqual(descriptors.calls.SubtensorModule.swap_coldkey('0x1234'), ['SubtensorModule', 'swap_coldkey', { destination_coldkey: '0x1234' }])
 })
 
 test('Node detached signing keeps the native plan authoritative and rejects forged or cross-client plans', async () => {

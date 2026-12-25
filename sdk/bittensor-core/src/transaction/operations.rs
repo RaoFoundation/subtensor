@@ -218,12 +218,8 @@ impl IntentCall {
                 "additional",
             ],
             "SubtensorModule.swap_coldkey" => &["destination_coldkey"],
-            "SubtensorModule.swap_coldkey_announced" => &["new_coldkey"],
             "System.remark_with_event" => &["remark"],
-            "SubtensorModule.clear_coldkey_swap_announcement"
-            | "SubtensorModule.dispute_coldkey_swap"
-            | "SubtensorModule.release_own_coldkey_swap_destination_reservation"
-            | "Proxy.remove_proxies" => &[],
+            "Proxy.remove_proxies" => &[],
             "SubtensorModule.register_leased_network" => &["emissions_share", "end_block"],
             "SubtensorModule.terminate_lease" => &["lease_id", "hotkey"],
             "SubtensorModule.update_symbol" => &["netuid", "symbol"],
@@ -457,7 +453,6 @@ impl IntentCall {
                 | "unstake_all_alpha"
                 | "root_register"
                 | "swap_coldkey"
-                | "swap_coldkey_announced"
                 | "claim_root"
                 | "claim_root_with_hotkey"
                 | "stake_into_basket"

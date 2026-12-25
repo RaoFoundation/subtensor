@@ -86,7 +86,7 @@ def test_shared_authority_and_receiving_rules_preserve_finality():
         )
         == "pending"
     )
-    assert evaluate_policy("transaction.receiving_direct", {"op": "swap_coldkey_announced"}) is True
+    assert evaluate_policy("transaction.receiving_direct", {"op": "pow_register"}) is True
     result = evaluate_policy(
         "transaction.receiving_registration",
         {"op": "associate_hotkey", "field": "hotkey_ss58", "registered": False},

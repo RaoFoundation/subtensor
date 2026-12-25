@@ -729,6 +729,7 @@ interface IStaking {
     function getColdkeyRoot(
         bytes32 coldkey
     ) external view returns (bool exists, bytes32 root);
+    /// @notice Deprecated: coldkey swaps are immediate; always returns empty status.
     function getColdkeySwapStatus(
         bytes32 coldkey
     )
@@ -741,6 +742,7 @@ interface IStaking {
             bool hasDispute,
             uint64 disputeBlock
         );
+    /// @notice Deprecated: coldkey swaps are immediate; always returns (0, 0).
     function getColdkeySwapDelays()
         external
         view

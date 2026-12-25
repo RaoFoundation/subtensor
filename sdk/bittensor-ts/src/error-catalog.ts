@@ -1352,35 +1352,35 @@ export const CHAIN_ERROR_CATALOG = [
     "errorIndex": 65,
     "pallet": "SubtensorModule",
     "name": "ColdkeySwapAnnouncementNotFound",
-    "docs": "Coldkey swap announcement not found"
+    "docs": "Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable."
   },
   {
     "palletIndex": 7,
     "errorIndex": 66,
     "pallet": "SubtensorModule",
     "name": "ColdkeySwapTooEarly",
-    "docs": "Coldkey swap too early."
+    "docs": "Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable."
   },
   {
     "palletIndex": 7,
     "errorIndex": 67,
     "pallet": "SubtensorModule",
     "name": "ColdkeySwapReannouncedTooEarly",
-    "docs": "Coldkey swap reannounced too early."
+    "docs": "Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable."
   },
   {
     "palletIndex": 7,
     "errorIndex": 68,
     "pallet": "SubtensorModule",
     "name": "AnnouncedColdkeyHashDoesNotMatch",
-    "docs": "The announced coldkey hash does not match the new coldkey hash."
+    "docs": "Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable."
   },
   {
     "palletIndex": 7,
     "errorIndex": 69,
     "pallet": "SubtensorModule",
     "name": "ColdkeySwapAlreadyDisputed",
-    "docs": "Coldkey swap already disputed"
+    "docs": "Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable."
   },
   {
     "palletIndex": 7,
@@ -1821,21 +1821,21 @@ export const CHAIN_ERROR_CATALOG = [
     "errorIndex": 132,
     "pallet": "SubtensorModule",
     "name": "ColdkeySwapAnnounced",
-    "docs": "A coldkey swap has been announced for this account."
+    "docs": "Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable."
   },
   {
     "palletIndex": 7,
     "errorIndex": 133,
     "pallet": "SubtensorModule",
     "name": "ColdkeySwapDisputed",
-    "docs": "A coldkey swap for this account is under dispute."
+    "docs": "Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable."
   },
   {
     "palletIndex": 7,
     "errorIndex": 134,
     "pallet": "SubtensorModule",
     "name": "ColdkeySwapClearTooEarly",
-    "docs": "Coldkey swap clear too early."
+    "docs": "Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable."
   },
   {
     "palletIndex": 7,
@@ -2213,14 +2213,14 @@ export const CHAIN_ERROR_CATALOG = [
     "errorIndex": 188,
     "pallet": "SubtensorModule",
     "name": "ColdkeySwapDestinationReserved",
-    "docs": "This account is reserved as the destination of an in-flight coldkey-swap announcement, so it cannot be registered as a hotkey (and another coldkey cannot announce to it) until that announcement is executed, cleared, released by the destination, reset, or the reservation TTL expires. Prevents recovery-delay griefing after announce reveals the dest."
+    "docs": "Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable."
   },
   {
     "palletIndex": 7,
     "errorIndex": 189,
     "pallet": "SubtensorModule",
     "name": "ColdkeySwapDestinationReservationNotFound",
-    "docs": "No live coldkey-swap destination reservation exists for this account."
+    "docs": "Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable."
   },
   {
     "palletIndex": 7,

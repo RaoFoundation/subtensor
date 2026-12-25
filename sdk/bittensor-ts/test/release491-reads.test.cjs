@@ -38,7 +38,7 @@ for (const [backend, module] of [['Node', '../dist/client'], ['browser', '../dis
   test(`${backend} snapshot storage checks use pinned metadata and propagate metadata failures`, async () => {
     const { Snapshot } = require(module)
     const hash = '0x' + '34'.repeat(32), calls = []
-    const storage = ['ColdkeySwapV2PolicySnapshots', 'HotkeyLock']
+    const storage = ['SubnetGammaEmissionWhitelisted', 'HotkeyLock']
     const client = { runtimeAt: async block => {
       calls.push(block)
       return {
@@ -47,7 +47,7 @@ for (const [backend, module] of [['Node', '../dist/client'], ['browser', '../dis
       }
     } }
     const context = { client, blockHash: hash, hash }
-    assert.equal(await Snapshot.prototype.hasStorage.call(context, ['SubtensorModule', 'ColdkeySwapV2PolicySnapshots']), true)
+    assert.equal(await Snapshot.prototype.hasStorage.call(context, ['SubtensorModule', 'SubnetGammaEmissionWhitelisted']), true)
     assert.equal(await Snapshot.prototype.hasStorage.call(context, ['SubtensorModule', 'OwnerLock']), false)
     assert.equal(await Snapshot.prototype.hasStorage.call(context, ['MissingPallet', 'OwnerLock']), false)
     assert.deepEqual(calls, [hash, hash, hash])
@@ -78,38 +78,6 @@ test('Gamma emission whitelist read exposes the numeric flag', async () => {
     assert.equal(await dispatchRead(head, 'subnet_gamma_emission_whitelisted', { netuid: 2 }), expected)
     assert.deepEqual(calls, [['query', 'SubtensorModule.SubnetGammaEmissionWhitelisted', [2]]])
   }
-})
-
-for (const policy of [false, true, null]) {
-  test(`coldkey swap reads pinned policy ${policy} without losing false or legacy null`, async () => {
-    const { head, calls } = snapshot({ queries: {
-      'SubtensorModule.ColdkeySwapAnnouncements': [140, '0xabc'],
-      'SubtensorModule.ColdkeySwapDisputes': 0,
-      'SubtensorModule.ColdkeySwapV2PolicySnapshots': policy,
-    } })
-    const result = await accountReads.coldkey_swap_announcement(head, { coldkey_ss58: 'source' })
-    assert.deepEqual(result, { execute_block: 140, new_coldkey_hash: '0xabc', import_source_policies: policy, disputed: false, dispute_block: null, recovery_locked: true })
-    assert(calls.some(([kind, name]) => kind === 'metadata' && name.endsWith('ColdkeySwapV2PolicySnapshots')))
-    assert.equal(calls.filter(([kind]) => kind === 'query').length, 3)
-  })
-}
-
-test('coldkey swap legacy fallback requires metadata absence and retains recovery-only state', async () => {
-  const { head, calls } = snapshot({ absent: ['SubtensorModule.ColdkeySwapV2PolicySnapshots'], queries: { 'SubtensorModule.ColdkeySwapDisputes': 0 } })
-  assert.deepEqual(await accountReads.coldkey_swap_announcement(head, { coldkey_ss58: 'source' }), {
-    execute_block: null, new_coldkey_hash: null, import_source_policies: null, disputed: false, dispute_block: null, recovery_locked: true,
-  })
-  assert(!calls.some(([kind, name]) => kind === 'query' && name.endsWith('ColdkeySwapV2PolicySnapshots')))
-  assert.equal(await accountReads.coldkey_swap_announcement(snapshot().head, { coldkey_ss58: 'source' }), null)
-})
-
-test('coldkey swap does not disguise metadata, RPC or malformed-policy errors as legacy state', async () => {
-  const failure = new Error('storage unavailable after RPC connection failed')
-  for (const options of [{ metadataError: failure }, { queries: { 'SubtensorModule.ColdkeySwapV2PolicySnapshots': failure } }]) {
-    await assert.rejects(accountReads.coldkey_swap_announcement(snapshot(options).head, { coldkey_ss58: 'source' }), error => error === failure)
-  }
-  const malformed = snapshot({ queries: { 'SubtensorModule.ColdkeySwapV2PolicySnapshots': 'false' } })
-  await assert.rejects(accountReads.coldkey_swap_announcement(malformed.head, { coldkey_ss58: 'source' }), /invalid coldkey swap policy/)
 })
 
 const lock = mass => ({ locked_mass: BigInt(mass), conviction: { bits: 0n }, last_update: 100 })

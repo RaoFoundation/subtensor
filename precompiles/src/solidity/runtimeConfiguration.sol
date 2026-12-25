@@ -87,6 +87,7 @@ interface IRuntimeConfiguration {
         uint64 initialTxDelegateTakeRateLimit,
         uint64 initialTxChildKeyTakeRateLimit,
         uint64 evmKeyAssociateRateLimit,
+        // Retired: coldkey swaps execute immediately, so both delays are 0.
         uint64 initialColdkeySwapAnnouncementDelay,
         uint64 initialColdkeySwapReannouncementDelay,
         uint64 initialDissolveNetworkScheduleDuration,

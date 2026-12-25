@@ -243,12 +243,12 @@ class SubtensorModule:
 
     @staticmethod
     def announce_coldkey_swap(new_coldkey_hash: 'H256') -> Call:
-        'Announced coldkey swaps are closed to new announcements.  # Note This function is deprecated; please migrate to `swap_coldkey`. Announcements made before it closed can still be executed, disputed or cleared.'
+        'Deprecated compatibility entry point retained for call-index stability. Coldkey swaps are immediate; use `swap_coldkey`.'
         return Call('SubtensorModule', 'announce_coldkey_swap', {'new_coldkey_hash': new_coldkey_hash})
 
     @staticmethod
     def announce_coldkey_swap_v2(new_coldkey: 'AccountId32') -> Call:
-        'Announced coldkey swaps are closed to new announcements.  # Note This function is deprecated; please migrate to `swap_coldkey`. Announcements made before it closed can still be executed, disputed or cleared.'
+        'Deprecated compatibility entry point retained for call-index stability. Coldkey swaps are immediate; use `swap_coldkey`.'
         return Call('SubtensorModule', 'announce_coldkey_swap_v2', {'new_coldkey': new_coldkey})
 
     @staticmethod
@@ -298,7 +298,7 @@ class SubtensorModule:
 
     @staticmethod
     def clear_coldkey_swap_announcement() -> Call:
-        'Clears a coldkey swap announcement after the reannouncement delay if it has not been disputed.  The `ColdkeySwapCleared` event is emitted on successful clear.'
+        'Deprecated compatibility entry point retained for call-index stability. Coldkey swaps are immediate; use `swap_coldkey`.'
         return Call('SubtensorModule', 'clear_coldkey_swap_announcement', {})
 
     @staticmethod
@@ -363,7 +363,7 @@ class SubtensorModule:
 
     @staticmethod
     def dispute_coldkey_swap() -> Call:
-        'Dispute a coldkey swap.  This will prevent any further actions on the coldkey swap until triumvirate step in to resolve the issue.  * `coldkey`: The coldkey to dispute the swap for.'
+        'Deprecated compatibility entry point retained for call-index stability. Coldkey swaps are immediate; use `swap_coldkey`.'
         return Call('SubtensorModule', 'dispute_coldkey_swap', {})
 
     @staticmethod
@@ -463,7 +463,7 @@ class SubtensorModule:
 
     @staticmethod
     def release_own_coldkey_swap_destination_reservation() -> Call:
-        "Destination-authorized release of a coldkey-swap destination reservation.  V2 announce takes the destination in cleartext and exclusively reserves it. The reserved account can free that hold so a third party cannot squat someone else's coldkey indefinitely. Reservations also expire after `when + ColdkeySwapReannouncementDelay`."
+        'Deprecated compatibility entry point retained for call-index stability. Coldkey swaps are immediate; use `swap_coldkey`.'
         return Call('SubtensorModule', 'release_own_coldkey_swap_destination_reservation', {})
 
     @staticmethod
@@ -483,12 +483,12 @@ class SubtensorModule:
 
     @staticmethod
     def reset_coldkey_swap(coldkey: 'AccountId32') -> Call:
-        'Reset a coldkey swap by clearing the announcement and dispute status.  The dispatch origin of this call must be root.  * `coldkey`: The coldkey to reset the swap for.'
+        'Deprecated compatibility entry point retained for call-index stability. Coldkey swaps are immediate; use `swap_coldkey`.'
         return Call('SubtensorModule', 'reset_coldkey_swap', {'coldkey': coldkey})
 
     @staticmethod
     def reset_coldkey_swap_keep_locked(coldkey: 'AccountId32') -> Call:
-        'Reset a coldkey swap while retaining its recovery lock.  Clears the announcement and active dispute. New announcements are closed, so the coldkey can only submit encrypted transactions and remove its own proxy announcements until a full reset. Uses the existing dispute entry with block zero.  The dispatch origin of this call must be root.  * `coldkey`: The coldkey to reset the swap for while keeping it locked.'
+        'Deprecated compatibility entry point retained for call-index stability. Coldkey swaps are immediate; use `swap_coldkey`.'
         return Call('SubtensorModule', 'reset_coldkey_swap_keep_locked', {'coldkey': coldkey})
 
     @staticmethod
@@ -518,7 +518,7 @@ class SubtensorModule:
 
     @staticmethod
     def schedule_swap_coldkey(new_coldkey: 'AccountId32') -> Call:
-        'Schedules a coldkey swap operation to be executed at a future block.  # Note This function is deprecated; please migrate to `swap_coldkey`.'
+        'Deprecated compatibility entry point retained for call-index stability. Coldkey swaps are immediate; use `swap_coldkey`.'
         return Call('SubtensorModule', 'schedule_swap_coldkey', {'new_coldkey': new_coldkey})
 
     @staticmethod
@@ -693,7 +693,7 @@ class SubtensorModule:
 
     @staticmethod
     def swap_coldkey_announced(new_coldkey: 'AccountId32') -> Call:
-        'Performs a coldkey swap if an announcement has been made.  The dispatch origin of this call must be the original coldkey that made the announcement.  * `new_coldkey`: The new coldkey to swap to. It must match the legacy destination hash or the V2 destination-and-policy commitment.  The `ColdkeySwapped` event is emitted on successful swap.'
+        'Deprecated compatibility entry point retained for call-index stability. Coldkey swaps are immediate; use `swap_coldkey`.'
         return Call('SubtensorModule', 'swap_coldkey_announced', {'new_coldkey': new_coldkey})
 
     @staticmethod
@@ -723,7 +723,7 @@ class SubtensorModule:
 
     @staticmethod
     def transfer_gamma(destination_coldkey: 'AccountId32', origin_hotkey: 'Any', destination_hotkey: 'Any', netuid: 'NetUid', amount: 'GammaBalance') -> Call:
-        "Sends exactly `amount` gamma on `netuid` from the signer's balance, or its deposit at `origin_hotkey`, to another coldkey's balance, or its deposit at `destination_hotkey`: at least 0.1 gamma, leaving none or at least as much. A deposit that does not exist opens with no daily spend cap, only at a hotkey no other coldkey owns and while `destination_coldkey` holds fewer than 32 across subnets, its own included, and has no coldkey swap underway. A transfer that empties a source deposit closes it."
+        "Sends exactly `amount` gamma on `netuid` from the signer's balance, or its deposit at `origin_hotkey`, to another coldkey's balance, or its deposit at `destination_hotkey`: at least 0.1 gamma, leaving none or at least as much. A deposit that does not exist opens with no daily spend cap, only at a hotkey no other coldkey owns and while `destination_coldkey` holds fewer than 32 across subnets, its own included. A transfer that empties a source deposit closes it."
         return Call('SubtensorModule', 'transfer_gamma', {'destination_coldkey': destination_coldkey, 'origin_hotkey': origin_hotkey, 'destination_hotkey': destination_hotkey, 'netuid': netuid, 'amount': amount})
 
     @staticmethod
@@ -1250,7 +1250,7 @@ class AdminUtils:
 
     @staticmethod
     def sudo_set_coldkey_swap_announcement_delay(duration: 'u32') -> Call:
-        'Sets the announcement delay for coldkey swap.'
+        'Deprecated compatibility entry point retained for call-index stability. Coldkey swaps are immediate; always returns `Error::Deprecated`.'
         return Call('AdminUtils', 'sudo_set_coldkey_swap_announcement_delay', {'duration': duration})
 
     @staticmethod
@@ -1260,7 +1260,7 @@ class AdminUtils:
 
     @staticmethod
     def sudo_set_coldkey_swap_reannouncement_delay(duration: 'u32') -> Call:
-        'Sets the coldkey swap reannouncement delay.'
+        'Deprecated compatibility entry point retained for call-index stability. Coldkey swaps are immediate; always returns `Error::Deprecated`.'
         return Call('AdminUtils', 'sudo_set_coldkey_swap_reannouncement_delay', {'duration': duration})
 
     @staticmethod

@@ -112,14 +112,6 @@ RAW_ONLY: dict[str, set[str]] = {
         # Legacy uncapped registrations; BurnedRegister sends register_limit.
         "register",
         "burned_register",
-        # coldkey swap: swap/execute/clear/dispute/release are wrapped by
-        # intents; these remain raw — the closed announce calls, deprecated
-        # schedule, or root-only reset
-        "announce_coldkey_swap",
-        "announce_coldkey_swap_v2",
-        "reset_coldkey_swap",
-        "reset_coldkey_swap_keep_locked",
-        "schedule_swap_coldkey",
         "swap_hotkey_v2",
         # locks / liquidity-adjacent (lock_stake, move_lock, set_perpetual_lock,
         # set_reject_locked_alpha are wrapped by lock intents)
@@ -139,6 +131,17 @@ RAW_ONLY: dict[str, set[str]] = {
         # updates go through AdminUtils.sudo_set_tempo / sudo_set_activity_cutoff_factor.
         "set_tempo",
         "set_activity_cutoff_factor",
+        # Deprecated coldkey-swap announcement compatibility stubs (indices
+        # 73, 125-128, 133, 154-156); coldkey swaps are immediate via `swap_coldkey`.
+        "schedule_swap_coldkey",
+        "announce_coldkey_swap",
+        "announce_coldkey_swap_v2",
+        "swap_coldkey_announced",
+        "dispute_coldkey_swap",
+        "reset_coldkey_swap",
+        "reset_coldkey_swap_keep_locked",
+        "clear_coldkey_swap_announcement",
+        "release_own_coldkey_swap_destination_reservation",
         # TAO/USD price feed — signed by the oracle only, not agent-executable
         "feed_tao_usd_price",
     },
@@ -250,8 +253,9 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_adjustment_interval",
         "sudo_set_admin_freeze_window",
         "sudo_set_ck_burn",
-        "sudo_set_coldkey_swap_announcement_delay",
         "sudo_set_coldkey_swap_cost",
+        # Deprecated coldkey-swap announcement delay stubs (indices 86-87).
+        "sudo_set_coldkey_swap_announcement_delay",
         "sudo_set_coldkey_swap_reannouncement_delay",
         "sudo_set_commit_reveal_version",
         "sudo_set_default_take",

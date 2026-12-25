@@ -1921,13 +1921,12 @@ fn followup_1_dual_lock_escape_rejected_on_move_lock_and_migrated_on_fallback() 
         );
         assert_eq!(buy_long(alice(), netuid).unwrap().hotkey, hk1);
 
-        // Directly exercise the `return_collateral` fallback path: retire `hk1`, reserve
-        // it as a coldkey-swap destination so `return_collateral` falls back to `owner_hk`,
+        // Directly exercise the `return_collateral` fallback path: retire `hk1`, refuse it
+        // under the hotkey owner policy so `return_collateral` falls back to `owner_hk`,
         // and raise the pool price so sellable alpha covers `lifted_tao` without burning
         // locked collateral.
         pallet_subtensor::Owner::<Test>::remove(hk1);
-        pallet_subtensor::ColdkeySwapReannouncementDelay::<Test>::put(1_000_000);
-        restore_v2_coldkey_swap_announcement(carol(), hk1);
+        RefusedHotkeys::mutate(|refused| refused.push(hk1));
         let alpha = pool_alpha(netuid);
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 2));
         assert_ok!(close(alice(), netuid));
@@ -2068,10 +2067,9 @@ fn followup_3_expire_buy_long_is_unblockable_and_never_launders_locked_collatera
         ));
         assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
 
-        // Make every return hotkey unusable (retire+reserve source, remove owner hotkey).
+        // Make every return hotkey unusable (retire+refuse source, remove owner hotkey).
         pallet_subtensor::Owner::<Test>::remove(long_hotkey());
-        pallet_subtensor::ColdkeySwapReannouncementDelay::<Test>::put(1_000_000);
-        restore_v2_coldkey_swap_announcement(carol(), long_hotkey());
+        RefusedHotkeys::mutate(|refused| refused.push(long_hotkey()));
         pallet_subtensor::SubnetOwnerHotkey::<Test>::remove(netuid);
 
         let tao_before = balance(&alice());

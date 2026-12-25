@@ -22,16 +22,6 @@ fn acct() -> AccountId {
 }
 
 // ---- coldkey-swap lifecycle calls ----
-fn announce_coldkey_swap() -> RuntimeCall {
-    RuntimeCall::SubtensorModule(pallet_subtensor::Call::announce_coldkey_swap {
-        new_coldkey_hash: Default::default(),
-    })
-}
-fn swap_coldkey_announced() -> RuntimeCall {
-    RuntimeCall::SubtensorModule(pallet_subtensor::Call::swap_coldkey_announced {
-        new_coldkey: acct(),
-    })
-}
 fn swap_coldkey_legacy() -> RuntimeCall {
     RuntimeCall::SubtensorModule(pallet_subtensor::Call::swap_coldkey {
         destination_coldkey: acct(),
@@ -72,35 +62,45 @@ fn set_sn_owner_hotkey_c67() -> RuntimeCall {
     })
 }
 
+#[allow(deprecated)]
+fn announce_coldkey_swap() -> RuntimeCall {
+    RuntimeCall::SubtensorModule(pallet_subtensor::Call::announce_coldkey_swap {
+        new_coldkey_hash: Default::default(),
+    })
+}
+
+#[allow(deprecated)]
+fn swap_coldkey_announced() -> RuntimeCall {
+    RuntimeCall::SubtensorModule(pallet_subtensor::Call::swap_coldkey_announced {
+        new_coldkey: acct(),
+    })
+}
+
 /// GHSA-2026-001 — NonTransfer and NonFungible proxies (the two "cannot move my funds"
 /// types) ALLOW the new coldkey-swap lifecycle, so a restricted delegate can take over
 /// the whole coldkey. Reproduced by asserting the calls are NOT filtered.
 // PROTECTED_REGRESSION: ghsa 2026 001 restricted proxies allow coldkey swap lifecycle; changes require explicit human approval.
 #[test]
 fn ghsa_2026_001_restricted_proxies_allow_coldkey_swap_lifecycle() {
-    let announce = announce_coldkey_swap();
-    let exec = swap_coldkey_announced();
-
     // These two proxy types DO block direct exfiltration (transfer_stake denied) ...
     for pt in [ProxyType::NonTransfer, ProxyType::NonFungible] {
         assert!(
             !pt.filter(&transfer_stake()),
             "precondition: {pt:?} should deny transfer_stake (it is a fund-protection type)"
         );
-        // ... and after the fix they ALSO block the swap lifecycle that would exfiltrate everything:
-        assert!(
-            !pt.filter(&announce),
-            "regression (GHSA-2026-001 fixed): {pt:?} must DENY announce_coldkey_swap"
-        );
-        assert!(
-            !pt.filter(&exec),
-            "regression (GHSA-2026-001 fixed): {pt:?} must DENY swap_coldkey_announced"
-        );
         // Contrast: the legacy swap_coldkey they replaced IS denied — proving the gap is
         // specifically the un-listed new lifecycle calls.
         assert!(
             !pt.filter(&swap_coldkey_legacy()),
             "{pt:?} correctly denies legacy swap_coldkey — the new calls were simply never added"
+        );
+        assert!(
+            !pt.filter(&announce_coldkey_swap()),
+            "{pt:?} must deny announce_coldkey_swap"
+        );
+        assert!(
+            !pt.filter(&swap_coldkey_announced()),
+            "{pt:?} must deny swap_coldkey_announced"
         );
     }
 }

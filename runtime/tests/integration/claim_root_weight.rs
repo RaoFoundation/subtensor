@@ -6,7 +6,6 @@ use node_subtensor_runtime::{
     System, TxExtension, check_mortality, check_nonce, check_nonzero_sender, sudo_wrapper,
     transaction_payment_wrapper::ChargeTransactionPaymentWrapper,
 };
-use pallet_subtensor::weights::WeightInfo;
 use sp_runtime::{generic::Era, traits::TransactionExtension};
 use sp_std::collections::btree_set::BTreeSet;
 use subtensor_runtime_common::{AccountId, NetUid, TaoBalance};
@@ -24,10 +23,6 @@ fn expected_root_claim_weight(limit: u32) -> frame_support::weights::Weight {
     pallet_subtensor::Pallet::<Runtime>::root_claim_weight_for_work(
         limit,
         pallet_subtensor::Pallet::<Runtime>::basket_pending_work_bound(),
-    )
-    // FRAME folds the runtime's dispatch-extension weight into `call_weight`.
-    .saturating_add(
-        pallet_subtensor::weights::SubstrateWeight::<Runtime>::check_coldkey_swap_extension(),
     )
 }
 
@@ -119,8 +114,6 @@ fn claim_root_with_extensions_fits_normal_extrinsic_limit() {
 #[test]
 fn claim_root_with_hotkey_with_extensions_fits_normal_extrinsic_limit() {
     new_test_ext().execute_with(|| {
-        let extension =
-            pallet_subtensor::weights::SubstrateWeight::<Runtime>::check_coldkey_swap_extension();
         let hotkey = AccountId::new([1u8; 32]);
         let call = RuntimeCall::SubtensorModule(pallet_subtensor::Call::claim_root_with_hotkey {
             hotkey: hotkey.clone(),
@@ -130,7 +123,6 @@ fn claim_root_with_hotkey_with_extensions_fits_normal_extrinsic_limit() {
         assert_eq!(
             call.get_dispatch_info().call_weight,
             pallet_subtensor::Pallet::<Runtime>::root_claim_hotkey_min_declared_weight()
-                .saturating_add(extension)
         );
         assert_call_fits_normal_limit(call.clone());
 
@@ -147,7 +139,6 @@ fn claim_root_with_hotkey_with_extensions_fits_normal_extrinsic_limit() {
         assert_eq!(
             call.get_dispatch_info().call_weight,
             pallet_subtensor::Pallet::<Runtime>::root_claim_hotkey_declared_weight()
-                .saturating_add(extension)
         );
         assert_call_fits_normal_limit(call);
     });
@@ -156,8 +147,6 @@ fn claim_root_with_hotkey_with_extensions_fits_normal_extrinsic_limit() {
 #[test]
 fn redeem_basket_with_extensions_fits_normal_extrinsic_limit() {
     new_test_ext().execute_with(|| {
-        let extension =
-            pallet_subtensor::weights::SubstrateWeight::<Runtime>::check_coldkey_swap_extension();
         let payout = pallet_subtensor::Pallet::<Runtime>::redeem_basket_payout_weight();
         let cleanup = pallet_subtensor::Pallet::<Runtime>::redeem_basket_cleanup_weight();
         let hotkey = AccountId::new([1u8; 32]);
@@ -174,7 +163,6 @@ fn redeem_basket_with_extensions_fits_normal_extrinsic_limit() {
             pallet_subtensor::Pallet::<Runtime>::root_claim_hotkey_min_declared_weight()
                 .saturating_add(payout)
                 .saturating_add(cleanup)
-                .saturating_add(extension)
         );
         assert_call_fits_normal_limit(call.clone());
 
@@ -188,9 +176,7 @@ fn redeem_basket_with_extensions_fits_normal_extrinsic_limit() {
         let zero_call = make_call(Some(0));
         assert_eq!(
             zero_call.get_dispatch_info().call_weight,
-            <Runtime as frame_system::Config>::DbWeight::get()
-                .reads(1)
-                .saturating_add(extension)
+            <Runtime as frame_system::Config>::DbWeight::get().reads(1)
         );
         assert_call_fits_normal_limit(zero_call);
 
@@ -199,7 +185,6 @@ fn redeem_basket_with_extensions_fits_normal_extrinsic_limit() {
             pallet_subtensor::Pallet::<Runtime>::root_claim_hotkey_declared_weight()
                 .saturating_add(payout)
                 .saturating_add(cleanup)
-                .saturating_add(extension)
         );
         assert_call_fits_normal_limit(call);
     });
@@ -238,9 +223,6 @@ fn swap_basket_many_at_leg_cap_fits_normal_extrinsic_limit() {
         let expected = pallet_subtensor::Pallet::<Runtime>::swap_basket_many_declared_weight_for(
             &hotkey,
             pallet_subtensor::MAX_BASKET_SWAP_LEGS,
-        )
-        .saturating_add(
-            pallet_subtensor::weights::SubstrateWeight::<Runtime>::check_coldkey_swap_extension(),
         );
         let leg = (
             NetUid::from(1),

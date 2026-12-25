@@ -7,7 +7,7 @@ buildIntent('remove_proxies')
 intentBuilders.batch({ intents: [transfer, { op: 'transfer', dest_ss58: 'dest', amount_tao: '2' }] })
 intentBuilders.multisig_execute({ threshold: 2, other_signatories: ['other'], call: transfer })
 const spec: IntentJSON = { op: 'set_hyperparameter', netuid: 1, name: 'tempo', value: 360 }
-const noArgs: IntentJSON = { op: 'clear_coldkey_swap_announcement' }
+const noArgs: IntentJSON = { op: 'remove_proxies' }
 void spec
 void noArgs
 // @ts-expect-error amount_tao is required

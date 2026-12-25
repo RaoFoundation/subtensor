@@ -26,7 +26,7 @@ read.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | root (chain sudo) | AdminUtils | [`AdminUtils.sudo_set_subnet_emission_enabled`](/code/pallets/admin-utils/src/lib.rs#L3387-L3407), `Sudo.sudo` |
+| `coldkey` | root (chain sudo) | AdminUtils | [`AdminUtils.sudo_set_subnet_emission_enabled`](/code/pallets/admin-utils/src/lib.rs#L3394-L3414), `Sudo.sudo` |
 
 ## Verify
 
@@ -87,7 +87,7 @@ result = sub.execute_tool("set_subnet_emission_enabled", {...}, wallet)
 
 ## On-chain implementation
 
-`AdminUtils.sudo_set_subnet_emission_enabled` — [`pallets/admin-utils/src/lib.rs#L3389`](/code/pallets/admin-utils/src/lib.rs#L3387-L3407):
+`AdminUtils.sudo_set_subnet_emission_enabled` — [`pallets/admin-utils/src/lib.rs#L3396`](/code/pallets/admin-utils/src/lib.rs#L3394-L3414):
 
 ```rust
 #[pallet::call_index(94)]

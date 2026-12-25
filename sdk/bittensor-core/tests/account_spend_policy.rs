@@ -10,7 +10,6 @@ fn account_operations_require_uncapped_spending() -> Result<(), Box<dyn Error>> 
         "root_register",
         "swap_hotkey",
         "swap_coldkey",
-        "swap_coldkey_announced",
         "open_long",
         "open_buy_long",
         "spend_gamma",
@@ -41,12 +40,6 @@ fn account_operations_require_uncapped_spending() -> Result<(), Box<dyn Error>> 
             json!({"children": [metadata, {"spend_rao":"1"}]}),
         )?;
         assert_eq!(batch.get("spend_rao"), Some(&json!("unbounded")), "{op}");
-    }
-    for op in ["clear_coldkey_swap_announcement", "dispute_coldkey_swap"] {
-        assert_eq!(
-            evaluate("transaction.intent_metadata", json!({"op":op}))?.get("spend_rao"),
-            Some(&serde_json::Value::Null)
-        );
     }
     Ok(())
 }
@@ -83,10 +76,6 @@ fn native_account_constructors_enforce_spend_caps() -> Result<(), Box<dyn Error>
         (
             "SubtensorModule.swap_coldkey",
             vec![("destination_coldkey".into(), Value::str("other"))],
-        ),
-        (
-            "SubtensorModule.swap_coldkey_announced",
-            vec![("new_coldkey".into(), Value::str("other"))],
         ),
         (
             "Lending.open_long",
