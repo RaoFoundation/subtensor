@@ -95,7 +95,7 @@ These names matter today:
 | `typescript-formatting` | Typescript E2E | `cd ts-tests && pnpm run fmt` |
 | `typescript-e2e-zombienet_evm` | Typescript E2E | gate name; skip when EVM not selected |
 | `typescript-e2e-zombienet_shield` | Typescript E2E | gate name; skip when shield not selected |
-| `skeptic` / `auditor` | ai-review | required; often not a compile bug |
+| `ai-review` | ai-review | not required, but its open threads block the merge; often not a compile bug |
 
 `cargo fix leaves no diff` and `no cargo check warnings` run on main /
 manual, not on pull requests.
@@ -495,49 +495,40 @@ first (a vendored crate), not three migration bugs.
 
 Local Mac cannot build the try-runtime wasm. Leave it to CI.
 
-### `skeptic` / `auditor`
+### `ai-review`
 
-**What they are:** required AI review jobs. `skeptic` is read-only.
-`auditor` may run `scripts/fix_rust.sh` and push `chore: auditor auto-fix`
-on non-fork PRs.
+**What it is:** the AI review. It only reads. `CRITICAL`, `HIGH`
+and `MEDIUM` findings open a thread, `LOW` ones are in the summary comment.
+Its collapsed "Likely nits" block never blocks. See
+`.github/ai-review/README.md`.
 
-**Read the verdict text**, not the red X. Findings live in the PR
-comments and the `skeptic-output` artifact. The job log is often
-empty.
+**Read the verdict text**, not the red X. The findings are in the
+summary comment and the review threads:
 
 ```bash
 gh api repos/RaoFoundation/subtensor/issues/<N>/comments
-gh run download <run-id> --repo RaoFoundation/subtensor -n skeptic-output
 ```
-
-**Recurring verdict:** `VULNERABLE` on weight accounting. The bot
-flags dispatchables whose weight does not pay for new loops or
-storage growth (`BasketClaimed`, per-hotkey drains, dissolve
-cursors, `root_register` walking every subnet).
 
 **When to fix:**
 
 - New unbounded walk or unpaid work **this commit** added.
 - Real economic loss (for example recycled credits on eviction).
 - Secrets inherited by `npm install`, or unbounded PR archive
-  extract. Do not waive those. Auto-merge stays stuck until
-  `SAFE`.
+  extract. Do not waive those.
 
 **When not to thrash:**
 
-- Same HIGH weight findings already on the PR, unchanged. Docs
-  regen and rustfmt do not create them.
+- A finding you disagree with: a maintainer resolves the thread, then
+  reruns the job. Later rounds respect that.
 - HTTP 406 / “PR exceeds 300 files” / merge-base missing: infra.
   The workflow reads prefetch scripts from the **base** branch.
   A `prefetch.sh` fix on the PR head does nothing until it is
   on `main`. Do not rewrite pallet code for a 406.
 - Fork PRs fail on auto-trigger. A nucleus member must
   `gh workflow run ai-review.yml -f pr_number=<N>`.
-- User said "green ignoring skeptic": keep fixing every other
+- Drafts are not reviewed until they are marked ready.
+- User said "green ignoring the AI review": keep fixing every
   required check. Do not invent weights.
-- Auditor 👎 “missing tests” or a docs wording nit is
-  informational unless that check itself is required. Skeptic
-  can be `SAFE` while Auditor is 👎.
 
 Do not invent `WeightInfo` numbers. CI measures on reference
 hardware (threshold cited: 40%) and uploads a `bench-patch`
@@ -651,7 +642,6 @@ own gate.
 | `apply-benchmark-patch` | Apply the bot's `weights.rs` patch |
 | `check-node-compat` | Opt-in node compat harness |
 | `mainnet-clone` | Public tunneled clone (non-fork, base `main`) |
-| `auditor:run-node` | Auditor may start localnet (heavy) |
 
 `red-team`, `blue-team`, `runtime`, `breaking-change` do not skip checks.
 
@@ -667,7 +657,7 @@ Rerun once when the log is one of these:
 - `Bad warp proof` / `Downloading finality proofs, 0.00 MiB`
 - Job `cancelled` because a cheaper sibling failed, `--fail-fast`,
   or a newer push
-- Skeptic HTTP 406 / “PR exceeds 300 files” / empty verdict JSON
+- `ai-review` HTTP 406 / “PR exceeds 300 files” / `NOT_REVIEWED`
 
 ```bash
 gh run rerun <run-id> --failed
@@ -698,7 +688,7 @@ If it fails the same way on the same commit, treat it as real.
 - Use system `ruff` instead of `uv run ruff`.
 - Regen `_generated/` from a `--dev` / faucet node.
 - Treat `pristine` green as “SDK metadata is fine.”
-- Treat skeptic 406 as a pallet bug. Prefetch is read from **base**.
+- Treat an `ai-review` 406 as a pallet bug. Prefetch is read from **base**.
 - Add `python3-dev` for a compile error that never reached py-sp-core.
 - Exclude `py-sp-core` from `--all-features` instead of removing
   the `extension-module` crate feature.
@@ -724,7 +714,6 @@ gh pr checks --watch --fail-fast
 
 # Logs
 gh run view <run-id> --log-failed
-gh run download <run-id> -n skeptic-output
 gh run download <run-id> -n 'node-subtensor-release-<sha>' -D /tmp/release-node
 
 # Rerun infra (after the run has finished)
