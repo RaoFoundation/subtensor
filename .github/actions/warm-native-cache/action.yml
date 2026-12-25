@@ -40,16 +40,13 @@ runs:
         SKIP_WASM_BUILD: "1"
       run: cargo test --workspace --all-features --locked --no-run
 
-    # eco-tests is outside the workspace lockfile; an upstream crate MSRV bump
-    # must not abort warming the rest of the workspace.
+    # The same crate versions as in eco-tests.yml.
     - name: Warm eco-tests artifacts
       continue-on-error: true
       shell: bash
       working-directory: eco-tests
       run: |
-        # This crate intentionally has no committed lockfile. Tokio 1.55 selects
-        # parking_lot 0.13 and lock_api 0.5, which require Rust 1.95.
-        cargo update tokio --precise 1.54.2
+        cp ../Cargo.lock Cargo.lock
         cargo test --no-run
 
     - name: Install runtime wasm toolchain components
