@@ -32,7 +32,8 @@ Usage:
     --pr 2668 --repo RaoFoundation/subtensor --commit-sha <sha> --base-ref main \
     --input /tmp/ai-review-result
 
-The input directory holds review.json, unless MODE is none, and pr-files.json.
+The input directory holds review.json, unless MODE is none, and pr-files.json and
+review-threads.json as the review saw them.
 """
 
 from __future__ import annotations
@@ -308,6 +309,9 @@ def main() -> int:
     # What does the review say about its open threads?
     notes = [f"- 🤝 Closed by {t['closed_by']}, still in the code: [{t['title']}]({t['url']})"
              for t in decided.values()]
+    seen_file = args.input / "review-threads.json"
+    seen = json.loads(seen_file.read_text()) if seen_file.exists() else []
+    last_seen = {t["number"]: t["comments"][-1] for t in seen}
     closed = []
     failed = False
     for entry in doc["open_threads"]:
@@ -322,7 +326,9 @@ def main() -> int:
                 else:
                     failed = True
                     label += ", but the thread could not be closed and still counts. The next round tries again"
-            elif entry["status"] == "still_there" and t["answered"]:
+            # An answer that came during the review has not been read yet.
+            elif (entry["status"] == "still_there" and t["answered"]
+                  and last_seen.get(t["number"]) == t["comments"][-1]):
                 try:
                     reply(args.repo, args.pr, t, f"The finding stays. {entry['note']}")
                 except RuntimeError as e:  # nobody has answered then, so the next round does
