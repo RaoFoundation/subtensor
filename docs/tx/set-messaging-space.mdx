@@ -29,9 +29,9 @@ Preview with `--dry-run` (shows fee, effects, and policy result without
 submitting), then submit:
 
 ```bash
-btcli msg configure \
+btcli message configure \
   --channels '<json>' --dry-run
-btcli msg configure \
+btcli message configure \
   --channels '<json>' -w my_coldkey
 ```
 
@@ -75,6 +75,6 @@ pub fn set_messaging_space(
 }
 ```
 
-Delegates to [`do_set_messaging_space`](/code/pallets/subtensor/src/utils/messaging.rs#L53).
+Delegates to [`do_set_messaging_space`](/code/pallets/subtensor/src/utils/messaging.rs#L55).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

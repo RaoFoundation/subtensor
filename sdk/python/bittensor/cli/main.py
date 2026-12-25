@@ -111,7 +111,7 @@ app.add_typer(services.app, name="service")
 app.add_typer(root.app, name="root")
 app.add_typer(lending.app, name="lending")
 app.add_typer(subnets.app, name="subnets")
-app.add_typer(messaging.app, name="msg")
+app.add_typer(messaging.app, name="message")
 app.add_typer(lock.app, name="conviction")
 app.add_typer(sudo.app, name="hparams")
 
@@ -131,7 +131,7 @@ for _sub_app, _aliases in (
     (stake.app, ("st",)),
     (root.app, ("rt",)),
     (subnets.app, ("s", "subnet")),
-    (messaging.app, ("message", "messaging")),
+    (messaging.app, ("msg",)),
     (sudo.app, ("su", "sudo")),
     (lock.app, ("lock",)),
     (config.app, ("c", "conf")),

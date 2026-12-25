@@ -61,7 +61,7 @@ export default function Page() {
             Python SDK 11.3.18 / bittensor-core 0.1.25 and the TypeScript SDK expose public spaces,
             encrypted DMs and private groups, replaceable private records, moderation, live
             subscriptions (including multiplexed TypeScript feeds), <code>set_messaging_space</code>,
-            the <code>messaging_*</code> reads, and <code>btcli msg</code>.
+            the <code>messaging_*</code> reads, and <code>btcli message</code>.
           </p>
         </section>
       </FadeInWrapper>

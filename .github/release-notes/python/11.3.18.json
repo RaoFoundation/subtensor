@@ -7,5 +7,5 @@
   "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v603-upgrade/page.tsx",
   "public_path": "/releases/v603-upgrade",
   "audiences": ["Python SDK users", "subnet owners", "node operators", "SDK developers"],
-  "summary": "Bittensor 11.3.18 and bittensor-core 0.1.25 ship the paired Python SDK release for runtime spec 603, raising the bittensor-core dependency floor to >=0.1.25,<0.2.0. Adds client.messaging (public spaces, encrypted DMs with Messaging proxy resolution, symmetric-key private groups, replaceable private records, moderation, and live subscriptions), the set_messaging_space intent, the four messaging_* runtime reads, and the btcli msg command group."
+  "summary": "Bittensor 11.3.18 and bittensor-core 0.1.25 ship the paired Python SDK release for runtime spec 603, raising the bittensor-core dependency floor to >=0.1.25,<0.2.0. Adds client.messaging (public spaces, encrypted DMs with Messaging proxy resolution, symmetric-key private groups, replaceable private records, moderation, and live subscriptions), the set_messaging_space intent, the four messaging_* runtime reads, and the btcli message command group."
 }

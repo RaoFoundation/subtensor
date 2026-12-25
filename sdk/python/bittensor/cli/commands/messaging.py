@@ -1,4 +1,4 @@
-"""`btcli msg`: off-chain account messaging — DMs, private groups, public spaces, and moderation."""
+"""`btcli message`: off-chain messaging — DMs, private groups, public spaces, and moderation."""
 
 from __future__ import annotations
 
@@ -589,7 +589,7 @@ def configure_space(
     app_ctx.submit(SetMessagingSpace(netuid=netuid, channels=parsed_channels, moderators=mods))
 
 
-# --- Private group subcommands (`btcli msg group ...`) ------------------------
+# --- Private group subcommands (`btcli message group ...`) --------------------
 
 
 def _normalize_group_key(value: str) -> Optional[str]:
@@ -612,7 +612,9 @@ def _resolve_group(app_ctx: AppContext, group: str) -> tuple[str, Optional[str]]
     raw_key = _normalize_group_key(group)
     if raw_key is not None:
         return raw_key, None
-    app_ctx.output.error(f"unknown group {group!r} (run 'btcli msg group list' or pass a 0x key)")
+    app_ctx.output.error(
+        f"unknown group {group!r} (run 'btcli message group list' or pass a 0x key)"
+    )
     raise typer.Exit(2)
 
 

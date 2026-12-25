@@ -1,4 +1,4 @@
-"""Tests for Python messaging SDK (public, DMs, proxies, private groups) and btcli msg."""
+"""Tests for Python messaging SDK (public, DMs, proxies, private groups) and btcli message."""
 
 from __future__ import annotations
 
@@ -260,18 +260,20 @@ def test_btcli_msg_commands_and_escaping(monkeypatch, tmp_path):
 
     runner = CliRunner()
 
-    # Stdin DM, inbox --author guard, and global author read
-    res = runner.invoke(app, ["msg", "dm", bob.ss58_address, "-", "--json"], input="from stdin")
+    # Stdin DM (also exercises hidden `msg` alias), inbox --author guard, and global author read
+    res = runner.invoke(app, ["message", "dm", bob.ss58_address, "-", "--json"], input="from stdin")
     assert res.exit_code == 0 and calls[-1][1][2] == "from stdin"
+    res = runner.invoke(app, ["msg", "dm", bob.ss58_address, "alias check", "--json"])
+    assert res.exit_code == 0 and calls[-1][1][2] == "alias check"
 
-    res = runner.invoke(app, ["msg", "inbox", "--author", alice.ss58_address])
+    res = runner.invoke(app, ["message", "inbox", "--author", alice.ss58_address])
     assert res.exit_code == 2
 
-    res = runner.invoke(app, ["msg", "read", "--from", alice.ss58_address, "--json"])
+    res = runner.invoke(app, ["message", "read", "--from", alice.ss58_address, "--json"])
     assert res.exit_code == 0 and calls[-1][0] == "read_by_author"
 
     # Human output is borderless and escapes untrusted markup + ESC bytes
-    res = runner.invoke(app, ["msg", "read", "--netuid", "1", "--all-channels"])
+    res = runner.invoke(app, ["message", "read", "--netuid", "1", "--all-channels"])
     assert res.exit_code == 0, res.output
     assert "┏" not in res.output and "┃" not in res.output
     assert (
@@ -280,16 +282,18 @@ def test_btcli_msg_commands_and_escaping(monkeypatch, tmp_path):
 
     # Private group CLI flow using local group book (no hex key pasting) + inbox auto-join
     gkey = "0x" + "77" * 32
-    assert runner.invoke(app, ["msg", "group", "create", "ops", "--json"]).exit_code == 0
-    assert runner.invoke(app, ["msg", "group", "list"]).exit_code == 0
-    assert runner.invoke(app, ["msg", "group", "list", "--json"]).exit_code == 0
-    assert runner.invoke(app, ["msg", "group", "invite", "ops", bob.ss58_address]).exit_code == 0
+    assert runner.invoke(app, ["message", "group", "create", "ops", "--json"]).exit_code == 0
+    assert runner.invoke(app, ["message", "group", "list"]).exit_code == 0
+    assert runner.invoke(app, ["message", "group", "list", "--json"]).exit_code == 0
+    assert (
+        runner.invoke(app, ["message", "group", "invite", "ops", bob.ss58_address]).exit_code == 0
+    )
     assert (
         calls[-1][0] == "invite_group" and calls[-1][1][1] == gkey and calls[-1][2]["name"] == "ops"
     )
-    assert runner.invoke(app, ["msg", "group", "send", "ops", "hi group"]).exit_code == 0
-    assert runner.invoke(app, ["msg", "group", "read", "ops", "--json"]).exit_code == 0
-    assert runner.invoke(app, ["msg", "group", "remove", "ops"]).exit_code == 0
+    assert runner.invoke(app, ["message", "group", "send", "ops", "hi group"]).exit_code == 0
+    assert runner.invoke(app, ["message", "group", "read", "ops", "--json"]).exit_code == 0
+    assert runner.invoke(app, ["message", "group", "remove", "ops"]).exit_code == 0
 
     # Auto-join from an encrypted DM invite requires --from
     invite_msg = VerifiedMessage(
@@ -303,20 +307,20 @@ def test_btcli_msg_commands_and_escaping(monkeypatch, tmp_path):
     FakeMessaging.read_dm = lambda self, kp, peer, **kw: asyncio.sleep(
         0, result=MessagePage(messages=[invite_msg], next_cursor=None, truncated=False)
     )
-    assert runner.invoke(app, ["msg", "group", "join", "--json"]).exit_code == 2
-    res = runner.invoke(app, ["msg", "group", "join", "--from", alice.ss58_address, "--json"])
+    assert runner.invoke(app, ["message", "group", "join", "--json"]).exit_code == 2
+    res = runner.invoke(app, ["message", "group", "join", "--from", alice.ss58_address, "--json"])
     assert res.exit_code == 0, res.output
     assert json.loads(res.output)["joined"][0]["name"] == "ops"
     assert ((tmp_path / "groups.json").stat().st_mode & 0o777) == 0o600
-    assert runner.invoke(app, ["msg", "group", "send", "ops", "joined!"]).exit_code == 0
+    assert runner.invoke(app, ["message", "group", "send", "ops", "joined!"]).exit_code == 0
 
     # Delegate & configure
-    assert runner.invoke(app, ["msg", "delegate", bob.ss58_address]).exit_code == 0
+    assert runner.invoke(app, ["message", "delegate", bob.ss58_address]).exit_code == 0
     assert submitted[-1].op == "add_proxy" and submitted[-1].proxy_type == "Messaging"
     res = runner.invoke(
         app,
         [
-            "msg",
+            "message",
             "configure",
             "--netuid",
             "1",
