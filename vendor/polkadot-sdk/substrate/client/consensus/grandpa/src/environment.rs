@@ -82,84 +82,6 @@ pub struct CompletedRound<Block: BlockT> {
 	pub votes: Vec<SignedMessage<Block::Header>>,
 }
 
-impl<Block: BlockT> CompletedRound<Block> {
-	pub(crate) fn decode_with_legacy(bytes: &[u8]) -> Result<Self, codec::Error> {
-		if let Ok(round) = Self::decode_all(&mut &bytes[..]) {
-			return Ok(round);
-		}
-		#[derive(Decode)]
-		struct LegacySignedMessage<Header: HeaderT> {
-			message: crate::Message<Header>,
-			signature: [u8; 64],
-			id: [u8; 32],
-		}
-		#[derive(Decode)]
-		struct LegacyCompletedRound<Block: BlockT> {
-			number: RoundNumber,
-			state: RoundState<Block::Hash, NumberFor<Block>>,
-			base: (Block::Hash, NumberFor<Block>),
-			votes: Vec<LegacySignedMessage<Block::Header>>,
-		}
-		let legacy = LegacyCompletedRound::<Block>::decode_all(&mut &bytes[..])?;
-		Ok(Self {
-			number: legacy.number,
-			state: legacy.state,
-			base: legacy.base,
-			votes: legacy
-				.votes
-				.into_iter()
-				.map(|vote| SignedMessage::<Block::Header> {
-					message: vote.message,
-					signature: sp_core::ed25519::Signature::from_raw(vote.signature).into(),
-					id: AuthorityId::Legacy(vote.id),
-				})
-				.collect(),
-		})
-	}
-
-	/// Encode for aux DB persistence, preserving raw 32-byte IDs and 64-byte signatures
-	/// while all votes are legacy so pre-501 binaries remain rollback-compatible (#63).
-	pub(crate) fn encode_for_aux(&self) -> Vec<u8> {
-		#[derive(Encode)]
-		struct LegacySignedMessage<'a, Header: HeaderT> {
-			message: &'a crate::Message<Header>,
-			signature: [u8; 64],
-			id: [u8; 32],
-		}
-		#[derive(Encode)]
-		struct LegacyCompletedRound<'a, Block: BlockT> {
-			number: RoundNumber,
-			state: &'a RoundState<Block::Hash, NumberFor<Block>>,
-			base: &'a (Block::Hash, NumberFor<Block>),
-			votes: Vec<LegacySignedMessage<'a, Block::Header>>,
-		}
-		let mut votes: Vec<LegacySignedMessage<'_, Block::Header>> =
-			Vec::with_capacity(self.votes.len());
-		for vote in &self.votes {
-			let (Some(id), AuthoritySignature::Legacy(sig)) =
-				(vote.id.legacy_bytes(), &vote.signature)
-			else {
-				return self.encode();
-			};
-			let Ok(sig_bytes) = <[u8; 64]>::try_from(AsRef::<[u8]>::as_ref(sig)) else {
-				return self.encode();
-			};
-			votes.push(LegacySignedMessage::<Block::Header> {
-				message: &vote.message,
-				signature: sig_bytes,
-				id: *id,
-			});
-		}
-		LegacyCompletedRound::<Block> {
-			number: self.number,
-			state: &self.state,
-			base: &self.base,
-			votes,
-		}
-		.encode()
-	}
-}
-
 // Data about last completed rounds within a single voter set. Stores
 // NUM_LAST_COMPLETED_ROUNDS and always contains data about at least one round
 // (genesis).
@@ -1603,7 +1525,7 @@ where
 
 			let mut completed_rounds = completed_rounds.clone();
 
-			let concluded_round = if let Some(already_completed) =
+			if let Some(already_completed) =
 				completed_rounds.rounds.iter_mut().find(|r| r.number == round)
 			{
 				let n_existing_votes = already_completed.votes.len();
@@ -1614,10 +1536,7 @@ where
 					.votes
 					.extend(historical_votes.seen().iter().skip(n_existing_votes).cloned());
 				already_completed.state = state;
-				Some(already_completed.clone())
-			} else {
-				None
-			};
+			}
 
 			// A caught-up-to round is completed without completing the skipped
 			// background round. Remove that skipped round when it concludes, while
@@ -1627,15 +1546,7 @@ where
 
 			let set_state = VoterSetState::<Block>::Live { completed_rounds, current_rounds };
 
-			if let Some(concluded_round) = concluded_round {
-				crate::aux_schema::write_concluded_round_and_voter_set_state(
-					&*self.client,
-					&concluded_round,
-					&set_state,
-				)?;
-			} else {
-				crate::aux_schema::write_voter_set_state(&*self.client, &set_state)?;
-			}
+			crate::aux_schema::write_voter_set_state(&*self.client, &set_state)?;
 
 			Ok(Some(set_state))
 		})?;
