@@ -12,7 +12,8 @@ The review threads on GitHub are the only memory, see threads.py:
     its thread is open, or after somebody with write access closed it, unless it is
     CRITICAL or HIGH now and the thread is less serious. Then the new one replaces it.
   - When the problem is gone, or an answer showed that it never was one, the review says
-    so in the thread and closes it.
+    so in the thread and closes it. If the finding stays although somebody answered, it
+    says why, once per answer.
   - A thread that somebody without write access closed is opened again as a new one.
   - The check is red if a CRITICAL or HIGH thread is open at the end. If a thread
     cannot be opened or closed, the commit does not count as reviewed.
@@ -46,7 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from scope import MARKER_RE, last_run
-from threads import BLOCKING, BOT, SEVERITIES, close_thread, gh, newest_threads, read_threads
+from threads import BLOCKING, BOT, SEVERITIES, close_thread, gh, newest_threads, read_threads, reply
 
 RANK = {severity: n for n, severity in enumerate(SEVERITIES)}
 SUMMARY_MARKER = "<!-- ai-review:summary -->"
@@ -321,6 +322,11 @@ def main() -> int:
                 else:
                     failed = True
                     label += ", but the thread could not be closed and still counts. The next round tries again"
+            elif entry["status"] == "still_there" and t["answered"]:
+                try:
+                    reply(args.repo, args.pr, t, f"The finding stays. {entry['note']}")
+                except RuntimeError as e:  # nobody has answered then, so the next round does
+                    print(f"::warning::no reply in {t['url']}: {e}", file=sys.stderr)
             notes.append(f"- {label}: [{t['title']}]({t['url']}) — {one_line(entry['note'], 500)}")
     for t in threads:
         if t["open"] and t["resolved"] and t not in closed:
