@@ -31,6 +31,7 @@ Exit status: 0 done; 1 an error, a benchmark that ran before no longer runs (`co
 from __future__ import annotations
 
 import argparse
+import ast
 import itertools
 import json
 import os
@@ -295,7 +296,11 @@ def totals(time: float, counts: tuple[int, int]) -> dict[str, int]:
     return {"time": time, "reads": reads, "writes": writes, "weight": time + reads * READ + writes * WRITE}
 
 
-UNREADABLE = (SyntaxError, NameError, AttributeError, TypeError, ValueError, KeyError)
+METHODS = {
+    N: {"saturating_add", "saturating_sub", "saturating_mul", "max"},
+    DbWeight: {"reads_writes", "reads", "writes"},
+}
+UNREADABLE = (SyntaxError, TypeError, ValueError, KeyError, RecursionError)
 
 
 def closing(text: str, start: int) -> int:
@@ -321,16 +326,14 @@ class Weights:
             body = text[match.end() : closing(text, match.end())]
             self.functions[match[1]] = ([p.lstrip("_") for p in parameters], re.sub(r"(?<!\w)_(?=[a-z]\b)", "", body))
 
-    def __getattr__(self, name: str):
-        if name not in self.functions:
-            raise AttributeError(name)
+    def call(self, name: str, args: list) -> N:
         parameters, code = self.functions[name]
-        return lambda *args: self.evaluate(code, dict(zip(parameters, args, strict=True)))
+        return self.evaluate(code, dict(zip(parameters, args, strict=True)))
 
     def at(self, name: str, inputs: dict[str, int]) -> dict[str, int]:
         def weight(read: int, write: int) -> int:
             self.database = DbWeight(read, write)
-            return int(getattr(self, name)(*(N(inputs[p]) for p in self.functions[name][0])))
+            return int(self.call(name, [N(inputs[p]) for p in self.functions[name][0]]))
 
         try:
             time = weight(0, 0)
@@ -350,15 +353,38 @@ class Weights:
             (r"Weight::zero\(\)", "0"),
             (r"(?:DispatchClass|Pays)::\w+", "0"),
             (r"\.into\(\)", ""),
-            (r"\b(\d[\d_]*?)(?:_?u(?:32|64))?\b", r"N(\1)"),
+            (r"\b(\d[\d_]*?)(?:_?u(?:32|64))?\b", lambda number: str(int(number[1].replace("_", "")))),
         ):
             code = re.sub(pattern, python, code)
-        names = {"N": N, "W": self, "DB": self.database, "from_parts": lambda time, _proof: time, **variables}
-        value = eval(f"({code})", names)
-        value = value[0] if isinstance(value, tuple) else value
+        # What is left looks like Python. It is only parsed, never run.
+        value = self.value(ast.parse(f"({code})", mode="eval").body, {"DB": self.database, **variables})
         if not isinstance(value, N):
             raise TypeError("not a weight")
         return value
+
+    def value(self, node: ast.expr, variables: dict) -> N | DbWeight:
+        """Knows numbers, `variables`, + - *, weight functions and the METHODS; the rest is an error."""
+        match node:
+            case ast.Constant(value=int(number)) if not isinstance(number, bool):
+                return N(number)
+            case ast.Name(id=name):
+                return variables[name]
+            case ast.Tuple(elts=[weight, *_]):  # with the dispatch class and whether it pays
+                return self.value(weight, variables)
+            case ast.BinOp(left=left, op=ast.Add() | ast.Sub() | ast.Mult() as operator, right=right):
+                a, b = self.value(left, variables), self.value(right, variables)
+                if isinstance(a, N) and isinstance(b, N):
+                    return N(a + b if isinstance(operator, ast.Add) else a - b if isinstance(operator, ast.Sub) else a * b)
+            case ast.Call(func=ast.Name(id="from_parts"), args=[weight, _], keywords=[]):
+                return self.value(weight, variables)
+            case ast.Call(func=ast.Attribute(value=ast.Name(id="W"), attr=name), args=args, keywords=[]):
+                return self.call(name, [self.value(arg, variables) for arg in args])
+            case ast.Call(func=ast.Attribute(value=on, attr=name), args=args, keywords=[]):
+                receiver = self.value(on, variables)
+                numbers = [self.value(arg, variables) for arg in args]
+                if name in METHODS[type(receiver)] and all(isinstance(number, N) for number in numbers):
+                    return getattr(receiver, name)(*numbers)
+        raise TypeError("not arithmetic on weights")
 
 
 @dataclass
@@ -367,6 +393,7 @@ class Fee:
 
     weight: int | None  # everything the call's annotation declares
     cap: int | None  # no more than this is billed
+    free: bool = False  # `Pays::No`: nothing is billed
 
 
 class Source:
@@ -416,17 +443,20 @@ class Source:
         if annotation is None:
             return Fee(None, None)  # not a call, so nothing is billed under this name
         # Its own weight function gets the inputs measured, whatever it is given.
-        own = rf"(WeightInfo::{function})\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
+        own = rf"(?:T|<T as [\w:]+>)::WeightInfo::{function}\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
         weights = self.weights[pallet]
+        free = re.search(r"\bPays::No\s*,?\s*\)?\s*$", annotation) is not None
         try:
-            args = [N(inputs[p]) for p in weights.functions[function][0]]
-            return Fee(int(weights.evaluate(re.sub(own, r"\1(*args)", annotation), {"args": args})), cap)
+            weight = weights.call(function, [N(inputs[p]) for p in weights.functions[function][0]])
+            return Fee(int(weights.evaluate(re.sub(own, "OWN", annotation), {"OWN": weight})), cap, free)
         except UNREADABLE:
-            return Fee(None, cap)
+            return Fee(None, cap, free)
 
-    def billed(self, weight: int | None, cap: int | None) -> int | None:
-        """The part of the fee that depends on the weight, in rao."""
-        known = [w for w in (weight, cap) if w is not None]
+    def billed(self, fee: Fee, weight: int | None) -> int | None:
+        """The part of the fee that depends on the weight, in rao, if the call had this weight."""
+        if fee.free:
+            return 0
+        known = [w for w in (weight, fee.cap) if w is not None]
         # Without a readable weight the cap alone is right only because every capped call exceeds it.
         return round(min(known) * self.rao_per_picosecond) if known else None
 
@@ -571,7 +601,7 @@ def entry(source: Source, name: str, status: str, inputs: Inputs) -> dict:
         "file": str(source.pallets.get(pallet, Path("pallets", pallet.removeprefix("pallet_").replace("_", "-"))) / "src/weights.rs"),
         "status": status, "at": at, "base": None, "head": None,
         "declared": declared,
-        "fee": {"before": source.billed(fee.weight, fee.cap), "after": None, "capped": fee.cap is not None},
+        "fee": {"before": source.billed(fee, fee.weight), "after": None, "capped": fee.cap is not None and not fee.free},
         "exact": False, "values": None,
     }  # fmt: skip
 
@@ -675,9 +705,9 @@ def set_cost(source: Source, call: dict, at: dict[str, int], cost: dict[str, int
     name = f"{call['pallet']}::{call['function']}"
     declared, fee = source.declared(name, at), source.fee(name, at)
     after = None if fee.weight is None or declared is None else fee.weight - declared["weight"] + cost["weight"]
-    capped = fee.cap is not None and (after is None or after >= fee.cap)
+    capped = fee.cap is not None and not fee.free and (after is None or after >= fee.cap)
     call |= {"at": at, "head": cost, "declared": declared}
-    call["fee"] = {"before": source.billed(fee.weight, fee.cap), "after": source.billed(after, fee.cap), "capped": capped}
+    call["fee"] = {"before": source.billed(fee, fee.weight), "after": source.billed(fee, after), "capped": capped}
 
 
 def hidden_exactly(old: Source, source: Source, call: dict, numbers: dict) -> bool:
@@ -852,7 +882,7 @@ def exact(args: argparse.Namespace, bench: Bench, source: Source) -> int:
         unknown = selected - {*names, *(n.split("::")[0] for n in names)}
         if unknown:
             raise SystemExit(f"unknown: {' '.join(sorted(unknown))}")
-        calls = [entry(source, n, "changed" if source.declared(n, {}) else "new", ()) for n in names]
+        calls = [entry(source, n, "changed" if source.has(n) else "new", ()) for n in names]
         result = {"format": 1, "measured": len(names), "small_changes": 0, "calls": calls}
     else:
         result = json.loads(file.read_bytes())
@@ -950,6 +980,9 @@ def main() -> int:
     args = parser.parse_args()
     if (args.command == "compare") != (args.base is not None):
         parser.error("--base belongs to compare, which needs it")
+    least = 2 if args.command == "compare" else 1  # one per runtime
+    if args.workers < least:
+        parser.error(f"{args.command} needs --workers {least} or more")
     selection = args.pallets or args.calls
     if args.command != "check" and not selection and args.private == (args.base_source is not None):
         parser.error("give either --base-source or --private")
