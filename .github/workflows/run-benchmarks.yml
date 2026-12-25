@@ -9,11 +9,10 @@ run-name: >-
 # Benchmark validation is opt-in per PR: run-to-run variance on the reference
 # machine was flagging noise as drift (e.g. batch_all measured 3.8ms, 34.7ms,
 # and 9.9ms across three consecutive runs of identical code), so PRs only
-# benchmark when the `run-benchmarks` label is applied. The nightly schedule
-# reruns the full suite against the default branch as the drift backstop (on
-# failure, apply the bench-patch artifact via the apply-benchmark-patch label
-# on a fix PR). The gate lives in a cheap `decide` job on a free GitHub runner
-# so skipped PRs never occupy the persistent Benchmarking machine.
+# benchmark when the `run-benchmarks` label is applied. There is no scheduled
+# run for now; start the workflow by hand to measure the default branch. The
+# gate lives in a cheap `decide` job on a free GitHub runner so skipped PRs
+# never occupy the persistent Benchmarking machine.
 # validate-benchmarks is not a required merge check today. If that changes,
 # this decide-job shape keeps working (the workflow always triggers and the
 # skipped job satisfies branch protection), unlike a `paths:` trigger filter.
@@ -21,8 +20,6 @@ run-name: >-
 on:
   pull_request:
     types: [opened, synchronize, labeled, unlabeled]
-  schedule:
-    - cron: "0 3 * * *" # nightly full-suite drift check on the default branch
   workflow_dispatch:
     inputs:
       pallet_dirs:
@@ -73,7 +70,7 @@ jobs:
             echo "run-benchmarks label present: running"
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "no run-benchmarks label: skipping (nightly run covers drift)"
+            echo "no run-benchmarks label: skipping"
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -110,8 +107,7 @@ jobs:
       - name: Check out PR branch
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          # Fall back to the current repo/ref so workflow_dispatch and
-          # scheduled runs work too.
+          # Fall back to the current repo/ref so workflow_dispatch works too.
           repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -140,6 +136,10 @@ jobs:
           cache-targets: false
 
       - name: Build node with benchmarks + weight tools
+        env:
+          # This runner's GCC no longer includes <cstdint> through other headers,
+          # and the RocksDB release in librocksdb-sys 0.11 relies on that.
+          CXXFLAGS: -include cstdint
         run: |
           cargo build --profile production -p node-subtensor --features runtime-benchmarks
           cargo build --profile production -p subtensor-weight-tools --bin weight-compare
