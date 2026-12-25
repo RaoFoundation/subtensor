@@ -6,7 +6,7 @@
 )]
 
 use crate::{
-    Chain, ChainError, Config, SUBSCRIBER_QUEUE_CAP, Store,
+    Chain, ChainError, ChainSnapshot, Config, SUBSCRIBER_QUEUE_CAP, Store,
     sync::{
         BuildStorageError, MAX_RANGE_SPLITS, RangeSession, SyncRequest, SyncResponse,
         full_time_range, handle_request, handle_request_with_limit, split_sync_range,
@@ -79,6 +79,13 @@ impl Chain for MockChain {
     fn genesis(&self) -> [u8; 32] {
         self.genesis
     }
+
+    fn snapshot(&self) -> Box<dyn ChainSnapshot + '_> {
+        Box::new(self)
+    }
+}
+
+impl ChainSnapshot for &MockChain {
     fn is_moderator(&self, space: &SpaceId, author: &AccountId) -> Result<bool, ChainError> {
         if !self.spaces.lock().contains_key(space) {
             return Ok(false);
@@ -1362,5 +1369,158 @@ fn negentropy_rejects_malformed_and_oversized_peer_frames() {
     assert_eq!(
         neg.reconcile(&[0x61, 0x00, 0x00, 0x09]),
         Err(NegError::UnexpectedMode)
+    );
+}
+
+#[test]
+fn admission_pins_single_finalized_snapshot() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct SteppingChain {
+        genesis: [u8; 32],
+        finalized: AtomicU64,
+        author: AccountId,
+        delegate: AccountId,
+        space: SpaceId,
+    }
+
+    struct SteppingSnapshot<'a> {
+        chain: &'a SteppingChain,
+        at: u64,
+    }
+
+    impl Chain for SteppingChain {
+        fn genesis(&self) -> [u8; 32] {
+            self.genesis
+        }
+
+        fn snapshot(&self) -> Box<dyn ChainSnapshot + '_> {
+            let at = self.finalized.load(Ordering::SeqCst);
+            Box::new(SteppingSnapshot { chain: self, at })
+        }
+    }
+
+    impl ChainSnapshot for SteppingSnapshot<'_> {
+        fn is_moderator(&self, space: &SpaceId, author: &AccountId) -> Result<bool, ChainError> {
+            // Author becomes moderator only at block >= 1.
+            Ok(self.at >= 1 && *space == self.chain.space && *author == self.chain.author)
+        }
+
+        fn messaging_can_sign(
+            &self,
+            author: &AccountId,
+            signer: &AccountId,
+        ) -> Result<bool, ChainError> {
+            // Advance finality while admission is in flight: block 1 revokes the delegate
+            // and grants posting + moderator rights to the author simultaneously.
+            if self.at == 0 {
+                self.chain.finalized.store(1, Ordering::SeqCst);
+            }
+            if *author != self.chain.author {
+                return Ok(false);
+            }
+            if *signer == self.chain.author {
+                return Ok(true);
+            }
+            // Delegate is valid only at block 0.
+            Ok(self.at == 0 && *signer == self.chain.delegate)
+        }
+
+        fn messaging_budget(&self, author: &AccountId) -> Result<u64, ChainError> {
+            Ok(if *author == self.chain.author {
+                1024 * 1024
+            } else {
+                0
+            })
+        }
+
+        fn messaging_can_post(
+            &self,
+            author: &AccountId,
+            space: &SpaceId,
+            channel_id: u16,
+        ) -> Result<bool, ChainError> {
+            // Author gains posting rights only at block >= 1.
+            Ok(self.at >= 1
+                && *author == self.chain.author
+                && *space == self.chain.space
+                && channel_id == 0)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let author_pair = sr25519::Pair::from_seed(&[0x71; 32]);
+    let delegate_pair = sr25519::Pair::from_seed(&[0x72; 32]);
+    let author = author_pair.public().0;
+    let delegate = delegate_pair.public().0;
+    let space = [0x88; 32];
+    let chain = Arc::new(SteppingChain {
+        genesis: [0x11; 32],
+        finalized: AtomicU64::new(0),
+        author,
+        delegate,
+        space,
+    });
+    let store = Store::open(dir.path(), Config::default(), chain.clone()).unwrap();
+    let t = 1_700_000_000_000u64;
+
+    // Public post signed by delegate: block 0 allows delegate but not posting; block 1 allows
+    // posting but revokes delegate. Finality advances mid-admission; snapshot stays on block 0.
+    let post = make_stmt(
+        &chain.genesis,
+        &delegate_pair,
+        author,
+        Scope::Public {
+            space,
+            channel_id: 0,
+        },
+        None,
+        t,
+        b"split-block post".to_vec(),
+    );
+    assert_eq!(
+        store.submit_bytes_at(post, StatementSource::Local, t),
+        SubmitResult::Refused(RefusalReason::Unauthorized)
+    );
+    assert_eq!(chain.finalized.load(Ordering::SeqCst), 1);
+
+    // Same check for moderation: reset to block 0 so delegate passes can_sign while block 1
+    // promotes author to moderator and revokes delegate.
+    chain.finalized.store(0, Ordering::SeqCst);
+    let mod_action = ModAction::Ban {
+        account: [0x99; 32],
+        active: true,
+    };
+    let mod_stmt = make_stmt(
+        &chain.genesis,
+        &delegate_pair,
+        author,
+        Scope::Moderation { space },
+        Some(mod_action.expected_channel()),
+        t,
+        mod_action.encode(),
+    );
+    assert_eq!(
+        store.submit_bytes_at(mod_stmt, StatementSource::Local, t),
+        SubmitResult::Refused(RefusalReason::Unauthorized)
+    );
+    assert_eq!(chain.finalized.load(Ordering::SeqCst), 1);
+
+    // Fresh admission at block 1 with the author's own key succeeds.
+    let direct_post = make_stmt(
+        &chain.genesis,
+        &author_pair,
+        author,
+        Scope::Public {
+            space,
+            channel_id: 0,
+        },
+        None,
+        t,
+        b"valid block-1 post".to_vec(),
+    );
+    assert_eq!(
+        store.submit_bytes_at(direct_post, StatementSource::Local, t),
+        SubmitResult::New
     );
 }

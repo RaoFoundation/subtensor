@@ -113,31 +113,37 @@ pub fn now_ms() -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainError;
 
-/// Chain state boundary anchored at finalized blocks.
-pub trait Chain: Send + Sync {
-    /// 32-byte genesis block hash.
-    fn genesis(&self) -> [u8; 32];
-    /// Whether `author` is an active owner or moderator of a live `space` at the finalized block.
+/// Chain state evaluated at a single pinned finalized block.
+pub trait ChainSnapshot {
+    /// Whether `author` is an active owner or moderator of a live `space` at this block.
     fn is_moderator(
         &self,
         space: &SpaceId,
         author: &AccountId,
     ) -> std::result::Result<bool, ChainError>;
-    /// Whether `signer` may sign statements on behalf of `author` at the finalized block.
+    /// Whether `signer` may sign statements on behalf of `author` at this block.
     fn messaging_can_sign(
         &self,
         author: &AccountId,
         signer: &AccountId,
     ) -> std::result::Result<bool, ChainError>;
-    /// In-window byte budget for `author` at the finalized block.
+    /// In-window byte budget for `author` at this block.
     fn messaging_budget(&self, author: &AccountId) -> std::result::Result<u64, ChainError>;
-    /// Whether `author` satisfies `PostRule` for a live `(space, channel_id)` at the finalized block.
+    /// Whether `author` satisfies `PostRule` for a live `(space, channel_id)` at this block.
     fn messaging_can_post(
         &self,
         author: &AccountId,
         space: &SpaceId,
         channel_id: u16,
     ) -> std::result::Result<bool, ChainError>;
+}
+
+/// Chain state boundary anchored at finalized blocks.
+pub trait Chain: Send + Sync {
+    /// 32-byte genesis block hash.
+    fn genesis(&self) -> [u8; 32];
+    /// Captures the latest finalized block so all queries on the snapshot see one state.
+    fn snapshot(&self) -> Box<dyn ChainSnapshot + '_>;
 }
 
 /// Statement store configuration.
@@ -1006,53 +1012,52 @@ impl Store {
             return Ok(SubmitResult::Refused(RefusalReason::OutOfWindow));
         }
 
-        // 4. Signer and scope authority checks (outside writer lock for chain calls).
-        let can_sign = match self
-            .chain
-            .messaging_can_sign(&stmt.body.author, &stmt.signer)
-        {
+        // 4. Signer and scope authority checks pinned to one finalized block (outside writer lock).
+        let chain = self.chain.snapshot();
+        let can_sign = match chain.messaging_can_sign(&stmt.body.author, &stmt.signer) {
             Ok(v) => v,
             Err(_) => return Ok(SubmitResult::InternalError),
         };
         if !can_sign {
             return Ok(SubmitResult::Refused(RefusalReason::Unauthorized));
         }
-        let (qkind, qowner, budget) = match stmt.body.scope {
+        let (qkind, qowner, budget, is_mod) = match stmt.body.scope {
             Scope::Public { space, channel_id } => {
-                match self
-                    .chain
-                    .messaging_can_post(&stmt.body.author, &space, channel_id)
-                {
+                match chain.messaging_can_post(&stmt.body.author, &space, channel_id) {
                     Ok(true) => {}
                     Ok(false) => return Ok(SubmitResult::Refused(RefusalReason::Unauthorized)),
                     Err(_) => return Ok(SubmitResult::InternalError),
                 }
-                let b = match self.chain.messaging_budget(&stmt.body.author) {
+                let b = match chain.messaging_budget(&stmt.body.author) {
                     Ok(v) => v,
                     Err(_) => return Ok(SubmitResult::InternalError),
                 };
                 if b == 0 {
                     return Ok(SubmitResult::Refused(RefusalReason::Unauthorized));
                 }
-                (b'A', stmt.body.author, b)
+                let is_mod = match chain.is_moderator(&space, &stmt.body.author) {
+                    Ok(v) => v,
+                    Err(_) => return Ok(SubmitResult::InternalError),
+                };
+                (b'A', stmt.body.author, b, is_mod)
             }
             Scope::Moderation { space } => {
-                match self.chain.is_moderator(&space, &stmt.body.author) {
+                match chain.is_moderator(&space, &stmt.body.author) {
                     Ok(true) => {}
                     Ok(false) => return Ok(SubmitResult::Refused(RefusalReason::Unauthorized)),
                     Err(_) => return Ok(SubmitResult::InternalError),
                 }
-                (b'M', space, self.config.space_mod_budget)
+                (b'M', space, self.config.space_mod_budget, true)
             }
             Scope::Private { .. } => {
-                let b = match self.chain.messaging_budget(&stmt.body.author) {
+                let b = match chain.messaging_budget(&stmt.body.author) {
                     Ok(v) => v,
                     Err(_) => return Ok(SubmitResult::InternalError),
                 };
                 if b == 0 {
                     return Ok(SubmitResult::Refused(RefusalReason::Unauthorized));
                 }
-                (b'A', stmt.body.author, b)
+                (b'A', stmt.body.author, b, false)
             }
         };
 
@@ -1067,10 +1072,6 @@ impl Store {
             return Ok(SubmitResult::Refused(RefusalReason::OutOfWindow));
         }
         if let Scope::Public { space, .. } = stmt.body.scope {
-            let is_mod = match self.chain.is_moderator(&space, &stmt.body.author) {
-                Ok(v) => v,
-                Err(_) => return Ok(SubmitResult::InternalError),
-            };
             if !is_mod && self.is_banned(&space, &stmt.body.author)? {
                 return Ok(SubmitResult::Refused(RefusalReason::Banned));
             }
@@ -1339,6 +1340,7 @@ impl Store {
                 let used_bytes = self.get_u64_total(&quota_total_key(b'A', &acc))?;
                 let budget_bytes = self
                     .chain
+                    .snapshot()
                     .messaging_budget(&acc)
                     .map_err(|_| Error::Chain)?;
                 let token_bucket_bytes = self
@@ -1457,9 +1459,13 @@ impl Store {
         })
     }
 
-    fn is_public_visible(&self, space: &SpaceId, author: &AccountId) -> Result<bool> {
-        Ok(self
-            .chain
+    fn is_public_visible(
+        &self,
+        chain: &dyn ChainSnapshot,
+        space: &SpaceId,
+        author: &AccountId,
+    ) -> Result<bool> {
+        Ok(chain
             .is_moderator(space, author)
             .map_err(|_| Error::Chain)?
             || !self.is_banned(space, author)?)
@@ -1476,6 +1482,7 @@ impl Store {
                 if ids.is_empty() || ids.len() > MAX_FILTER_IDS {
                     return Err(Error::InvalidFilter("ids must contain 1..=128 entries"));
                 }
+                let chain = self.chain.snapshot();
                 let mut out = Vec::new();
                 let mut total_bytes = 0usize;
                 let mut truncated = false;
@@ -1489,7 +1496,7 @@ impl Store {
                     }
                     if let Ok(stmt) = Statement::decode_canonical(&raw)
                         && let Scope::Public { space, .. } = stmt.body.scope
-                        && !self.is_public_visible(&space, &stmt.body.author)?
+                        && !self.is_public_visible(&*chain, &space, &stmt.body.author)?
                     {
                         continue;
                     }
@@ -1513,6 +1520,7 @@ impl Store {
                     MAX_FILTER_IDS,
                     "authors must contain 1..=128 entries",
                 )?;
+                let chain = self.chain.snapshot();
                 // Public statements are never slotted, so scan only `b'A' || author || 0u8`.
                 let prefixes: Vec<Vec<u8>> = unique
                     .iter()
@@ -1539,7 +1547,7 @@ impl Store {
                         };
                         match meta.scope {
                             Scope::Public { space, .. } => {
-                                self.is_public_visible(&space, &meta.author)
+                                self.is_public_visible(&*chain, &space, &meta.author)
                             }
                             Scope::Private { .. } | Scope::Moderation { .. } => Ok(false),
                         }
@@ -1570,6 +1578,7 @@ impl Store {
                     ),
                     None => None,
                 };
+                let chain = self.chain.snapshot();
                 let prefixes: Vec<Vec<u8>> = unique_scopes.iter().map(Encode::encode).collect();
                 self.merge_prefixes(
                     COL_BY_SCOPE,
@@ -1591,7 +1600,7 @@ impl Store {
                             return Ok(false);
                         }
                         if let Some(Scope::Public { space, .. }) = unique_scopes.get(idx) {
-                            return self.is_public_visible(space, &author);
+                            return self.is_public_visible(&*chain, space, &author);
                         }
                         Ok(true)
                     },
@@ -1700,10 +1709,11 @@ impl Store {
         // 3. Evaluate each author strictly from `COL_BY_QUOTA` metadata (zero `COL_OBJECTS` reads
         // on healthy statements); acquire writer lock only when deletions or trimming are needed.
         for author in authors {
-            let Ok(budget) = self.chain.messaging_budget(&author) else {
+            let chain = self.chain.snapshot();
+            let Ok(budget) = chain.messaging_budget(&author) else {
                 continue;
             };
-            let to_delete = self.plan_author_deletions(&author, budget)?;
+            let to_delete = self.plan_author_deletions(&*chain, &author, budget)?;
             if !to_delete.is_empty() {
                 let _guard = self.writer.lock();
                 self.delete_ids_locked(&to_delete)?;
@@ -1865,7 +1875,12 @@ impl Store {
         Ok(())
     }
 
-    fn plan_author_deletions(&self, author: &AccountId, budget: u64) -> Result<Vec<Hash>> {
+    fn plan_author_deletions(
+        &self,
+        chain: &dyn ChainSnapshot,
+        author: &AccountId,
+        budget: u64,
+    ) -> Result<Vec<Hash>> {
         let quota_cutoff_ms = self.quota_cutoff_ms()?;
         let mut to_delete = Vec::new();
         let mut kept: Vec<(Hash, u64)> = Vec::new();
@@ -1896,11 +1911,11 @@ impl Store {
                     break;
                 };
                 let mut drop_it =
-                    budget == 0 || self.chain.messaging_can_sign(author, &meta.signer) == Ok(false);
+                    budget == 0 || chain.messaging_can_sign(author, &meta.signer) == Ok(false);
                 if !drop_it
                     && let Scope::Public { space, channel_id } = meta.scope
-                    && (self.chain.messaging_can_post(author, &space, channel_id) == Ok(false)
-                        || (self.chain.is_moderator(&space, author) == Ok(false)
+                    && (chain.messaging_can_post(author, &space, channel_id) == Ok(false)
+                        || (chain.is_moderator(&space, author) == Ok(false)
                             && self.is_banned(&space, author)?))
                 {
                     drop_it = true;
@@ -1926,6 +1941,7 @@ impl Store {
     }
 
     fn plan_moderation_deletions(&self) -> Result<Vec<Hash>> {
+        let chain = self.chain.snapshot();
         let mut to_delete = Vec::new();
         let mut iter = self.db.iter(COL_BY_QUOTA).map_err(db_err)?;
         iter.seek(b"M").map_err(db_err)?;
@@ -1940,8 +1956,8 @@ impl Store {
             ) else {
                 break;
             };
-            let mod_ok = self.chain.is_moderator(&space, &meta.author);
-            let signer_ok = self.chain.messaging_can_sign(&meta.author, &meta.signer);
+            let mod_ok = chain.is_moderator(&space, &meta.author);
+            let signer_ok = chain.messaging_can_sign(&meta.author, &meta.signer);
             if mod_ok == Ok(false) || signer_ok == Ok(false) {
                 to_delete.push(id);
             }

@@ -13,7 +13,7 @@ use std::{
 use subtensor_custom_rpc_runtime_api::MessagingRuntimeApi;
 use subtensor_runtime_common::NetUid;
 use subtensor_statement::{AccountId, SpaceId};
-use subtensor_statement_store::ChainError;
+use subtensor_statement_store::{ChainError, ChainSnapshot};
 
 const MAX_CACHE_ENTRIES: usize = 16_384;
 
@@ -26,7 +26,7 @@ struct SpaceEntry {
 #[derive(Default)]
 struct FinalizedCache {
     at: H256,
-    spaces: Option<HashMap<SpaceId, SpaceEntry>>,
+    spaces: Option<Arc<HashMap<SpaceId, SpaceEntry>>>,
     can_sign: HashMap<(AccountId, AccountId), bool>,
     budgets: HashMap<AccountId, u64>,
     can_post: HashMap<(AccountId, Option<NetUid>, u16), bool>,
@@ -57,7 +57,7 @@ impl Chain {
         let mut cache = self.lock();
         if cache.at != at {
             cache.spaces = match self.client.runtime_api().messaging_spaces(at) {
-                Ok(list) => Some(
+                Ok(list) => Some(Arc::new(
                     list.into_iter()
                         .map(|sp| {
                             let mut moderators: HashSet<AccountId> =
@@ -75,7 +75,7 @@ impl Chain {
                             )
                         })
                         .collect(),
-                ),
+                )),
                 Err(err) => {
                     log::warn!(
                         target: "statement-store",
@@ -91,7 +91,15 @@ impl Chain {
         }
         cache
     }
+}
 
+struct Snapshot<'a> {
+    chain: &'a Chain,
+    at: H256,
+    spaces: Option<Arc<HashMap<SpaceId, SpaceEntry>>>,
+}
+
+impl Snapshot<'_> {
     fn cached_query<K, V>(
         &self,
         key: K,
@@ -102,16 +110,17 @@ impl Chain {
         K: Eq + StdHash + Copy,
         V: Copy,
     {
-        let at = {
-            let mut cache = self.finalized();
-            if let Some(&val) = map_of(&mut cache).get(&key) {
+        {
+            let mut cache = self.chain.lock();
+            if cache.at == self.at
+                && let Some(&val) = map_of(&mut cache).get(&key)
+            {
                 return Ok(val);
             }
-            cache.at
-        };
-        let val = fetch(at)?;
-        let mut cache = self.lock();
-        if cache.at == at {
+        }
+        let val = fetch(self.at)?;
+        let mut cache = self.chain.lock();
+        if cache.at == self.at {
             let map = map_of(&mut cache);
             if map.len() >= MAX_CACHE_ENTRIES {
                 map.clear();
@@ -127,9 +136,22 @@ impl subtensor_statement_store::Chain for Chain {
         self.genesis
     }
 
+    fn snapshot(&self) -> Box<dyn ChainSnapshot + '_> {
+        let (at, spaces) = {
+            let cache = self.finalized();
+            (cache.at, cache.spaces.clone())
+        };
+        Box::new(Snapshot {
+            chain: self,
+            at,
+            spaces,
+        })
+    }
+}
+
+impl ChainSnapshot for Snapshot<'_> {
     fn is_moderator(&self, space: &SpaceId, author: &AccountId) -> Result<bool, ChainError> {
-        let cache = self.finalized();
-        let spaces = cache.spaces.as_ref().ok_or(ChainError)?;
+        let spaces = self.spaces.as_ref().ok_or(ChainError)?;
         Ok(spaces
             .get(space)
             .is_some_and(|e| e.moderators.contains(author)))
@@ -144,7 +166,8 @@ impl subtensor_statement_store::Chain for Chain {
             (*author, *signer),
             |c| &mut c.can_sign,
             |at| {
-                self.client
+                self.chain
+                    .client
                     .runtime_api()
                     .messaging_can_sign(at, AccountId32::new(*author), AccountId32::new(*signer))
                     .map_err(|_| ChainError)
@@ -157,7 +180,8 @@ impl subtensor_statement_store::Chain for Chain {
             *author,
             |c| &mut c.budgets,
             |at| {
-                self.client
+                self.chain
+                    .client
                     .runtime_api()
                     .messaging_budget(at, AccountId32::new(*author))
                     .map_err(|_| ChainError)
@@ -171,22 +195,20 @@ impl subtensor_statement_store::Chain for Chain {
         space: &SpaceId,
         channel_id: u16,
     ) -> Result<bool, ChainError> {
-        let netuid = {
-            let cache = self.finalized();
-            let spaces = cache.spaces.as_ref().ok_or(ChainError)?;
-            let Some(entry) = spaces.get(space) else {
-                return Ok(false);
-            };
-            if !entry.channels.contains(&channel_id) {
-                return Ok(false);
-            }
-            entry.netuid
+        let spaces = self.spaces.as_ref().ok_or(ChainError)?;
+        let Some(entry) = spaces.get(space) else {
+            return Ok(false);
         };
+        if !entry.channels.contains(&channel_id) {
+            return Ok(false);
+        }
+        let netuid = entry.netuid;
         self.cached_query(
             (*author, netuid, channel_id),
             |c| &mut c.can_post,
             |at| {
-                self.client
+                self.chain
+                    .client
                     .runtime_api()
                     .messaging_can_post(at, AccountId32::new(*author), netuid, channel_id)
                     .map_err(|_| ChainError)
