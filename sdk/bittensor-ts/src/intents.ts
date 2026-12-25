@@ -453,6 +453,19 @@ async function prepare(intent: Intent, reader: IntentReader, context: IntentCont
       for (const [name, value] of Object.entries(a)) params[name] = name === 'netuid' ? value : value == null ? new Uint8Array() : encoder.encode(String(value))
       plan.call = sub(op, params); break
     }
+    case 'set_messaging_space': {
+      const rawChannels = Array.isArray(a.channels) ? a.channels : []
+      const channels = rawChannels.map((ch: any) => ({
+        id: Number(ch.id),
+        name: typeof ch.name === 'string' ? encoder.encode(ch.name) : bytes(ch.name),
+        post: ch.post ?? 'Staked',
+      }))
+      if (a.netuid == null) plan.origin = 'root'
+      plan.call = sub('set_messaging_space', {
+        netuid: a.netuid ?? null,
+        config: { channels, moderators: Array.isArray(a.moderators) ? a.moderators.map(String) : [] },
+      }); break
+    }
     case 'swap_coldkey': {
       plan.call = simpleCall(op, a)
       const [accountRaw, swapCostRaw] = await Promise.all([

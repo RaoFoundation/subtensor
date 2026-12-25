@@ -1,5 +1,6 @@
 import { type ReadView, type ChainRecord, st, num, bal, textRecord, fixedBits } from './base'
 import { fetchCommitments, decodeCommitmentFields, decodeRevealedEntryValue } from '../metagraph'
+import { bytesHex } from '../portable'
 function ageText(value: number): string {
   let seconds = Math.trunc(value)
   if (seconds < 60) return '<1m'
@@ -55,4 +56,28 @@ export const identityReads = {
   },
   revealed_commitment: (view: ReadView, p: { netuid: number; hotkey_ss58: string }): Promise<unknown> => view.query(['Commitments', 'RevealedCommitments'], [p.netuid, p.hotkey_ss58]),
   commitments: async (view: ReadView, p: { netuid: number; revealed_encoding?: 'raw' | 'scale' }) => Object.values(await fetchCommitments(view, p.netuid, { revealedEncoding: p.revealed_encoding ?? 'raw' })).map(c => ({ hotkey: c.hotkey, uid: c.uid, commitment: c.value, block: c.block, duration: ageText(c.duration), is_revealed: c.is_revealed, status: c.status, reveals_at: c.reveals_at?.toISOString().replace('.000Z', '+00:00') ?? null })),
+  messaging_spaces: async (view: ReadView) => {
+    const rows = (await view.runtime(['MessagingRuntimeApi', 'messaging_spaces'], [])) as any[] ?? []
+    const toHex = (v: unknown) => typeof v === 'string' ? (v.startsWith('0x') ? v : `0x${v}`) : bytesHex(v instanceof Uint8Array ? v : Uint8Array.from(v as number[]))
+    const toText = (v: unknown) => typeof v === 'string' ? v : new TextDecoder().decode(v instanceof Uint8Array ? v : Uint8Array.from(v as number[]))
+    return rows.map((row: any) => ({
+      netuid: row.netuid == null ? null : num(row.netuid),
+      id: toHex(row.id),
+      owner: row.owner == null ? null : String(row.owner),
+      channels: (row.channels ?? []).map((ch: any) => ({ id: num(ch.id), name: toText(ch.name), post: ch.post })),
+      moderators: (row.moderators ?? []).map(String),
+    }))
+  },
+  messaging_can_sign: async (view: ReadView, p: { author_ss58: string; signer_ss58: string }): Promise<boolean> => {
+    const value = await view.runtime(['MessagingRuntimeApi', 'messaging_can_sign'], [p.author_ss58, p.signer_ss58])
+    return Boolean(value)
+  },
+  messaging_budget: async (view: ReadView, p: { account_ss58: string }): Promise<number> => {
+    const value = await view.runtime(['MessagingRuntimeApi', 'messaging_budget'], [p.account_ss58])
+    return num(value ?? 0)
+  },
+  messaging_can_post: async (view: ReadView, p: { account_ss58: string; netuid?: number | null; channel_id?: number }): Promise<boolean> => {
+    const value = await view.runtime(['MessagingRuntimeApi', 'messaging_can_post'], [p.account_ss58, p.netuid ?? null, p.channel_id ?? 0])
+    return Boolean(value)
+  },
 }

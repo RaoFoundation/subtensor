@@ -13,6 +13,7 @@ DEFAULT_CONFIG_PATH = Path.home() / ".bittensor" / "btcli.json"
 DEFAULT_PROXIES_PATH = Path.home() / ".bittensor" / "btcli_proxies.json"
 DEFAULT_ADDRESSES_PATH = Path.home() / ".bittensor" / "btcli_addresses.json"
 DEFAULT_MULTISIGS_PATH = Path.home() / ".bittensor" / "btcli_multisigs.json"
+DEFAULT_GROUPS_PATH = Path.home() / ".bittensor" / "btcli_groups.json"
 DEFAULT_MULTISIG_CACHE_PATH = Path.home() / ".bittensor" / "btcli_multisig_cache.json"
 DEFAULT_SUBNET_NAMES_PATH = Path.home() / ".bittensor" / "btcli_subnet_names.json"
 DEFAULT_TOKEN_SYMBOLS_PATH = Path.home() / ".bittensor" / "btcli_token_symbols.json"
@@ -323,6 +324,72 @@ def remove_multisig(name: str) -> bool:
     filtered = [e for e in entries if e.get("name") != name]
     existed = len(filtered) != len(entries)
     save_multisigs(filtered)
+    return existed
+
+
+# --- Local private messaging group book (symmetric keys, mode 0600) ---
+
+
+def groups_path() -> Path:
+    return Path(os.getenv("BTCLI_GROUPS_PATH") or DEFAULT_GROUPS_PATH)
+
+
+def load_groups() -> list[dict[str, Any]]:
+    path = groups_path()
+    if not path.is_file():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError(f"invalid groups file {path}: expected a JSON list")
+    return data
+
+
+def save_groups(entries: list[dict[str, Any]]) -> Path:
+    path = groups_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(entries, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
+    return path
+
+
+def get_group(name: str) -> Optional[dict[str, Any]]:
+    for entry in load_groups():
+        if entry.get("name") == name:
+            return entry
+    return None
+
+
+def add_group(name: str, key: str, *, topic: Optional[str] = None) -> dict[str, Any]:
+    if not name or not name.strip():
+        raise ValueError("group entry requires a non-empty 'name'")
+    if not isinstance(key, str) or not key:
+        raise ValueError("group entry requires a 'key'")
+    entry: dict[str, Any] = {"name": name.strip(), "key": key}
+    if topic:
+        entry["topic"] = topic
+    entries = [e for e in load_groups() if e.get("name") != entry["name"]]
+    entries.append(entry)
+    save_groups(entries)
+    return entry
+
+
+def remove_group(name: str) -> bool:
+    entries = load_groups()
+    filtered = [e for e in entries if e.get("name") != name]
+    existed = len(filtered) != len(entries)
+    save_groups(filtered)
     return existed
 
 

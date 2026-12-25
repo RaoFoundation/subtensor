@@ -117,7 +117,7 @@ wheels = [
 
 [[package]]
 name = "bittensor"
-version = "11.3.17.dev0"
+version = "11.3.18.dev0"
 source = { editable = "." }
 dependencies = [
     { name = "bittensor-core" },
@@ -167,7 +167,7 @@ dev = [
 
 [[package]]
 name = "bittensor-core"
-version = "0.1.24"
+version = "0.1.25"
 source = { directory = "../bittensor-core-py" }
 
 [[package]]

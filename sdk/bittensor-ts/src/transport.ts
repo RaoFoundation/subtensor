@@ -32,6 +32,8 @@ export const IDEMPOTENT_RPC_METHODS = new Set([
   'state_subscribeStorage',
   'state_unsubscribeRuntimeVersion',
   'state_unsubscribeStorage',
+  'statement_read',
+  'statement_status',
   'system_accountNextIndex',
   'system_chain',
   'system_health',
@@ -233,6 +235,7 @@ export class JsonRpcTransport {
   private socket?: ActiveConnection
   private connecting?: ConnectingAttempt
   private pending = new Map<number, RpcRequest>()
+  private abandonedSubscriptions = new Map<number, { generation: number; unsubscribeMethod: string }>()
   private subscriptions = new Set<SubscriptionState>()
   private subscriptionsById = new Map<string, { state: SubscriptionState; generation: number }>()
   private closed = false
@@ -315,6 +318,7 @@ export class JsonRpcTransport {
     params: unknown[] = [],
     options: RpcRequestOptions = {},
     onResult?: (value: unknown, connection: ActiveConnection) => void,
+    unsubscribeMethod?: string,
   ): Promise<unknown> {
     if (this.closed) { const error = new ChainError('transport closed'); throw method.startsWith('author_submit') ? new SubmissionNotSentError(error) : error }
     const requestOptions = {
@@ -335,7 +339,7 @@ export class JsonRpcTransport {
           if (submitting) throw new SubmissionNotSentError(error)
           throw error
         })
-        return await this.wsRequest(endpointAttempt, method, params, requestOptions, onResult)
+        return await this.wsRequest(endpointAttempt, method, params, requestOptions, onResult, unsubscribeMethod)
       } catch (error) {
         if (error instanceof SubmissionNotSentError || error instanceof RequestAbortedError || error instanceof JsonRpcError) throw error
         if (error instanceof EndpointValidationError) this.validatedEndpoints.delete(endpointAttempt.endpoint)
@@ -496,6 +500,7 @@ export class JsonRpcTransport {
     params: unknown[],
     options: RpcRequestOptions,
     onResult?: (value: unknown, connection: ActiveConnection) => void,
+    unsubscribeMethod?: string,
   ): Promise<unknown> {
     // Every caller owns its budget, including time spent waiting for a shared
     // connection. Keep the same timer until its response arrives.
@@ -520,6 +525,9 @@ export class JsonRpcTransport {
         const cleanup = () => request.cleanup()
         const fail = (error: Error) => {
           if (!this.pending.delete(id)) return
+          if (handedOff && unsubscribeMethod != null) {
+            this.abandonedSubscriptions.set(id, { generation: connection.generation, unsubscribeMethod })
+          }
           cleanup()
           reject(error)
         }
@@ -698,7 +706,23 @@ export class JsonRpcTransport {
         return
       }
       const pending = this.pending.get(rpcMessage.id)
-      if (pending == null || pending.generation !== connection.generation) return
+      if (pending == null || pending.generation !== connection.generation) {
+        const abandoned = this.abandonedSubscriptions.get(rpcMessage.id)
+        if (abandoned != null && abandoned.generation === connection.generation) {
+          this.abandonedSubscriptions.delete(rpcMessage.id)
+          try {
+            const subId = String(jsonRpcResponseResult(message, rpcMessage.id))
+            if (this.isCurrentConnection(connection)) {
+              void this.wsRequest(connection, abandoned.unsubscribeMethod, [subId], {
+                timeoutMs: this.requestTimeoutMs,
+              }).catch(() => undefined)
+            }
+          } catch {
+            // Abandoned subscribe failed on the server; nothing to unsubscribe.
+          }
+        }
+        return
+      }
       this.pending.delete(rpcMessage.id)
       try {
         pending.resolve(jsonRpcResponseResult(message, rpcMessage.id))
@@ -707,7 +731,7 @@ export class JsonRpcTransport {
       }
       return
     }
-    let notification: { subscription: string; result: unknown } | undefined
+    let notification: { subscription: string; result?: unknown; error?: unknown } | undefined
     try {
       notification = jsonRpcSubscriptionNotification(message)
     } catch (error) {
@@ -721,10 +745,29 @@ export class JsonRpcTransport {
     const entry = this.subscriptionsById.get(notification.subscription)
     if (entry == null || entry.generation !== connection.generation || entry.state.closed) return
     const state = entry.state
+    if (hasOwn(notification, 'error')) {
+      const errObj = notification.error as { message?: unknown; code?: unknown; data?: unknown } | null
+      const err =
+        errObj && typeof errObj === 'object'
+          ? new JsonRpcError(
+              String(errObj.message ?? 'subscription closed with error'),
+              typeof errObj.code === 'number' ? errObj.code : undefined,
+              errObj.data,
+            )
+          : new ChainError(String(notification.error ?? 'subscription closed with error'))
+      this.closeSubscription(state, err)
+      return
+    }
     const waiter = state.waiters.shift()
     if (waiter != null) waiter.resolve({ done: false, value: notification.result })
     else if (state.queue.length >= this.maxSubscriptionQueue) {
+      const subId = state.subscription
       this.closeSubscription(state, new ChainError('subscription notification queue exceeded limit'))
+      if (subId != null && this.isCurrentConnection(connection)) {
+        void this.wsRequest(connection, state.unsubscribeMethod, [subId], {
+          timeoutMs: this.requestTimeoutMs,
+        }).catch(() => undefined)
+      }
     } else {
       state.queue.push(notification.result)
     }
@@ -753,6 +796,10 @@ export class JsonRpcTransport {
       this.pending.delete(id)
       pending.cleanup()
       pending.reject(error)
+    }
+    for (const [id, abandoned] of this.abandonedSubscriptions) {
+      if (generation != null && abandoned.generation !== generation) continue
+      this.abandonedSubscriptions.delete(id)
     }
   }
 
@@ -813,6 +860,7 @@ export class JsonRpcTransport {
         state.subscriptionGeneration = connection.generation
         this.subscriptionsById.set(subscription, { state, generation: connection.generation })
       },
+      state.unsubscribeMethod,
     ))
     if (state.closed && activated != null && this.isCurrentConnection(activated)) {
       await this.wsRequest(activated, state.unsubscribeMethod, [subscription], {
@@ -982,7 +1030,7 @@ export function jsonRpcResponseResult(payload: unknown, expectedId: number): unk
 
 export function jsonRpcSubscriptionNotification(
   payload: unknown,
-): { subscription: string; result: unknown } | undefined {
+): { subscription: string; result: unknown } | { subscription: string; error: unknown } | undefined {
   if (payload == null || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new JsonRpcError('invalid JSON-RPC notification envelope')
   }
@@ -1006,11 +1054,14 @@ export function jsonRpcSubscriptionNotification(
   if (typeof envelope.method !== 'string') return undefined
   const params = envelope.params
   if (params == null || typeof params !== 'object' || Array.isArray(params)) return undefined
-  const paramsObject = params as { subscription?: unknown; result?: unknown }
+  const paramsObject = params as { subscription?: unknown; result?: unknown; error?: unknown }
   if (!hasOwn(paramsObject, 'subscription')) return undefined
   const subscription = paramsObject.subscription
   if (subscription == null || (typeof subscription !== 'string' && typeof subscription !== 'number')) {
     throw new JsonRpcError('invalid JSON-RPC subscription id')
+  }
+  if (hasOwn(paramsObject, 'error') && !hasOwn(paramsObject, 'result')) {
+    return { subscription: String(subscription), error: paramsObject.error }
   }
   if (!hasOwn(paramsObject, 'result')) {
     throw new JsonRpcError('JSON-RPC subscription notification is missing result')

@@ -130,6 +130,12 @@ class LendingRuntimeApi:
     quote_open_buy_long = Method('LendingRuntimeApi', 'quote_open_buy_long')
     quote_close_buy_long = Method('LendingRuntimeApi', 'quote_close_buy_long')
 
+class MessagingRuntimeApi:
+    messaging_spaces = Method('MessagingRuntimeApi', 'messaging_spaces')
+    messaging_can_sign = Method('MessagingRuntimeApi', 'messaging_can_sign')
+    messaging_budget = Method('MessagingRuntimeApi', 'messaging_budget')
+    messaging_can_post = Method('MessagingRuntimeApi', 'messaging_can_post')
+
 class Metadata:
     metadata = Method('Metadata', 'metadata')
     metadata_at_version = Method('Metadata', 'metadata_at_version')

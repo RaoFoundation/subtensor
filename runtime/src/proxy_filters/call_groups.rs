@@ -654,6 +654,14 @@ call_filter_group!(
     [RuntimeCall::SubtensorModule(SubtensorCall::set_service),]
 );
 
+// Public messaging space configuration. Granted to no restricted proxy.
+call_filter_group!(
+    MessagingSpaceCalls,
+    [RuntimeCall::SubtensorModule(
+        SubtensorCall::set_messaging_space
+    ),]
+);
+
 // A subnet's public identity, token symbol, and bounded owner remarks.
 call_filter_group!(
     SubnetIdentityCalls,
@@ -1095,6 +1103,7 @@ type SubtensorSplitCalls = (
     GammaTransferCalls,
     GammaDepositAuthorityCalls,
     ServiceCalls,
+    MessagingSpaceCalls,
     SubnetIdentityCalls,
     SubnetActivationCalls,
     LockCalls,

@@ -239,9 +239,11 @@ if [ $BUILD_ONLY -eq 0 ]; then
     --validator
     --rpc-cors=all
     --allow-private-ipv4
+    --enable-statement-store
     --discover-local
     --unsafe-force-node-key-generation
   )
+
   # Provide RUN_IN_DOCKER local environment variable if run script in the docker image
   if [ "${RUN_IN_DOCKER:-}" == "1" ]; then
     common_args+=(--unsafe-rpc-external)

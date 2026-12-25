@@ -367,6 +367,7 @@ pub async fn new_full<NB, CM>(
     custom_service_signal: Option<Arc<AtomicBool>>,
     skip_history_backfill: bool,
     enable_warp_sync_checkpoint_rpc: bool,
+    statement_store_config: Option<subtensor_statement_store::Config>,
 ) -> Result<TaskManager, ServiceError>
 where
     NumberFor<Block>: BlockNumberOps,
@@ -423,8 +424,25 @@ where
         sc_consensus_grandpa::grandpa_peers_set_config::<_, NB>(
             grandpa_protocol_name.clone(),
             metrics.clone(),
+            peer_store_handle.clone(),
+        );
+
+    let statement_protos = statement_store_config.map(|store_cfg| {
+        let (proto, protocol_config) = crate::statement_gossip::GossipPrototype::new::<Block, NB>(
+            genesis_hash,
+            config.chain_spec.fork_id(),
+            metrics.clone(),
             peer_store_handle,
         );
+        net_config.add_notification_protocol(protocol_config);
+        let (sync_proto_name, sync_proto_cfg, sync_inbound) =
+            crate::statement_sync::protocol_config::<Block, NB>(
+                genesis_hash,
+                config.chain_spec.fork_id(),
+            );
+        net_config.add_request_response_protocol(sync_proto_cfg);
+        (store_cfg, proto, sync_proto_name, sync_inbound)
+    });
 
     let warp_sync_config = if sealing.is_some() {
         None
@@ -463,6 +481,55 @@ where
             block_relay: None,
             metrics,
         })?;
+
+    let statement_store = match statement_protos {
+        Some((store_cfg, proto, sync_proto_name, sync_inbound)) => {
+            let store = Arc::new(
+                subtensor_statement_store::Store::open(
+                    &config.data_path.join("statements"),
+                    store_cfg,
+                    Arc::new(crate::statement_chain::Chain::new(client.clone())),
+                )
+                .map_err(|error| ServiceError::Application(error.into()))?,
+            );
+            let statement_peers = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+            if let Some(gossip_rx) = store.take_gossip_rx() {
+                task_manager.spawn_handle().spawn(
+                    "network-statement-gossip",
+                    Some("networking"),
+                    proto.run(
+                        network.clone(),
+                        sync_service.clone(),
+                        store.clone(),
+                        gossip_rx,
+                        statement_peers.clone(),
+                    ),
+                );
+            }
+            task_manager.spawn_handle().spawn(
+                "network-statement-sync",
+                Some("networking"),
+                crate::statement_sync::run_sync(
+                    store.clone(),
+                    sync_proto_name,
+                    network.clone(),
+                    sync_service.clone(),
+                    sync_inbound,
+                    statement_peers,
+                ),
+            );
+            let sync_maint = sync_service.clone();
+            task_manager.spawn_handle().spawn(
+                "statement-maintenance",
+                None,
+                store.clone().run_maintenance(move || {
+                    sp_consensus::SyncOracle::is_major_syncing(&*sync_maint)
+                }),
+            );
+            Some(store)
+        }
+        None => None,
+    };
 
     consensus_mechanism.spawn_essential_handles(
         &mut task_manager,
@@ -595,6 +662,10 @@ where
                 client.clone(),
                 grandpa_link.shared_authority_set().clone(),
             )?);
+        }
+        if let Some(store) = statement_store {
+            use subtensor_statement_store::rpc::{StatementApiServer, StatementRpc};
+            rpc_methods.push(StatementRpc::new(store).into_rpc().into());
         }
         Box::new(
             move |subscription_task_executor: SubscriptionTaskExecutor| {
@@ -820,6 +891,7 @@ pub async fn build_full<CM: ConsensusMechanism>(
     custom_service_signal: Option<Arc<AtomicBool>>,
     skip_history_backfill: bool,
     enable_warp_sync_checkpoint_rpc: bool,
+    statement_store_config: Option<subtensor_statement_store::Config>,
 ) -> Result<TaskManager, ServiceError> {
     match config.network.network_backend {
         sc_network::config::NetworkBackendType::Libp2p => {
@@ -830,6 +902,7 @@ pub async fn build_full<CM: ConsensusMechanism>(
                 custom_service_signal,
                 skip_history_backfill,
                 enable_warp_sync_checkpoint_rpc,
+                statement_store_config,
             )
             .await
         }
@@ -841,6 +914,7 @@ pub async fn build_full<CM: ConsensusMechanism>(
                 custom_service_signal,
                 skip_history_backfill,
                 enable_warp_sync_checkpoint_rpc,
+                statement_store_config,
             )
             .await
         }

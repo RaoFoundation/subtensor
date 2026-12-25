@@ -127,8 +127,9 @@ where
 	};
 
 	let mut local_addrs = Vec::new();
+	let conn_id_stride = u32::MAX / u32::try_from(endpoints.len()).unwrap_or(1).max(1);
 
-	for endpoint in endpoints {
+	for (endpoint_idx, endpoint) in endpoints.into_iter().enumerate() {
 		let allowed_to_fail = endpoint.is_optional;
 		let local_addr = endpoint.listen_addr;
 
@@ -188,7 +189,9 @@ where
 			builder = builder.set_id_provider(RandomStringIdProvider::new(16));
 		};
 
-		let service_builder = builder.to_service_builder();
+		let service_builder = builder
+			.to_service_builder()
+			.connection_id(u32::try_from(endpoint_idx).unwrap_or(0).saturating_mul(conn_id_stride));
 		let deny_unsafe = deny_unsafe(&local_addr, &rpc_methods);
 
 		tokio_handle.spawn(async move {

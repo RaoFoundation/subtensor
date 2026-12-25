@@ -320,6 +320,7 @@ export const storage = Object.freeze({
     Prometheus: ["SubtensorModule", "Prometheus"] as const,
     Services: ["SubtensorModule", "Services"] as const,
     IdentitiesV2: ["SubtensorModule", "IdentitiesV2"] as const,
+    MessagingSpaces: ["SubtensorModule", "MessagingSpaces"] as const,
     SubnetIdentitiesV3: ["SubtensorModule", "SubnetIdentitiesV3"] as const,
     TransactionKeyLastBlock: ["SubtensorModule", "TransactionKeyLastBlock"] as const,
     LastTxBlock: ["SubtensorModule", "LastTxBlock"] as const,
@@ -966,6 +967,12 @@ export const runtimeApi = Object.freeze({
     quote_open_buy_long: ["LendingRuntimeApi", "quote_open_buy_long"] as const,
     quote_close_buy_long: ["LendingRuntimeApi", "quote_close_buy_long"] as const,
   }),
+  MessagingRuntimeApi: Object.freeze({
+    messaging_spaces: ["MessagingRuntimeApi", "messaging_spaces"] as const,
+    messaging_can_sign: ["MessagingRuntimeApi", "messaging_can_sign"] as const,
+    messaging_budget: ["MessagingRuntimeApi", "messaging_budget"] as const,
+    messaging_can_post: ["MessagingRuntimeApi", "messaging_can_post"] as const,
+  }),
   Metadata: Object.freeze({
     metadata: ["Metadata", "metadata"] as const,
     metadata_at_version: ["Metadata", "metadata_at_version"] as const,
@@ -1190,6 +1197,7 @@ export const calls = Object.freeze({
     set_mech_weight_delegate(netuid: number, mecid: number, delegate: ScaleValue): GeneratedCall { return ["SubtensorModule", "set_mech_weight_delegate", { "netuid": netuid, "mecid": mecid, "delegate": delegate }] },
     set_mechanism_weights(netuid: number, mecid: number, dests: ScaleValue, weights: ScaleValue, version_key: bigint | number | string): GeneratedCall { return ["SubtensorModule", "set_mechanism_weights", { "netuid": netuid, "mecid": mecid, "dests": dests, "weights": weights, "version_key": version_key }] },
     set_mechanism_weights_for(netuid: number, mecid: number, hotkey: string | Uint8Array, dests: ScaleValue, weights: ScaleValue, version_key: bigint | number | string): GeneratedCall { return ["SubtensorModule", "set_mechanism_weights_for", { "netuid": netuid, "mecid": mecid, "hotkey": hotkey, "dests": dests, "weights": weights, "version_key": version_key }] },
+    set_messaging_space(netuid: ScaleValue, config: ScaleValue): GeneratedCall { return ["SubtensorModule", "set_messaging_space", { "netuid": netuid, "config": config }] },
     set_min_collateral(netuid: number, hotkey: string | Uint8Array, min_locked: bigint | number | string): GeneratedCall { return ["SubtensorModule", "set_min_collateral", { "netuid": netuid, "hotkey": hotkey, "min_locked": min_locked }] },
     set_pending_childkey_cooldown(cooldown: bigint | number | string): GeneratedCall { return ["SubtensorModule", "set_pending_childkey_cooldown", { "cooldown": cooldown }] },
     set_perpetual_lock(netuid: number, enabled: boolean): GeneratedCall { return ["SubtensorModule", "set_perpetual_lock", { "netuid": netuid, "enabled": enabled }] },
@@ -2435,6 +2443,14 @@ export const callDescriptors = [
       "dests",
       "weights",
       "version_key"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "set_messaging_space",
+    "args": [
+      "netuid",
+      "config"
     ]
   },
   {

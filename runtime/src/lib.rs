@@ -347,7 +347,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 602,
+    spec_version: 603,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -3622,6 +3622,38 @@ impl_runtime_apis! {
         }
         fn get_gamma_balances(coldkey: AccountId32) -> Vec<(NetUid, GammaBalance)> {
             SubtensorModule::get_gamma_balances(&coldkey)
+        }
+    }
+
+    impl subtensor_custom_rpc_runtime_api::MessagingRuntimeApi<Block> for Runtime {
+        fn messaging_spaces() -> Vec<pallet_subtensor::utils::messaging::MessagingSpaceInfo<AccountId32>> {
+            SubtensorModule::messaging_spaces()
+        }
+        fn messaging_can_sign(author: AccountId32, signer: AccountId32) -> bool {
+            if !pallet_pq_keys::Pallet::<Runtime>::is_ec_allowed(&signer) {
+                return false;
+            }
+            if author == signer {
+                return true;
+            }
+            pallet_subtensor_proxy::Proxies::<Runtime>::get(&author)
+                .0
+                .iter()
+                .any(|p| {
+                    p.delegate == signer
+                        && p.delay == 0
+                        && p.proxy_type == ProxyType::Messaging
+                })
+        }
+        fn messaging_budget(account: AccountId32) -> u64 {
+            SubtensorModule::messaging_budget(&account)
+        }
+        fn messaging_can_post(
+            account: AccountId32,
+            netuid: Option<NetUid>,
+            channel_id: u16,
+        ) -> bool {
+            SubtensorModule::messaging_can_post(&account, netuid, channel_id)
         }
     }
 

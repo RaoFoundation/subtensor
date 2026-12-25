@@ -196,6 +196,7 @@ impl<T: Config> Pallet<T> {
         // subnets have splits.
         SubnetGammaEmissionWhitelisted::<T>::remove(netuid);
         SubnetGammaEmission::<T>::remove(netuid);
+        MessagingSpaces::<T>::remove(Some(netuid));
         SubnetState::<T>::insert(netuid, SubnetLifecycleState::PendingDissolution);
         // Reduce the total networks count.
         TotalNetworks::<T>::mutate(|n: &mut u16| *n = n.saturating_sub(1));

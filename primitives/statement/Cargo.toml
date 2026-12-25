@@ -1,0 +1,28 @@
+[package]
+name = "subtensor-statement"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+blake2 = { version = "0.10.6", default-features = false }
+codec = { workspace = true, features = ["derive"] }
+hex = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"], optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+std = [
+    "blake2/std",
+    "codec/std",
+    "hex?/std",
+    "serde?/std",
+    "serde_json/std",
+]
+serde = ["dep:serde", "dep:hex"]

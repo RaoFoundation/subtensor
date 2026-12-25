@@ -2942,6 +2942,37 @@ mod pallet_benchmarks {
     }
 
     #[benchmark]
+    fn set_messaging_space() {
+        let netuid = NetUid::from(1);
+        let beneficiary: T::AccountId = whitelisted_caller();
+        let owner: T::AccountId = account("owner", 0, 0);
+        let other: T::AccountId = account("other", 0, 0);
+        NetworksAdded::<T>::insert(netuid, true);
+        SubnetOwner::<T>::insert(netuid, owner);
+        seed_coldkey_lease::<T>(netuid, 0, &beneficiary, &other);
+
+        let channels: Vec<_> = (0u16..MESSAGING_MAX_CHANNELS as u16)
+            .map(|id| crate::utils::messaging::MessagingChannel {
+                id,
+                name: BoundedVec::truncate_from(vec![b'c'; MESSAGING_MAX_CHANNEL_NAME as usize]),
+                post: crate::utils::messaging::PostRule::Staked,
+            })
+            .collect();
+        let moderators: Vec<T::AccountId> = (0u32..MESSAGING_MAX_MODERATORS)
+            .map(|i| account("mod", i, 0))
+            .collect();
+        let config = crate::utils::messaging::MessagingSpaceConfig {
+            channels: BoundedVec::truncate_from(channels),
+            moderators: BoundedVec::truncate_from(moderators),
+        };
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(beneficiary), Some(netuid), config);
+
+        assert!(MessagingSpaces::<T>::contains_key(Some(netuid)));
+    }
+
+    #[benchmark]
     fn add_stake_burn() {
         let netuid = NetUid::from(1);
         let tempo: u16 = 1;

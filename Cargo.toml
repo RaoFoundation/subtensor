@@ -81,6 +81,7 @@ subtensor-custom-rpc-runtime-api = { default-features = false, path = "pallets/s
 subtensor-precompiles = { default-features = false, path = "precompiles" }
 subtensor-runtime-common = { default-features = false, path = "common" }
 subtensor-hashed = { default-features = false, path = "primitives/hashed" }
+subtensor-statement-store = { path = "node/statement-store" }
 subtensor-swap-interface = { default-features = false, path = "primitives/swap-interface" }
 subtensor-transaction-fee = { default-features = false, path = "pallets/transaction-fee" }
 subtensor-chain-extensions = { default-features = false, path = "chain-extensions" }
@@ -142,6 +143,9 @@ ethereum = { version = "0.18.2", default-features = false }
 num_enum = { version = "0.7.4", default-features = false }
 environmental = { version = "1.1.4", default-features = false }
 tokio = { version = "1.38", default-features = false }
+parity-db = "0.4.13"
+parking_lot = "0.12.5"
+tempfile = "3.23.0"
 
 # Polkadot SDK
 # Vendored from RaoFoundation/polkadot-sdk at rev d81dd1696de3f17962fa158a9b2edcd715bc0087.
@@ -301,6 +305,9 @@ pallet-evm-precompile-simple = { path = "vendor/frontier/frame/evm/precompile/si
 pallet-evm-precompile-bn128 = { path = "vendor/frontier/frame/evm/precompile/bn128", default-features = false }
 pallet-evm-precompile-bls12381 = { path = "vendor/frontier/frame/evm/precompile/bls12381", default-features = false }
 pallet-hotfix-sufficients = { path = "vendor/frontier/frame/hotfix-sufficients", default-features = false }
+
+# Statement primitives; see docs/messaging/node.mdx.
+subtensor-statement = { path = "primitives/statement", default-features = false }
 
 #DRAND
 pallet-drand = { path = "pallets/drand", default-features = false }

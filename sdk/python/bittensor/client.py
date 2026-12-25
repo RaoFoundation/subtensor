@@ -32,6 +32,7 @@ from .executor import Executor, estimate_shielded_carrier_fee
 from .intents import Intent, Plan, Policy
 from .intents.base import IntentPreflight
 from .limit_orders import LimitOrders
+from .messaging import Messaging
 from .multisig import Multisig
 from .namespaces import (
     Balances,
@@ -208,6 +209,7 @@ class Client:
         self.subnets = Subnets(self)
         self.weights = Weights(self)
         self.limit_orders = LimitOrders(self)
+        self.messaging = Messaging(self)
 
     # Reads: generic accessors over generated descriptors ---------------------
 

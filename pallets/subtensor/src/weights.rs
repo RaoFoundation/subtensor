@@ -60,6 +60,8 @@ pub trait WeightInfo {
 	fn close_gamma_deposit() -> Weight;
 	fn set_gamma_deposit_daily_spend_cap() -> Weight;
     fn set_service() -> Weight;
+
+	fn set_messaging_space() -> Weight;
 	fn register() -> Weight;
 	fn set_weights() -> Weight;
 	fn add_stake() -> Weight;
@@ -489,6 +491,24 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof size: measured 3839 bytes; estimated 7304 bytes.
 		Weight::from_parts(82_000_000, 7304)
 			.saturating_add(T::DbWeight::get().reads(6_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+
+	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetUidToLeaseId` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetUidToLeaseId` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetLeases` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetLeases` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::MessagingSpaces` (r:0 w:1)
+	/// Proof: `SubtensorModule::MessagingSpaces` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	fn set_messaging_space() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `764`
+		//  Estimated: `4229`
+		// Minimum execution time: 25_135_000 picoseconds.
+		Weight::from_parts(26_253_000, 4229)
+			.saturating_add(T::DbWeight::get().reads(3_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
@@ -5054,6 +5074,24 @@ impl WeightInfo for () {
 		// Proof size: measured 3839 bytes; estimated 7304 bytes.
 		Weight::from_parts(82_000_000, 7304)
 			.saturating_add(RocksDbWeight::get().reads(6_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+
+	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetUidToLeaseId` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetUidToLeaseId` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetLeases` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetLeases` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::MessagingSpaces` (r:0 w:1)
+	/// Proof: `SubtensorModule::MessagingSpaces` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	fn set_messaging_space() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `764`
+		//  Estimated: `4229`
+		// Minimum execution time: 25_135_000 picoseconds.
+		Weight::from_parts(26_253_000, 4229)
+			.saturating_add(RocksDbWeight::get().reads(3_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)

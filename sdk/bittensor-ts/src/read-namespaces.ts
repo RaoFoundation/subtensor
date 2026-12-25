@@ -344,6 +344,20 @@ export interface IdentityReadNamespace {
   hotkeyIdentities(params: ReadParams['hotkey_identities'], block?: ReadBlock): Promise<ReadResult<'hotkey_identities'>>
   identity(coldkey_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'identity'>>
   identity(params: ReadParams['identity'], block?: ReadBlock): Promise<ReadResult<'identity'>>
+  messaging_budget(account_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'messaging_budget'>>
+  messaging_budget(params: ReadParams['messaging_budget'], block?: ReadBlock): Promise<ReadResult<'messaging_budget'>>
+  messagingBudget(account_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'messaging_budget'>>
+  messagingBudget(params: ReadParams['messaging_budget'], block?: ReadBlock): Promise<ReadResult<'messaging_budget'>>
+  messaging_can_post(account_ss58: ReadAddress, netuid?: number | null, channel_id?: number, block?: ReadBlock): Promise<ReadResult<'messaging_can_post'>>
+  messaging_can_post(params: ReadParams['messaging_can_post'], block?: ReadBlock): Promise<ReadResult<'messaging_can_post'>>
+  messagingCanPost(account_ss58: ReadAddress, netuid?: number | null, channel_id?: number, block?: ReadBlock): Promise<ReadResult<'messaging_can_post'>>
+  messagingCanPost(params: ReadParams['messaging_can_post'], block?: ReadBlock): Promise<ReadResult<'messaging_can_post'>>
+  messaging_can_sign(author_ss58: ReadAddress, signer_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'messaging_can_sign'>>
+  messaging_can_sign(params: ReadParams['messaging_can_sign'], block?: ReadBlock): Promise<ReadResult<'messaging_can_sign'>>
+  messagingCanSign(author_ss58: ReadAddress, signer_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'messaging_can_sign'>>
+  messagingCanSign(params: ReadParams['messaging_can_sign'], block?: ReadBlock): Promise<ReadResult<'messaging_can_sign'>>
+  messaging_spaces(block?: ReadBlock): Promise<ReadResult<'messaging_spaces'>>
+  messagingSpaces(block?: ReadBlock): Promise<ReadResult<'messaging_spaces'>>
   revealed_commitment(netuid: number, hotkey_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'revealed_commitment'>>
   revealed_commitment(params: ReadParams['revealed_commitment'], block?: ReadBlock): Promise<ReadResult<'revealed_commitment'>>
   revealedCommitment(netuid: number, hotkey_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'revealed_commitment'>>

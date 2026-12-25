@@ -39,6 +39,7 @@ KeyCommitment = Any
 LendingParams = Any
 LongParams = Any
 MechId = Any
+MessagingSpaceConfig = Any
 MultiAddress = Any
 NetUid = Any
 OriginCaller = Any
@@ -585,6 +586,11 @@ class SubtensorModule:
     def set_mechanism_weights_for(netuid: 'NetUid', mecid: 'MechId', hotkey: 'AccountId32', dests: 'Any', weights: 'Any', version_key: 'u64') -> Call:
         "Sets weights as the validator's authorized delegate on this mechanism only."
         return Call('SubtensorModule', 'set_mechanism_weights_for', {'netuid': netuid, 'mecid': mecid, 'hotkey': hotkey, 'dests': dests, 'weights': weights, 'version_key': version_key})
+
+    @staticmethod
+    def set_messaging_space(netuid: 'Any', config: 'MessagingSpaceConfig') -> Call:
+        'Configures the channels and moderators of a public messaging space (`None` = general, root only).'
+        return Call('SubtensorModule', 'set_messaging_space', {'netuid': netuid, 'config': config})
 
     @staticmethod
     def set_min_collateral(netuid: 'NetUid', hotkey: 'AccountId32', min_locked: 'AlphaBalance') -> Call:
