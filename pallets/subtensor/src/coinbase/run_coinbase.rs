@@ -110,7 +110,11 @@ impl<T: Config> Pallet<T> {
         let _ = SubnetRootSellTao::<T>::clear(u32::MAX, None);
 
         log::debug!("All subnets: {subnets:?}");
-        log::debug!("Subnets to emit to: {subnets_to_emit_to:?}");
+        log::debug!(
+            "Subnets to emit to: {subnets_to_emit_to:?} ({} of {})",
+            subnets_to_emit_to.len(),
+            subnets.len()
+        );
 
         // --- 3. Get emissions for subnets to emit to
         let (subnet_emissions, total_moving_prices) =
