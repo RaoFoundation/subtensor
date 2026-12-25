@@ -31,6 +31,10 @@ permissions:
 env:
   # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
   CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
+  # Every E2E test waits for a runtime, and strong compression takes 8 s of its
+  # build. The code inside is the same. Runtime Checks compresses as released, so
+  # the clone upgrades test the real size.
+  WASM_BUILD_FAST_COMPRESSION: ${{ github.event_name == 'pull_request' && '1' || '0' }}
   # npm waits 5 min for a request by default.
   NPM_CONFIG_FETCH_TIMEOUT: "30000"
   NPM_CONFIG_FETCH_RETRIES: "4"
