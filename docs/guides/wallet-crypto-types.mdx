@@ -211,9 +211,11 @@ Hashed accounts require hashed proxy delegates and, when used as hotkeys, hashed
 coldkey owners. Hashed Sr25519 and Ed25519 can control each other. Registration
 rejects an existing unprotected owner, and coldkey swaps preserve that policy.
 Registered rotating ML-DSA and Falcon require registered post-quantum authority
-for delegates and owners. Standard ML-DSA and Falcon follow ordinary account policy: they may grant a classical
-proxy and use normal multisig, derivative, and pure-proxy calls without derived
-registration. Such delegation is not exclusively post-quantum authority.
+for delegates and owners. Either kind may still name an ordinary key as its
+`Messaging` proxy, which signs off-chain messages and can make no on-chain call.
+Standard ML-DSA and Falcon follow ordinary account policy: they may grant a
+classical proxy and use normal multisig, derivative, and pure-proxy calls without
+derived registration. Such delegation is not exclusively post-quantum authority.
 
 The new **safe composite mode** derives a full 32-byte address that cannot also
 be an Ed25519 or Sr25519 public key. It supports multisigs, derivatives, and pure
