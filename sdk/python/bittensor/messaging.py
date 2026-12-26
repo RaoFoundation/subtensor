@@ -11,6 +11,7 @@ from typing import AbstractSet, Any, AsyncIterator, Callable, Optional, Sequence
 
 import bittensor_core as _core
 
+from ._generated import storage as st
 from ._transport.codec import ss58_decode, ss58_encode
 from .reads.messaging import (
     MessagingSpaceInfo,
@@ -28,6 +29,7 @@ from .reads.messaging import (
     messaging_spaces as _read_spaces,
 )
 from .result import BittensorError
+from .snapshot import Snapshot
 
 BytesLike = Union[str, bytes, bytearray]
 SpaceRef = Union[BytesLike, int, MessagingSpaceInfo, None]
@@ -592,15 +594,19 @@ class Messaging:
 
     # --- On-chain reads & encryption key resolution ---------------------------
 
+    async def _finalized(self) -> Snapshot:
+        """The state nodes admit statements against; a newer block may still be reorged away."""
+        return await self._client.at(await self._client.finalized_block())
+
     async def spaces(self) -> list[MessagingSpaceInfo]:
-        return await _read_spaces(self._client)
+        return await _read_spaces(await self._finalized())
 
     async def can_sign(self, author: BytesLike, signer: BytesLike) -> bool:
         a, s = _account_hex(author), _account_hex(signer)
-        return await _read_can_sign(self._client, _account_ss58(a), _account_ss58(s))
+        return await _read_can_sign(await self._finalized(), _account_ss58(a), _account_ss58(s))
 
     async def budget(self, account: BytesLike) -> int:
-        return await _read_budget(self._client, _account_ss58(account))
+        return await _read_budget(await self._finalized(), _account_ss58(account))
 
     async def can_post(
         self, account: BytesLike, space: SpaceRef = None, channel_id: int = 0
@@ -616,17 +622,16 @@ class Messaging:
             if match is None:
                 return False
             netuid = match.netuid
-        return await _read_can_post(self._client, _account_ss58(account), netuid, channel_id)
+        return await _read_can_post(
+            await self._finalized(), _account_ss58(account), netuid, channel_id
+        )
 
     async def resolve_encryption_key(self, account: BytesLike) -> str:
         """First finalized zero-delay ``Messaging`` delegate in ``Proxy::Proxies``, else
         ``account``."""
         acc_hex = _account_hex(account)
-        substrate = self._client._substrate
-        finalized = await substrate.block_hash(await substrate.finalized_block_number())
-        raw = await substrate.query(
-            "Proxy", "Proxies", [_account_ss58(acc_hex)], block_hash=finalized
-        )
+        finalized = await self._finalized()
+        raw = await finalized.query(st.Proxy.Proxies, [_account_ss58(acc_hex)])
         delegations = raw[0] if isinstance(raw, (list, tuple)) and raw else []
         for entry in delegations or ():
             if not isinstance(entry, dict):

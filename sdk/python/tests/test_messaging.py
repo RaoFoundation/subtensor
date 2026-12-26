@@ -39,13 +39,14 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
     page_size = 500
 
     class FakeSubstrate:
-        async def block_hash(self, _n: int) -> str:
-            return genesis
+        async def block_hash(self, n: int) -> str:
+            return {0: genesis, 7: "finalized"}[n]
 
         async def finalized_block_number(self) -> int:
-            return 0
+            return 7
 
         async def query(self, pallet: str, item: str, params: list, *, block_hash: str) -> object:
+            assert block_hash == "finalized"
             if pallet == "Proxy" and item == "Proxies" and params[0] in delegating:
                 return (
                     [{"delegate": proxy_b.ss58_address, "proxy_type": "Messaging", "delay": 0}],
@@ -73,20 +74,17 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
             for raw in stored[1:]:
                 yield {"statement": raw}
 
-        async def runtime_call(self, api: str, method: str, params: list) -> object:
+        async def runtime_call(
+            self, api: str, method: str, params: list, *, block_hash: str
+        ) -> object:
+            assert block_hash == "finalized"
             if api == "MessagingRuntimeApi" and method == "messaging_can_sign":
                 return params[0] == params[1] or (
                     params[0] in delegating and params[1] == proxy_b.ss58_address
                 )
             return False
 
-    class FakeClient:
-        _substrate = FakeSubstrate()
-
-        async def runtime(self, item: object, params: list) -> object:
-            return await self._substrate.runtime_call(item.container, item.name, params)
-
-    msg = bt.Messaging(FakeClient())
+    msg = bt.Client("local", substrate=FakeSubstrate()).messaging
 
     # 1. Cross-scheme sr25519 -> ed25519 ProxyType::Messaging DM roundtrip
     await msg.send_dm(alice, coldkey_b.ss58_address, "hello offline coldkey")
@@ -414,6 +412,9 @@ async def test_lag_error_reconnects_and_retired_direct_signer_rejected():
         async def block_hash(self, _n: int) -> str:
             return genesis
 
+        async def finalized_block_number(self) -> int:
+            return 0
+
         async def rpc_request(self, method: str, params: list) -> object:
             if method == "statement_submit":
                 stored.append(params[0])
@@ -435,18 +436,14 @@ async def test_lag_error_reconnects_and_retired_direct_signer_rejected():
             yield {"page": {"statements": list(stored), "nextCursor": None, "truncated": False}}
             yield {"caughtUp": True}
 
-        async def runtime_call(self, api: str, method: str, params: list) -> object:
+        async def runtime_call(
+            self, api: str, method: str, params: list, *, block_hash: str
+        ) -> object:
             if api == "MessagingRuntimeApi" and method == "messaging_can_sign":
                 return params[0] == params[1] and params[1] not in retired
             return False
 
-    class FakeClient:
-        _substrate = FakeSubstrate()
-
-        async def runtime(self, item: object, params: list) -> object:
-            return await self._substrate.runtime_call(item.container, item.name, params)
-
-    msg = bt.Messaging(FakeClient())
+    msg = bt.Client("local", substrate=FakeSubstrate()).messaging
     await msg.send_public(alice, space_hex, "retired classical key")
     await msg.send_public(bob, space_hex, "active key")
 
