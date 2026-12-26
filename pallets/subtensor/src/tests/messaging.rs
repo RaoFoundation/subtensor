@@ -101,15 +101,19 @@ fn set_messaging_space_validation_and_dissolution() {
         ));
         assert!(MessagingSpaces::<Test>::contains_key(Some(netuid)));
 
-        // Dissolving removes the space config and re-registering changes the space ID.
+        // Dissolving ends its neurons' rights at once, removes the space config during cleanup, and
+        // re-registering changes the space ID.
         let before = SubtensorModule::messaging_space_id(Some(netuid));
+        let neuron = U256::from(1);
+        assert_eq!(SubtensorModule::messaging_budget(&neuron), MESSAGING_BUDGET);
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-        assert!(!MessagingSpaces::<Test>::contains_key(Some(netuid)));
+        assert_eq!(SubtensorModule::messaging_budget(&neuron), 0);
         while !DissolveCleanupQueue::<Test>::get().is_empty()
             || CurrentDissolveCleanupStatus::<Test>::get().is_some()
         {
             run_block_idle();
         }
+        assert!(!MessagingSpaces::<Test>::contains_key(Some(netuid)));
         assert_eq!(add_dynamic_network(&U256::from(3), &U256::from(4)), netuid);
         assert_ne!(SubtensorModule::messaging_space_id(Some(netuid)), before);
     });

@@ -158,7 +158,10 @@ impl<T: Config> Pallet<T> {
     fn messaging_is_neuron(account: &T::AccountId, netuid: Option<NetUid>) -> bool {
         match netuid {
             Some(n) => Self::is_hotkey_registered_on_network(n, account),
-            None => Self::is_hotkey_registered_on_any_network(account),
+            // Members of a dissolving subnet stay listed until its cleanup reaches them.
+            None => Self::get_registered_networks_for_hotkey(account)
+                .into_iter()
+                .any(Self::if_subnet_exist),
         }
     }
 
