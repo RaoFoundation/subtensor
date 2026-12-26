@@ -1995,11 +1995,11 @@ fn check_pq_authority_ready_inner(
     check_alias: bool,
 ) -> DispatchResult {
     use pallet_hashed_accounts::SecurityFloor;
-    let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
+    let (mut proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
+    proxies.retain(|proxy| proxy.proxy_type != crate::ProxyType::Messaging);
     ensure!(
         proxies.iter().all(|proxy| {
-            proxy.proxy_type == crate::ProxyType::Messaging
-                || (allow_self_proxy && proxy.delegate == *account)
+            (allow_self_proxy && proxy.delegate == *account)
                 || crate::HashedAccounts::authority_meets(
                     &proxy.delegate,
                     SecurityFloor::PqRequired,

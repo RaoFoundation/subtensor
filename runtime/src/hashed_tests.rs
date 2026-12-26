@@ -612,16 +612,23 @@ fn hashed_accounts_delegate_only_messaging_to_ordinary_keys() {
             pallet_proxy::Error::<Runtime>::AccountPolicyViolation
         );
 
-        // Nor does it stand in the way of binding a post-quantum key later.
+        // Nor can the grant or its delegate stop the account from binding a post-quantum key.
         use pallet_pq_keys::BindGuard;
         let ordinary = AccountId::from(pair(31).public());
-        let _ = Balances::make_free_balance_be(&ordinary, TaoBalance::new(1_000_000_000_000));
+        for account in [&ordinary, &delegate] {
+            let _ = Balances::make_free_balance_be(account, TaoBalance::new(1_000_000_000_000));
+        }
         for (proxy_type, can_bind) in [(ProxyType::Messaging, true), (ProxyType::Any, false)] {
             frame_support::assert_ok!(Proxy::add_proxy_delegate(
                 &ordinary,
                 delegate.clone(),
                 proxy_type,
                 0,
+            ));
+            frame_support::assert_ok!(Proxy::announce(
+                RuntimeOrigin::signed(delegate.clone()),
+                ordinary.clone().into(),
+                Default::default(),
             ));
             assert_eq!(
                 hashed_auth::PqBindingGuard::ensure_ec_bind(&ordinary).is_ok(),
