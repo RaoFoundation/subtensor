@@ -1585,6 +1585,50 @@ fn admission_pins_single_finalized_snapshot() {
 }
 
 #[test]
+fn quota_aging_debits_each_statement_once_across_batches() {
+    let chain = Arc::new(MockChain::new());
+    let pair = sr25519::Pair::from_seed(&[0x61; 32]);
+    let author = pair.public().0;
+    chain.register_account(author, author, 1024 * 1024);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Config::default(), chain.clone()).unwrap();
+    let now = 1_800_000_000_000u64;
+    let used = || {
+        store
+            .status(Some(author))
+            .unwrap()
+            .account
+            .unwrap()
+            .used_bytes
+    };
+
+    let mut size = 0;
+    for (i, time) in [now; 600].into_iter().chain([now + 1, now + 9]).enumerate() {
+        let topic = Scope::Private { topic: [0x62; 32] };
+        let raw = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            topic,
+            None,
+            time,
+            vec![i as u8; 4 + i / 256],
+        );
+        size = Statement::effective_size(raw.len()) as u64;
+        assert_eq!(
+            store.submit_bytes_at(raw, StatementSource::Local, time),
+            SubmitResult::New
+        );
+    }
+
+    // The first batch takes every statement of its last timestamp, so stopping here loses nothing.
+    assert!(store.advance_quota_cursor(now + 5).unwrap());
+    assert_eq!(used(), 2 * size);
+    assert!(!store.advance_quota_cursor(now + 5).unwrap());
+    assert_eq!(used(), size);
+}
+
+#[test]
 fn archive_preserves_dissolved_and_extended_retention_ages_quota_before_expiry() {
     let space = [0xD1; 32];
     let author_pair = sr25519::Pair::from_seed(&[0x51; 32]);

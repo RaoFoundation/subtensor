@@ -1693,7 +1693,7 @@ impl Store {
 
     fn sweep_expiry(&self, active_start_ms: u64, retain_start_ms: u64) -> Result<()> {
         if self.config.archive || self.config.retention_ms > self.config.active_window_ms {
-            self.advance_quota_cursor(active_start_ms)?;
+            while self.advance_quota_cursor(active_start_ms)? {}
         }
         if !self.config.archive {
             self.delete_expired(retain_start_ms)?;
@@ -1738,66 +1738,50 @@ impl Store {
         Ok(())
     }
 
-    /// Ages statements older than `active_start_ms` out of active quotas without deleting them.
-    fn advance_quota_cursor(&self, active_start_ms: u64) -> Result<()> {
-        let mut seek_key = {
-            let _guard = self.writer.lock();
-            let cursor = self.get_u64_total(KEY_ARCHIVE_CURSOR)?;
-            if active_start_ms <= cursor {
-                return Ok(());
-            }
-            encode_time_id(cursor, &[0u8; 32])
-        };
-        loop {
-            let _guard = self.writer.lock();
-            let mut cursor = self.get_u64_total(KEY_ARCHIVE_CURSOR)?;
-            if active_start_ms <= cursor {
-                break;
-            }
-            let mut batch = Batch::new();
-            let mut count = 0usize;
-            let mut next_seek: Option<Vec<u8>> = None;
-            {
-                let mut iter = self.db.iter(COL_BY_TIME).map_err(db_err)?;
-                iter.seek(&seek_key).map_err(db_err)?;
-                while count < MAX_EVICT_BATCH
-                    && let Some((k, _)) = iter.next().map_err(db_err)?
-                {
-                    let Some((t, id)) = decode_time_id(&k) else {
-                        break;
-                    };
-                    if t >= active_start_ms {
-                        break;
-                    }
-                    if let Some((stmt, raw)) = self.load(&id)? {
-                        let eff = Statement::effective_size(raw.len()) as i64;
-                        batch.add_quota(quota_kind_owner(&stmt), eff.saturating_neg());
-                    }
-                    cursor = t;
-                    let mut after = k;
-                    after.push(0);
-                    next_seek = Some(after);
-                    count = count.saturating_add(1);
-                }
-            }
-            let done = count < MAX_EVICT_BATCH;
-            let new_cursor = if done { active_start_ms } else { cursor };
-            batch.changes.push((
-                COL_TOTALS,
-                KEY_ARCHIVE_CURSOR.to_vec(),
-                Some(new_cursor.to_be_bytes().to_vec()),
-            ));
-            self.commit_batch(batch)?;
-            if done {
-                break;
-            }
-            if let Some(sk) = next_seek {
-                seek_key = sk;
-            } else {
-                break;
-            }
+    /// Ages one batch of statements older than `active_start_ms` out of active quotas without
+    /// deleting them, returning whether more remain.
+    ///
+    /// Everything before the committed cursor has left its quota and nothing else has, so a batch
+    /// never ends between statements that share a timestamp.
+    fn advance_quota_cursor(&self, active_start_ms: u64) -> Result<bool> {
+        let _guard = self.writer.lock();
+        let from = self.quota_cutoff_ms()?;
+        if active_start_ms <= from {
+            return Ok(false);
         }
-        Ok(())
+        let mut batch = Batch::new();
+        let mut cursor = active_start_ms;
+        let mut last = from;
+        let mut count = 0usize;
+        let mut iter = self.db.iter(COL_BY_TIME).map_err(db_err)?;
+        iter.seek(&encode_time_id(from, &[0u8; 32]))
+            .map_err(db_err)?;
+        while let Some((k, _)) = iter.next().map_err(db_err)? {
+            let Some((t, id)) = decode_time_id(&k) else {
+                break;
+            };
+            if t >= active_start_ms {
+                break;
+            }
+            if count >= MAX_EVICT_BATCH && t != last {
+                cursor = t;
+                break;
+            }
+            if let Some((stmt, raw)) = self.load(&id)? {
+                let eff = Statement::effective_size(raw.len()) as i64;
+                batch.add_quota(quota_kind_owner(&stmt), eff.saturating_neg());
+            }
+            last = t;
+            count = count.saturating_add(1);
+        }
+        drop(iter);
+        batch.changes.push((
+            COL_TOTALS,
+            KEY_ARCHIVE_CURSOR.to_vec(),
+            Some(cursor.to_be_bytes().to_vec()),
+        ));
+        self.commit_batch(batch)?;
+        Ok(cursor < active_start_ms)
     }
 
     /// Visits the in-window statements of `author` in trim order (unslotted before slotted, oldest
