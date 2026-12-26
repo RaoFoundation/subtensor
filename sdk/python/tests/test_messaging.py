@@ -32,15 +32,21 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
     alice = Keypair.create_from_seed(bytes([1] * 32), CRYPTO_SR25519)
     coldkey_b = Keypair.create_from_seed(bytes([2] * 32), CRYPTO_SR25519)
     proxy_b = Keypair.create_from_seed(bytes([3] * 32), CRYPTO_ED25519)
+    coldkey_c = Keypair.create_from_seed(bytes([4] * 32), CRYPTO_SR25519)
+    delegating = (coldkey_b.ss58_address, coldkey_c.ss58_address)
 
     stored: list[str] = []
+    page_size = 500
 
     class FakeSubstrate:
         async def block_hash(self, _n: int) -> str:
             return genesis
 
-        async def query(self, pallet: str, item: str, params: list) -> object:
-            if pallet == "Proxy" and item == "Proxies" and params == [coldkey_b.ss58_address]:
+        async def finalized_block_number(self) -> int:
+            return 0
+
+        async def query(self, pallet: str, item: str, params: list, *, block_hash: str) -> object:
+            if pallet == "Proxy" and item == "Proxies" and params[0] in delegating:
                 return (
                     [{"delegate": proxy_b.ss58_address, "proxy_type": "Messaging", "delay": 0}],
                     0,
@@ -52,7 +58,13 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
                 stored.append(params[0])
                 return "new"
             if method == "statement_read":
-                return {"statements": list(stored), "nextCursor": None, "truncated": False}
+                start = params[0].get("before", [0])[0]
+                end = start + page_size
+                return {
+                    "statements": stored[start:end],
+                    "nextCursor": [end, "0x" + "00" * 32],
+                    "truncated": end < len(stored),
+                }
             raise AssertionError(f"unexpected rpc {method}")
 
         async def rpc_subscribe(self, _sub: str, _params: list, _unsub: str):
@@ -63,10 +75,9 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
 
         async def runtime_call(self, api: str, method: str, params: list) -> object:
             if api == "MessagingRuntimeApi" and method == "messaging_can_sign":
-                return params[0] == params[1] or params == [
-                    coldkey_b.ss58_address,
-                    proxy_b.ss58_address,
-                ]
+                return params[0] == params[1] or (
+                    params[0] in delegating and params[1] == proxy_b.ss58_address
+                )
             return False
 
     class FakeClient:
@@ -87,6 +98,23 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
     )
     thread = await msg.read_dm(alice, coldkey_b.ss58_address)
     assert {m.text for m in thread.messages} == {"hello offline coldkey", "reply from proxy"}
+
+    # Accounts sharing one delegate keep separate threads on both ends
+    await msg.send_dm(alice, coldkey_c.ss58_address, "to carol")
+    for author, texts in (
+        (coldkey_b, {"hello offline coldkey", "reply from proxy"}),
+        (coldkey_c, {"to carol"}),
+    ):
+        account = author.ss58_address
+        for thread in (
+            await msg.read_dm(alice, account),
+            await msg.read_dm(proxy_b, alice.ss58_address, author=account),
+        ):
+            assert {m.text for m in thread.messages} == texts
+            assert {m.author for m in thread.messages} | {m.recipient for m in thread.messages} == {
+                alice.ss58_address,
+                account,
+            }
 
     # 2. Symmetric-key encrypted private group + invite via DM + subscription
     stored.clear()
@@ -142,8 +170,11 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
     await msg.put_record(coldkey_b, rec_topic, "card", json.dumps({"name": "Impostor"}))
     recs = await msg.read_records(rec_topic, authors=[alice.ss58_address], slot="card")
     assert len(recs) == 1 and recs[0].json == {"name": "Alice"}
+    page_size = 1
+    assert len(await msg.read_records(rec_topic, slot="card")) == 2
+    page_size = 500
 
-    # Malformed _samp envelopes (surrogates, no-text delete) never crash reads
+    # Malformed _samp envelopes (surrogates, no-text delete, deep nesting) never crash reads
     stored.clear()
     await msg.send_public(alice, space_hex, '{"_samp":1,"text":"\\ud800"}', channel_id=0)
     await msg.send_public(
@@ -152,8 +183,10 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
         '{"_samp":1,"kind":"delete","meta":{"target":"0x' + "11" * 32 + '"}}',
         channel_id=0,
     )
+    nested = '{"_samp":' + "[" * 15_000
+    await msg.send_public(alice, space_hex, nested, channel_id=0)
     mal_page = await msg.read_public(space_hex, channel_id=0)
-    assert len(mal_page.messages) == 2
+    assert len(mal_page.messages) == 3 and mal_page.messages[2].text == nested
     assert mal_page.messages[1].kind == "delete" and mal_page.messages[1].text is None
 
     stored.clear()
@@ -294,22 +327,27 @@ def test_btcli_msg_commands_and_escaping(monkeypatch, tmp_path):
     assert runner.invoke(app, ["message", "group", "read", "ops", "--json"]).exit_code == 0
     assert runner.invoke(app, ["message", "group", "remove", "ops"]).exit_code == 0
 
-    # Auto-join from an encrypted DM invite requires --from
-    invite_msg = VerifiedMessage(
-        id="0x" + "cc" * 32,
-        author=alice.ss58_address,
-        author_hex="0x" + alice.public_key.hex(),
-        signer="0x" + alice.public_key.hex(),
-        time_ms=1_700_000_000_000,
-        data=json.dumps({"type": "group_invite", "groupKey": gkey, "name": "ops"}).encode(),
-    )
+    # Auto-join from an encrypted DM invite requires --from; the newest invite per name wins
+    invites = [
+        VerifiedMessage(
+            id="0x" + "cc" * 32,
+            author=alice.ss58_address,
+            author_hex="0x" + alice.public_key.hex(),
+            signer="0x" + alice.public_key.hex(),
+            time_ms=1_700_000_000_000,
+            data=json.dumps({"type": "group_invite", "groupKey": key, "name": "ops"}).encode(),
+        )
+        for key in (gkey, "0x" + "66" * 32)
+    ]
     FakeMessaging.read_dm = lambda self, kp, peer, **kw: asyncio.sleep(
-        0, result=MessagePage(messages=[invite_msg], next_cursor=None, truncated=False)
+        0, result=MessagePage(messages=invites, next_cursor=None, truncated=False)
     )
     assert runner.invoke(app, ["message", "group", "join", "--json"]).exit_code == 2
-    res = runner.invoke(app, ["message", "group", "join", "--from", alice.ss58_address, "--json"])
+    join = ["message", "group", "join", "--from", alice.ss58_address, "--force", "--json"]
+    res = runner.invoke(app, join)
     assert res.exit_code == 0, res.output
-    assert json.loads(res.output)["joined"][0]["name"] == "ops"
+    assert [j["name"] for j in json.loads(res.output)["joined"]] == ["ops"]
+    assert json.loads((tmp_path / "groups.json").read_text())[0]["key"] == gkey
     assert ((tmp_path / "groups.json").stat().st_mode & 0o777) == 0o600
     assert runner.invoke(app, ["message", "group", "send", "ops", "joined!"]).exit_code == 0
 
@@ -369,6 +407,7 @@ async def test_lag_error_reconnects_and_retired_direct_signer_rejected():
     bob = Keypair.create_from_seed(bytes([2] * 32), CRYPTO_SR25519)
     stored: list[str] = []
     attempts = 0
+    since_seen: list[int] = []
     retired = {alice.ss58_address}
 
     class FakeSubstrate:
@@ -383,9 +422,10 @@ async def test_lag_error_reconnects_and_retired_direct_signer_rejected():
                 return {"statements": list(stored), "nextCursor": None, "truncated": False}
             raise AssertionError(method)
 
-        async def rpc_subscribe(self, _sub: str, _params: list, _unsub: str):
+        async def rpc_subscribe(self, _sub: str, params: list, _unsub: str):
             nonlocal attempts
             attempts += 1
+            since_seen.append(params[0]["since"])
             if attempts == 1:
                 raise chain_error_from_substrate_request(
                     SubstrateRequestException(
@@ -414,13 +454,14 @@ async def test_lag_error_reconnects_and_retired_direct_signer_rejected():
     page = await msg.read_public(space_hex)
     assert [m.text for m in page.messages] == ["active key"]
 
-    # Retryable -32000 subscription lag error reconnects and delivers Bob's message.
+    # Retryable -32000 subscription lag error reconnects from no earlier than the caller's `since`
+    # and delivers Bob's message.
     seen = []
-    async for ev in msg.subscribe_public(space_hex):
+    async for ev in msg.subscribe_public(space_hex, since=1_700_000_000_000):
         if ev.kind == "message" and ev.message is not None:
             seen.append(ev.message.text)
             break
-    assert attempts == 2
+    assert since_seen == [1_700_000_000_000] * 2
     assert seen == ["active key"]
 
     # Permanent -32603 wrapped by _substrate (`raise ... from e`) is not retried.

@@ -60,11 +60,17 @@ fn built_json(stmt: &VerifiedStatement) -> Value {
     }
 }
 
-fn opened_json(raw: &[u8], stmt: &VerifiedStatement, data: &[u8]) -> Value {
+fn opened_json(
+    raw: &[u8],
+    stmt: &VerifiedStatement,
+    recipient: Option<&[u8; 32]>,
+    data: &[u8],
+) -> Value {
     json!({
         "hash": hex_encode(&Statement::hash_encoded(raw)),
         "author": hex_encode(&stmt.body.author),
         "signer": hex_encode(&stmt.signer),
+        "recipient": recipient.map(|account| hex_encode(account)),
         "time": stmt.body.time,
         "data": hex_encode(data),
     })
@@ -150,6 +156,7 @@ struct DmBuildIn {
     genesis: HexBytes32,
     author: Option<HexBytes32>,
     recipient: HexBytes32,
+    encryption_key: HexBytes32,
     time_ms: u64,
     data: String,
 }
@@ -159,7 +166,7 @@ struct DmBuildIn {
 struct DmOpenIn {
     genesis: HexBytes32,
     raw: String,
-    recipient: Option<HexBytes32>,
+    encryption_key: Option<HexBytes32>,
 }
 
 #[derive(Deserialize)]
@@ -302,6 +309,7 @@ fn dispatch(
                 &wallet,
                 author,
                 p.recipient.0,
+                p.encryption_key.0,
                 p.time_ms,
                 &hex_decode(&p.data)?,
                 &mut OsRng,
@@ -314,9 +322,10 @@ fn dispatch(
             let wallet = wallet_key(p.genesis, signer)?;
             let raw = hex_decode(&p.raw)?;
             let verified = decode_and_verify(&wallet.genesis(), &raw).map_err(map_err)?;
-            let recipient = p.recipient.map(|r| r.0);
-            let data = open_dm_message(&wallet, recipient.as_ref(), &verified).map_err(map_err)?;
-            Ok(opened_json(&raw, &verified, &data))
+            let outgoing_key = p.encryption_key.map(|k| k.0);
+            let (recipient, data) =
+                open_dm_message(&wallet, outgoing_key.as_ref(), &verified).map_err(map_err)?;
+            Ok(opened_json(&raw, &verified, Some(&recipient), &data))
         }
         "group.build_message" => {
             let p: GroupBuildIn = parse(input)?;
@@ -339,7 +348,7 @@ fn dispatch(
             let verified = decode_and_verify(&p.genesis.0, &raw).map_err(map_err)?;
             let data =
                 open_group_message(&p.genesis.0, &p.group_key.0, &verified).map_err(map_err)?;
-            Ok(opened_json(&raw, &verified, &data))
+            Ok(opened_json(&raw, &verified, None, &data))
         }
         "derive.slot" => {
             let p: SlotIn = parse(input)?;

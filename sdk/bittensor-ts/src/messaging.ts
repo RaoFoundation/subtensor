@@ -101,6 +101,7 @@ export interface VerifiedMessage {
   text: string | null
   spaceId?: string
   channelId?: number
+  recipient?: string
   replyTo?: string
   kind?: string
   meta?: Record<string, unknown>
@@ -158,7 +159,7 @@ export type FeedTarget =
 export type FeedConversation =
   | { kind: 'public'; spaceId: string; channelId: number }
   | { kind: 'group'; groupKey: string; topic: string }
-  | { kind: 'dm'; peer: string; peerHex: string; ambiguousPeers?: string[] }
+  | { kind: 'dm'; peer: string; peerHex: string }
 
 export type FeedEvent =
   | { kind: 'message'; conversation: FeedConversation; message: VerifiedMessage }
@@ -519,6 +520,11 @@ export function scopePrivate(topic: MessagingBytesLike): MessagingScope {
   return { kind: 'private', topic: toHex(topic, 32, 'topic') }
 }
 
+/** The accounts of a two-way conversation, as a sorted author filter. */
+function dmThread(a: string, b: string): string[] {
+  return [...new Set([a, b])].sort()
+}
+
 function parseSubmitResult(raw: unknown): StatementSubmitResult {
   if (typeof raw === 'string') return { status: raw, ok: raw === 'new' || raw === 'known' }
   if (raw && typeof raw === 'object') {
@@ -814,6 +820,7 @@ export class MessagingClient {
       authorHex,
       signer: String(opened.signer),
       timeMs: Number(opened.time),
+      ...(opened.recipient != null ? { recipient: accountSs58(String(opened.recipient), this.codec) } : {}),
       ...env,
       ...extra,
     }
@@ -849,7 +856,7 @@ export class MessagingClient {
     while (!signal?.aborted) {
       const curFilter: MessagingFilter =
         attempt > 0 && filter.type !== 'ids' && lastTimeMs !== undefined
-          ? { ...filter, since: Math.max(0, lastTimeMs - 60_000) }
+          ? { ...filter, since: Math.max(filter.since ?? 0, lastTimeMs - 60_000) }
           : filter
       try {
         for await (const ev of this.subscribeStatements(curFilter, { signal })) {
@@ -1173,7 +1180,8 @@ export class MessagingClient {
   ): Promise<SentStatement> {
     const payload: Record<string, unknown> = {
       genesis: await this.genesisHash(),
-      recipient: await this.resolveEncryptionKey(recipient),
+      recipient: accountHex(recipient, this.codec),
+      encryptionKey: await this.resolveEncryptionKey(recipient),
       timeMs: this.nextTimeMs(options.timeMs),
       data: payloadHex(data, options),
     }
@@ -1186,36 +1194,24 @@ export class MessagingClient {
     genesis: string,
     kp: MessagingKeypairLike,
     cache: Map<string, number>,
-    outgoingRecipients: string[] = [],
-    expectedIncomingAuthor: string | null = null,
-    expectedOutgoingAuthor: string | null = null,
+    peerKey?: string,
+    thread?: string[],
   ): Promise<VerifiedMessage[]> {
-    const mePub = accountHex(kp.ss58Address, this.codec)
+    const directions = peerKey === undefined ? [{}] : [{}, { encryptionKey: peerKey }]
     const out: VerifiedMessage[] = []
     for (const raw of raws) {
       let opened: any = null
-      let fromIncoming = false
-      try {
-        opened = messagingCall('dm.open_message', { genesis, raw }, kp)
-        fromIncoming = true
-      } catch (err) {
-        if (!(err instanceof MessagingError)) throw err
-        for (const recip of outgoingRecipients) {
-          try {
-            const cand = messagingCall<any>('dm.open_message', { genesis, raw, recipient: recip }, kp)
-            if (String(cand.signer) === mePub) {
-              opened = cand
-              break
-            }
-          } catch (e2) {
-            if (!(e2 instanceof MessagingError)) throw e2
-          }
+      for (const direction of directions) {
+        try {
+          opened = messagingCall('dm.open_message', { genesis, raw, ...direction }, kp)
+          break
+        } catch (err) {
+          if (!(err instanceof MessagingError)) throw err
         }
       }
       if (!opened) continue
       const authorHex = String(opened.author)
-      if (fromIncoming && expectedIncomingAuthor !== null && authorHex !== expectedIncomingAuthor) continue
-      if (!fromIncoming && expectedOutgoingAuthor !== null && authorHex !== expectedOutgoingAuthor) continue
+      if (thread && dmThread(authorHex, String(opened.recipient)).join() !== thread.join()) continue
       if (!(await this.checkSigner(authorHex, String(opened.signer), cache))) continue
       out.push(this.toMessage(opened))
     }
@@ -1226,40 +1222,17 @@ export class MessagingClient {
     kp: MessagingKeypairLike,
     peer?: MessagingBytesLike,
     author?: MessagingBytesLike | null,
-  ): Promise<{
-    genesis: string
-    scopes: MessagingScope[]
-    authors?: string[]
-    outgoingRecipients: string[]
-    expectedIncomingAuthor: string | null
-    expectedOutgoingAuthor: string | null
-  }> {
+  ): Promise<{ genesis: string; scopes: MessagingScope[]; peerKey?: string; thread?: string[] }> {
     const genesis = await this.genesisHash()
     const mePub = accountHex(kp.ss58Address, this.codec)
     const myTopic = messagingCall<{ topic: string }>('derive.dm_topic', { genesis, recipient: mePub }).topic
-    if (peer == null) {
-      return {
-        genesis,
-        scopes: [scopePrivate(myTopic)],
-        outgoingRecipients: [],
-        expectedIncomingAuthor: null,
-        expectedOutgoingAuthor: null,
-      }
-    }
-    const meAuthor = author != null ? accountHex(author, this.codec) : mePub
-    const peerHex = accountHex(peer, this.codec)
-    const peerTarget = await this.resolveEncryptionKey(peerHex)
-    const peerTopic = messagingCall<{ topic: string }>('derive.dm_topic', { genesis, recipient: peerTarget }).topic
     const scopes = [scopePrivate(myTopic)]
+    if (peer == null) return { genesis, scopes }
+    const peerKey = await this.resolveEncryptionKey(peer)
+    const peerTopic = messagingCall<{ topic: string }>('derive.dm_topic', { genesis, recipient: peerKey }).topic
     if (peerTopic !== myTopic) scopes.push(scopePrivate(peerTopic))
-    return {
-      genesis,
-      scopes,
-      authors: [...new Set([meAuthor, peerHex])],
-      outgoingRecipients: [peerTarget],
-      expectedIncomingAuthor: peerHex,
-      expectedOutgoingAuthor: meAuthor,
-    }
+    const meAuthor = author != null ? accountHex(author, this.codec) : mePub
+    return { genesis, scopes, peerKey, thread: dmThread(meAuthor, accountHex(peer, this.codec)) }
   }
 
   async readInbox(
@@ -1301,18 +1274,9 @@ export class MessagingClient {
     options: { author?: MessagingBytesLike | null; since?: number; until?: number; cursor?: [number, MessagingBytesLike]; limit?: number; useHotkey?: boolean } = {},
   ): Promise<MessagePage> {
     const kp = resolveKeypair(signer, options.useHotkey ?? false)
-    const { genesis, scopes, authors, outgoingRecipients, expectedIncomingAuthor, expectedOutgoingAuthor } =
-      await this.dmFilter(kp, peer, options.author)
-    const page = await this.readStatements(this.filterScopes(scopes, { ...options, authors }))
-    const messages = await this.openDmBatch(
-      page.statements,
-      genesis,
-      kp,
-      new Map(),
-      outgoingRecipients,
-      expectedIncomingAuthor,
-      expectedOutgoingAuthor,
-    )
+    const { genesis, scopes, peerKey, thread } = await this.dmFilter(kp, peer, options.author)
+    const page = await this.readStatements(this.filterScopes(scopes, { ...options, authors: thread }))
+    const messages = await this.openDmBatch(page.statements, genesis, kp, new Map(), peerKey, thread)
     return { messages, nextCursor: page.nextCursor, truncated: page.truncated }
   }
 
@@ -1330,12 +1294,10 @@ export class MessagingClient {
     } = {},
   ): AsyncGenerator<LiveMessageEvent> {
     const kp = resolveKeypair(signer, options.useHotkey ?? false)
-    const { genesis, scopes, authors, outgoingRecipients, expectedIncomingAuthor, expectedOutgoingAuthor } =
-      await this.dmFilter(kp, peer, options.author)
+    const { genesis, scopes, peerKey, thread } = await this.dmFilter(kp, peer, options.author)
     yield* this.streamMessages(
-      this.filterScopes(scopes, { ...options, authors }),
-      (raws, c) =>
-        this.openDmBatch(raws, genesis, kp, c, outgoingRecipients, expectedIncomingAuthor, expectedOutgoingAuthor),
+      this.filterScopes(scopes, { ...options, authors: thread }),
+      (raws, c) => this.openDmBatch(raws, genesis, kp, c, peerKey, thread),
       options.signal,
       options.reconnect ?? true,
       options.onError,
@@ -1465,6 +1427,7 @@ export class MessagingClient {
     const reconnect = options.reconnect ?? true
     const openedAtMs = Date.now()
     const explicitSince = options.since !== undefined ? Math.trunc(options.since) : undefined
+    const sinceFloorMs = explicitSince ?? 0
 
     type DmPeerEntry = { peerHex: string; peerSs58: string; peerTarget: string; peerTopic: string }
     type ChunkSpec = {
@@ -1492,7 +1455,7 @@ export class MessagingClient {
     let publicTargets = new Map<string, { spaceId: string; channelId: number }>()
     let groupTargets = new Map<string, { groupKey: string; topic: string }>()
     let dmPeers = new Map<string, DmPeerEntry>()
-    const outgoingByTopic = new Map<string, DmPeerEntry[]>()
+    const outgoingByTopic = new Map<string, string>()
     let inboxEnabled = false
 
     let generalChunks = new Map<number, Map<string, MessagingScope>>()
@@ -1528,7 +1491,7 @@ export class MessagingClient {
         return
       }
       if (queue.length >= MAX_FEED_QUEUE) {
-        queue.shift()
+        queue.splice(0, ev.kind === 'message' ? 1 : 2)
         const last = queue[queue.length - 1]
         if (!last || last.kind !== 'gap' || last.cursor !== null) {
           queue.push({ kind: 'gap', scopes: allActiveScopes(), cursor: null })
@@ -1611,16 +1574,8 @@ export class MessagingClient {
 
     const rebuildOutgoingIndex = (): void => {
       outgoingByTopic.clear()
-      for (const entry of dmPeers.values()) {
-        if (myTopic !== null && entry.peerTopic === myTopic) continue
-        const list = outgoingByTopic.get(entry.peerTopic)
-        if (list) list.push(entry)
-        else outgoingByTopic.set(entry.peerTopic, [entry])
-      }
-      for (const list of outgoingByTopic.values()) {
-        if (list.length > 1) {
-          list.sort((a, b) => Number(b.peerHex === b.peerTarget) - Number(a.peerHex === a.peerTarget))
-        }
+      for (const { peerTarget, peerTopic } of dmPeers.values()) {
+        if (peerTopic !== myTopic) outgoingByTopic.set(peerTopic, peerTarget)
       }
     }
 
@@ -1689,10 +1644,13 @@ export class MessagingClient {
             throw err
           }
           const authorHex = String(opened.author)
-          if (!inboxEnabled && !dmPeers.has(authorHex)) return null
+          const recipientHex = String(opened.recipient)
+          const peerHex = authorHex === meAuthor ? recipientHex : authorHex
+          const mine = authorHex === meAuthor || recipientHex === meAuthor
+          if (inboxEnabled ? options.author != null && !mine : !(mine && dmPeers.has(peerHex))) return null
           if (!(await checkFeedSigner(authorHex, String(opened.signer)))) return null
           return {
-            conversation: { kind: 'dm', peer: accountSs58(authorHex, this.codec), peerHex: authorHex },
+            conversation: { kind: 'dm', peer: accountSs58(peerHex, this.codec), peerHex },
             message: this.toMessage(opened),
             scopeKey: `r:${topic}`,
           }
@@ -1715,29 +1673,22 @@ export class MessagingClient {
       if (!scope || scope.kind !== 'private' || !scope.topic) return null
       if (String(ver.author) !== meAuthor || String(ver.signer) !== mePub) return null
       const topic = String(scope.topic)
-      const entries = outgoingByTopic.get(topic)
-      if (!entries || entries.length === 0) return null
-      for (const entry of entries) {
-        let opened: any
-        try {
-          opened = messagingCall('dm.open_message', { genesis, raw, recipient: entry.peerTarget }, kp)
-        } catch (err) {
-          if (err instanceof MessagingError) continue
-          throw err
-        }
-        if (String(opened.author) !== meAuthor || String(opened.signer) !== mePub) continue
-        if (!(await checkFeedSigner(meAuthor, mePub))) return null
-        const conversation: FeedConversation =
-          entries.length > 1
-            ? { kind: 'dm', peer: entry.peerSs58, peerHex: entry.peerHex, ambiguousPeers: entries.map(e => e.peerSs58) }
-            : { kind: 'dm', peer: entry.peerSs58, peerHex: entry.peerHex }
-        return {
-          conversation,
-          message: this.toMessage(opened),
-          scopeKey: `r:${topic}`,
-        }
+      const encryptionKey = outgoingByTopic.get(topic)
+      if (encryptionKey === undefined) return null
+      let opened: any
+      try {
+        opened = messagingCall('dm.open_message', { genesis, raw, encryptionKey }, kp)
+      } catch (err) {
+        if (err instanceof MessagingError) return null
+        throw err
       }
-      return null
+      const entry = dmPeers.get(String(opened.recipient))
+      if (!entry || !(await checkFeedSigner(meAuthor, mePub))) return null
+      return {
+        conversation: { kind: 'dm', peer: entry.peerSs58, peerHex: entry.peerHex },
+        message: this.toMessage(opened),
+        scopeKey: `r:${topic}`,
+      }
     }
 
     const openRaw = (stream: 'general' | 'outgoingDm', raw: string) =>
@@ -1873,7 +1824,7 @@ export class MessagingClient {
             const curSince = useSince
               ? (attempt === 0
                   ? startCursorMs
-                  : Math.max(0, worker.cursorMs - (worker.hasMessage ? RECONNECT_OVERLAP_MS : 60_000)))
+                  : Math.max(sinceFloorMs, worker.cursorMs - (worker.hasMessage ? RECONNECT_OVERLAP_MS : 60_000)))
               : undefined
             const filter: MessagingFilter = this.filterScopes(spec.scopes, {
               ...(spec.authors ? { authors: spec.authors } : {}),
@@ -2051,12 +2002,11 @@ export class MessagingClient {
 
     const replayNewInboxTargets = async (addedPeerHexes: string[] | null): Promise<void> => {
       if (!kp || myTopic === null || closed || dead) return
-      const floorMs = Math.max(0, Date.now() - 60_000)
       try {
         const page = await this.readStatements(
           this.filterScopes([scopePrivate(myTopic)], {
             ...(addedPeerHexes ? { authors: addedPeerHexes } : {}),
-            since: floorMs,
+            since: Math.max(sinceFloorMs, Date.now() - 60_000),
             limit: 500,
           }),
         )
@@ -2084,7 +2034,7 @@ export class MessagingClient {
       const keySet = new Set(spec.scopeKeys)
       for (const w of oldWorkers) {
         if (w.scopeKeys.some(k => keySet.has(k))) {
-          const cand = Math.max(0, w.cursorMs - (w.hasMessage ? RECONNECT_OVERLAP_MS : 60_000))
+          const cand = Math.max(sinceFloorMs, w.cursorMs - (w.hasMessage ? RECONNECT_OVERLAP_MS : 60_000))
           if (oldest === undefined || cand < oldest) oldest = cand
         }
       }
@@ -2092,11 +2042,11 @@ export class MessagingClient {
       for (const k of spec.scopeKeys) {
         const scTime = scopeCursorMs.get(k)
         if (scTime !== undefined) {
-          const cand = Math.max(0, scTime - RECONNECT_OVERLAP_MS)
+          const cand = Math.max(sinceFloorMs, scTime - RECONNECT_OVERLAP_MS)
           if (oldest === undefined || cand < oldest) oldest = cand
         }
       }
-      return oldest ?? Math.max(0, Date.now() - 60_000)
+      return oldest ?? Math.max(sinceFloorMs, Date.now() - 60_000)
     }
 
     const reconcile = async (isSwap: boolean, throwOnPermanentFailure: boolean): Promise<void> => {
@@ -2492,19 +2442,12 @@ export class MessagingClient {
     const allowedAuthors = options.authors !== undefined ? new Set(normalizeAuthors(options.authors, this.codec)) : null
     const cache = new Map<string, number>()
     const latest = new Map<string, VerifiedRecord>()
-    const reqLimit = options.limit ?? 100
-    const maxScan = wantSlot !== null ? Math.max(reqLimit, 512) : reqLimit
+    const limit = Math.min(options.limit ?? 100, wantSlot !== null && allowedAuthors ? allowedAuthors.size : Infinity)
     let cursor: [number, string] | undefined
-    let scanned = 0
-    while (scanned < maxScan) {
+    while (latest.size < limit) {
       const page = await this.readStatements(
-        this.filterScopes([scopePrivate(wantTopic)], {
-          authors: options.authors,
-          cursor,
-          limit: Math.min(reqLimit, maxScan - scanned),
-        }),
+        this.filterScopes([scopePrivate(wantTopic)], { authors: options.authors, cursor, limit: 500 }),
       )
-      scanned += page.statements.length
       for (const raw of page.statements) {
         let ver: any
         try {
@@ -2521,18 +2464,14 @@ export class MessagingClient {
         const authorHex = String(ver.author)
         const signerHex = String(ver.signer)
         if (allowedAuthors !== null && !allowedAuthors.has(authorHex)) continue
-        if (!(await this.checkSigner(authorHex, signerHex, cache))) continue
-        const rec = this.toRecord(ver, ch)
+        // Pages run newest first, so the first record of an author and slot is the latest.
         const k = `${authorHex}:${ch}`
-        const prev = latest.get(k)
-        if (!prev || rec.timeMs > prev.timeMs || (rec.timeMs === prev.timeMs && rec.id > prev.id)) {
-          latest.set(k, rec)
-        }
+        if (latest.has(k) || !(await this.checkSigner(authorHex, signerHex, cache))) continue
+        latest.set(k, this.toRecord(ver, ch))
+        if (latest.size === limit) break
       }
       if (
-        wantSlot === null
-        || latest.size > 0
-        || !page.truncated
+        !page.truncated
         || !page.nextCursor
         || (cursor && page.nextCursor[0] === cursor[0] && page.nextCursor[1] === cursor[1])
       ) {
@@ -2540,7 +2479,7 @@ export class MessagingClient {
       }
       cursor = page.nextCursor
     }
-    return [...latest.values()].sort((a, b) => (b.timeMs !== a.timeMs ? b.timeMs - a.timeMs : b.id.localeCompare(a.id)))
+    return [...latest.values()]
   }
 }
 

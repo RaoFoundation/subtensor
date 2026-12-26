@@ -376,7 +376,7 @@ def add_group(name: str, key: str, *, topic: Optional[str] = None) -> dict[str, 
         raise ValueError("group entry requires a non-empty 'name'")
     if not isinstance(key, str) or not key:
         raise ValueError("group entry requires a 'key'")
-    entry: dict[str, Any] = {"name": name.strip(), "key": key}
+    entry: dict[str, Any] = {"name": name, "key": key}
     if topic:
         entry["topic"] = topic
     entries = [e for e in load_groups() if e.get("name") != entry["name"]]

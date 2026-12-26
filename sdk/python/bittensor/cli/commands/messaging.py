@@ -125,6 +125,8 @@ def _message_record(msg: VerifiedMessage) -> dict[str, Any]:
         rec["space_id"] = msg.space_id
     if msg.channel_id is not None:
         rec["channel_id"] = msg.channel_id
+    if msg.recipient is not None:
+        rec["recipient"] = msg.recipient
     if msg.reply_to is not None:
         rec["reply_to"] = msg.reply_to
     if msg.kind is not None:
@@ -687,6 +689,7 @@ def group_join(
         "--from",
         help="Only import inbox invites sent by this account (SS58, wallet, or address-book name).",
     ),
+    author: AuthorOpt = None,
     limit: LimitOpt = 50,
     force: bool = typer.Option(False, "--force", help="Overwrite an existing saved group name."),
     use_hotkey: HotkeyOpt = False,
@@ -715,25 +718,31 @@ def group_join(
             "pass --from ACCOUNT to import a group invite from that sender, or --key KEY"
         )
         raise typer.Exit(2)
+    author_addr = _opt_account(app_ctx, "author", author)
     kp = _unlock_signer(app_ctx, use_hotkey=use_hotkey)
-    page = app_ctx.run(lambda c: c.messaging.read_dm(kp, from_addr, limit=limit))
+    page = app_ctx.run(
+        lambda c: c.messaging.read_dm(kp, from_addr, author=author_addr, limit=limit)
+    )
     joined: list[dict[str, Any]] = []
     skipped: list[str] = []
-    seen_keys: set[str] = set()
+    seen: set[str] = set()
     for msg in page.messages:
         if msg.author != from_addr or not msg.text:
             continue
         try:
             payload = json.loads(msg.text)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(payload, dict) or payload.get("type") != "group_invite":
             continue
         inv_key = _normalize_group_key(str(payload.get("groupKey") or payload.get("key") or ""))
-        if inv_key is None or inv_key in seen_keys:
+        if inv_key is None:
             continue
-        seen_keys.add(inv_key)
         local_name = name or str(payload.get("name") or "").strip() or f"group-{inv_key[2:10]}"
+        # Newest first, so the latest invite wins for each key and each name.
+        if inv_key in seen or local_name in seen:
+            continue
+        seen |= {inv_key, local_name}
         if not force and cfg.get_group(local_name) is not None:
             skipped.append(local_name)
             continue

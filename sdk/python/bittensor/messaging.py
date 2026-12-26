@@ -7,7 +7,7 @@ import json
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Callable, Optional, Sequence, Union
+from typing import AbstractSet, Any, AsyncIterator, Callable, Optional, Sequence, Union
 
 import bittensor_core as _core
 
@@ -163,7 +163,7 @@ def _parse_envelope(
     if decoded.startswith("{"):
         try:
             obj = json.loads(decoded)
-        except ValueError:
+        except (ValueError, RecursionError):
             obj = None
         if isinstance(obj, dict) and type(obj.get("_samp")) is int and obj.get("_samp") == 1:
             reply_to = obj.get("replyTo")
@@ -478,6 +478,7 @@ class VerifiedMessage:
     data: bytes
     space_id: Optional[str] = None
     channel_id: Optional[int] = None
+    recipient: Optional[str] = None
     reply_to: Optional[str] = None
     kind: Optional[str] = None
     meta: Optional[dict[str, Any]] = None
@@ -517,7 +518,7 @@ class VerifiedRecord:
             return None
         try:
             return json.loads(txt)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
 
 
@@ -618,9 +619,14 @@ class Messaging:
         return await _read_can_post(self._client, _account_ss58(account), netuid, channel_id)
 
     async def resolve_encryption_key(self, account: BytesLike) -> str:
-        """First zero-delay ``Messaging`` delegate in ``Proxy::Proxies``, else ``account``."""
+        """First finalized zero-delay ``Messaging`` delegate in ``Proxy::Proxies``, else
+        ``account``."""
         acc_hex = _account_hex(account)
-        raw = await self._client._substrate.query("Proxy", "Proxies", [_account_ss58(acc_hex)])
+        substrate = self._client._substrate
+        finalized = await substrate.block_hash(await substrate.finalized_block_number())
+        raw = await substrate.query(
+            "Proxy", "Proxies", [_account_ss58(acc_hex)], block_hash=finalized
+        )
         delegations = raw[0] if isinstance(raw, (list, tuple)) and raw else []
         for entry in delegations or ():
             if not isinstance(entry, dict):
@@ -719,6 +725,7 @@ class Messaging:
             data=payload_bytes,
             space_id=space_id,
             channel_id=channel_id,
+            recipient=_account_ss58(opened["recipient"]) if opened.get("recipient") else None,
             reply_to=reply_to,
             kind=kind,
             meta=meta,
@@ -755,7 +762,7 @@ class Messaging:
         while True:
             cur_flt = dict(flt)
             if attempt > 0 and last_time_ms is not None:
-                cur_flt["since"] = max(0, last_time_ms - 60_000)
+                cur_flt["since"] = max(flt.get("since") or 0, last_time_ms - 60_000)
             try:
                 async for ev in self.subscribe_statements(cur_flt):
                     backoff = 0.5
@@ -1113,7 +1120,8 @@ class Messaging:
         kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
         payload: dict[str, Any] = {
             "genesis": await self.genesis_hash(),
-            "recipient": await self.resolve_encryption_key(recipient),
+            "recipient": _account_hex(recipient),
+            "encryptionKey": await self.resolve_encryption_key(recipient),
             "timeMs": self._next_time_ms(time_ms),
             "data": _payload_hex(data, reply_to=reply_to, kind=kind, meta=meta),
         }
@@ -1131,38 +1139,25 @@ class Messaging:
         kp: Any,
         cache: dict[tuple[str, str], float],
         *,
-        outgoing_recipients: Sequence[str] = (),
-        expected_incoming_author: Optional[str] = None,
-        expected_outgoing_author: Optional[str] = None,
+        peer_key: Optional[str] = None,
+        thread: AbstractSet[str] = frozenset(),
     ) -> list[VerifiedMessage]:
-        me_pub = _account_hex(kp.ss58_address)
+        """Open DMs sealed to ``kp`` or by ``kp`` to ``peer_key``, keeping those of ``thread``."""
+        directions = [{}] if peer_key is None else [{}, {"encryptionKey": peer_key}]
         out: list[VerifiedMessage] = []
         for raw in raws:
-            opened: Optional[dict[str, Any]] = None
-            from_incoming = False
-            try:
-                opened = _call_core("dm.open_message", {"genesis": genesis, "raw": raw}, kp)
-                from_incoming = True
-            except MessagingError:
-                for recip in outgoing_recipients:
-                    try:
-                        cand = _call_core(
-                            "dm.open_message",
-                            {"genesis": genesis, "raw": raw, "recipient": recip},
-                            kp,
-                        )
-                    except MessagingError:
-                        continue
-                    if str(cand["signer"]) == me_pub:
-                        opened = cand
-                        break
-            if opened is None:
+            for direction in directions:
+                try:
+                    opened = _call_core(
+                        "dm.open_message", {"genesis": genesis, "raw": raw, **direction}, kp
+                    )
+                    break
+                except MessagingError:
+                    continue
+            else:
                 continue
             author_hex = str(opened["author"])
-            expected_author = (
-                expected_incoming_author if from_incoming else expected_outgoing_author
-            )
-            if expected_author is not None and author_hex != expected_author:
+            if thread and {author_hex, str(opened["recipient"])} != thread:
                 continue
             if not await self._check_signer(author_hex, str(opened["signer"]), cache):
                 continue
@@ -1171,31 +1166,21 @@ class Messaging:
 
     async def _dm_filter(
         self, kp: Any, peer: Optional[BytesLike], author: Optional[BytesLike]
-    ) -> tuple[
-        str, list[dict[str, Any]], Optional[list[str]], list[str], Optional[str], Optional[str]
-    ]:
+    ) -> tuple[str, list[dict[str, Any]], Optional[str], set[str]]:
         genesis = await self.genesis_hash()
         me_pub = _account_hex(kp.ss58_address)
         my_topic = _call_core("derive.dm_topic", {"genesis": genesis, "recipient": me_pub})["topic"]
+        scopes = [scope_private(my_topic)]
         if peer is None:
-            return genesis, [scope_private(my_topic)], None, [], None, None
-        me_author = _account_hex(author) if author is not None else me_pub
-        peer_hex = _account_hex(peer)
-        peer_target = await self.resolve_encryption_key(peer_hex)
-        peer_topic = _call_core("derive.dm_topic", {"genesis": genesis, "recipient": peer_target})[
+            return genesis, scopes, None, set()
+        peer_key = await self.resolve_encryption_key(peer)
+        peer_topic = _call_core("derive.dm_topic", {"genesis": genesis, "recipient": peer_key})[
             "topic"
         ]
-        scopes = [scope_private(my_topic)]
         if peer_topic != my_topic:
             scopes.append(scope_private(peer_topic))
-        return (
-            genesis,
-            scopes,
-            list(dict.fromkeys([me_author, peer_hex])),
-            [peer_target],
-            peer_hex,
-            me_author,
-        )
+        me_author = _account_hex(author) if author is not None else me_pub
+        return genesis, scopes, peer_key, {me_author, _account_hex(peer)}
 
     async def read_inbox(
         self,
@@ -1208,7 +1193,7 @@ class Messaging:
         use_hotkey: bool = False,
     ) -> MessagePage:
         kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        genesis, scopes, _, _, _, _ = await self._dm_filter(kp, None, None)
+        genesis, scopes, _, _ = await self._dm_filter(kp, None, None)
         eff_cursor = _eff_cursor(cursor, until)
         page = await self.read_statements(
             filter_scopes(scopes, since=since, cursor=eff_cursor, limit=limit)
@@ -1225,7 +1210,7 @@ class Messaging:
         use_hotkey: bool = False,
     ) -> AsyncIterator[LiveMessageEvent]:
         kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        genesis, scopes, _, _, _, _ = await self._dm_filter(kp, None, None)
+        genesis, scopes, _, _ = await self._dm_filter(kp, None, None)
         async for ev in self._stream_messages(
             filter_scopes(scopes, since=since, limit=limit),
             lambda raws, c: self._open_dm_batch(raws, genesis, kp, c),
@@ -1245,19 +1230,15 @@ class Messaging:
         use_hotkey: bool = False,
     ) -> MessagePage:
         kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        genesis, scopes, authors, recips, exp_in, exp_out = await self._dm_filter(kp, peer, author)
+        genesis, scopes, peer_key, thread = await self._dm_filter(kp, peer, author)
         eff_cursor = _eff_cursor(cursor, until)
         page = await self.read_statements(
-            filter_scopes(scopes, authors=authors, since=since, cursor=eff_cursor, limit=limit)
+            filter_scopes(
+                scopes, authors=sorted(thread), since=since, cursor=eff_cursor, limit=limit
+            )
         )
         msgs = await self._open_dm_batch(
-            page.statements,
-            genesis,
-            kp,
-            {},
-            outgoing_recipients=recips,
-            expected_incoming_author=exp_in,
-            expected_outgoing_author=exp_out,
+            page.statements, genesis, kp, {}, peer_key=peer_key, thread=thread
         )
         return MessagePage(messages=msgs, next_cursor=page.next_cursor, truncated=page.truncated)
 
@@ -1272,17 +1253,11 @@ class Messaging:
         use_hotkey: bool = False,
     ) -> AsyncIterator[LiveMessageEvent]:
         kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        genesis, scopes, authors, recips, exp_in, exp_out = await self._dm_filter(kp, peer, author)
+        genesis, scopes, peer_key, thread = await self._dm_filter(kp, peer, author)
         async for ev in self._stream_messages(
-            filter_scopes(scopes, authors=authors, since=since, limit=limit),
+            filter_scopes(scopes, authors=sorted(thread), since=since, limit=limit),
             lambda raws, c: self._open_dm_batch(
-                raws,
-                genesis,
-                kp,
-                c,
-                outgoing_recipients=recips,
-                expected_incoming_author=exp_in,
-                expected_outgoing_author=exp_out,
+                raws, genesis, kp, c, peer_key=peer_key, thread=thread
             ),
         ):
             yield ev
@@ -1477,24 +1452,22 @@ class Messaging:
         slot: Optional[BytesLike] = None,
         limit: int = 100,
     ) -> list[VerifiedRecord]:
-        """Read latest verified replaceable records from ``Scope::Private { topic }``."""
+        """Read the latest verified replaceable records from ``Scope::Private { topic }``."""
         genesis = await self.genesis_hash()
         want_topic = _to_hex(topic, expected_len=32, label="topic")
         want_slot = self.slot_id(slot) if slot is not None else None
         allowed_authors = set(_normalize_authors(authors)) if authors is not None else None
+        if want_slot is not None and allowed_authors is not None:
+            limit = min(limit, len(allowed_authors))
         cache: dict[tuple[str, str], float] = {}
         latest: dict[tuple[str, str], VerifiedRecord] = {}
         cursor: Optional[tuple[int, str]] = None
-        scanned = 0
-        max_scan = max(limit, 512) if want_slot is not None else limit
-        while scanned < max_scan:
-            page_limit = min(limit, max_scan - scanned)
+        while len(latest) < limit:
             page = await self.read_statements(
                 filter_scopes(
-                    [scope_private(want_topic)], authors=authors, cursor=cursor, limit=page_limit
+                    [scope_private(want_topic)], authors=authors, cursor=cursor, limit=500
                 )
             )
-            scanned += len(page.statements)
             for raw in page.statements:
                 try:
                     ver = _call_core("statement.verify", {"genesis": genesis, "raw": raw})
@@ -1509,16 +1482,14 @@ class Messaging:
                 author_hex, signer_hex = str(ver["author"]), str(ver["signer"])
                 if allowed_authors is not None and author_hex not in allowed_authors:
                     continue
-                if not await self._check_signer(author_hex, signer_hex, cache):
+                # Pages run newest first, so the first record of an author and slot is the latest.
+                key = (author_hex, str(ch))
+                if key in latest or not await self._check_signer(author_hex, signer_hex, cache):
                     continue
-                rec = self._to_record(ver, str(ch))
-                key = (author_hex, rec.slot)
-                prev = latest.get(key)
-                if prev is None or (rec.time_ms, rec.id) > (prev.time_ms, prev.id):
-                    latest[key] = rec
-            if want_slot is None or latest or not page.truncated or page.next_cursor is None:
-                break
-            if cursor is not None and page.next_cursor == cursor:
+                latest[key] = self._to_record(ver, str(ch))
+                if len(latest) == limit:
+                    break
+            if not page.truncated or page.next_cursor is None or page.next_cursor == cursor:
                 break
             cursor = page.next_cursor
-        return sorted(latest.values(), key=lambda r: (r.time_ms, r.id), reverse=True)
+        return list(latest.values())

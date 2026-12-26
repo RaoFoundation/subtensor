@@ -7,6 +7,7 @@ use crate::messaging::{
 use codec::Encode;
 use core::ops::Deref;
 use rand_core::{CryptoRng, RngCore};
+use zeroize::Zeroizing;
 
 /// A canonical [`Statement`] verified against `genesis` and `stmt.signer` (or freshly signed).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,7 +126,7 @@ fn dm_aad(
     genesis: &[u8; 32],
     author: &AccountId,
     signer: &[u8; 32],
-    recipient: &AccountId,
+    encryption_key: &[u8; 32],
     topic: &[u8; 32],
 ) -> Vec<u8> {
     [
@@ -133,24 +134,27 @@ fn dm_aad(
         genesis,
         author,
         signer,
-        recipient,
+        encryption_key,
         topic,
     ]
     .concat()
 }
 
+/// Seals `recipient || plaintext` to `encryption_key`, the messaging key of `recipient`.
 pub fn build_dm_message<R: RngCore + CryptoRng>(
     wallet: &WalletKey,
     author: AccountId,
     recipient: AccountId,
+    encryption_key: [u8; 32],
     time_ms: u64,
     plaintext: &[u8],
     rng: &mut R,
 ) -> Result<VerifiedStatement, Error> {
     let g = wallet.genesis();
-    let topic = dm_topic(&g, &recipient);
-    let aad = dm_aad(&g, &author, &wallet.public(), &recipient, &topic);
-    let data = wallet.seal_dm(&recipient, &aad, plaintext, rng)?;
+    let topic = dm_topic(&g, &encryption_key);
+    let aad = dm_aad(&g, &author, &wallet.public(), &encryption_key, &topic);
+    let payload = Zeroizing::new([recipient.as_slice(), plaintext].concat());
+    let data = wallet.seal_dm(&encryption_key, &aad, &payload, rng)?;
     sign_statement(
         wallet,
         author,
@@ -161,11 +165,13 @@ pub fn build_dm_message<R: RngCore + CryptoRng>(
     )
 }
 
+/// Opens a DM sealed to `wallet`, or one `wallet` sealed to `outgoing_key`, into its recipient
+/// account and plaintext.
 pub fn open_dm_message(
     wallet: &WalletKey,
-    outgoing_recipient: Option<&AccountId>,
+    outgoing_key: Option<&[u8; 32]>,
     stmt: &VerifiedStatement,
-) -> Result<Vec<u8>, Error> {
+) -> Result<(AccountId, Vec<u8>), Error> {
     let g = wallet.genesis();
     let Scope::Private { topic } = stmt.body.scope else {
         return Err(Error::InvalidPayload("not a private DM statement"));
@@ -175,14 +181,16 @@ pub fn open_dm_message(
             "DM message must not set channel slot",
         ));
     }
-    let target = outgoing_recipient
-        .copied()
-        .unwrap_or_else(|| wallet.public());
-    if topic != dm_topic(&g, &target) {
+    let encryption_key = outgoing_key.copied().unwrap_or_else(|| wallet.public());
+    if topic != dm_topic(&g, &encryption_key) {
         return Err(Error::InvalidPayload("DM topic mismatch"));
     }
-    let aad = dm_aad(&g, &stmt.body.author, &stmt.signer, &target, &topic);
-    wallet.open_dm(&aad, &stmt.body.data, outgoing_recipient)
+    let aad = dm_aad(&g, &stmt.body.author, &stmt.signer, &encryption_key, &topic);
+    let payload = Zeroizing::new(wallet.open_dm(&aad, &stmt.body.data, outgoing_key)?);
+    let (recipient, plaintext) = payload
+        .split_first_chunk()
+        .ok_or(Error::InvalidPayload("DM without a recipient"))?;
+    Ok((*recipient, plaintext.to_vec()))
 }
 
 // --- Symmetric-key private groups ---

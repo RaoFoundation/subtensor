@@ -380,6 +380,59 @@ test('TS messaging: openFeed multiplexes public, group, inbox, and outgoing DMs 
   assert.ok(host.subs.every(s => s.closed))
 })
 
+test('TS messaging: accounts sharing one delegate keep separate threads and records', async () => {
+  const genesis = '0x' + '55'.repeat(32)
+  const [alice, bob, carol, delegate] = [41, 42, 43, 44].map(seed => makeSeedKey(seed, CRYPTO_SR25519))
+  const delegating = [bob, carol].map(kp => kp.ss58Address)
+  const host = createMockFeedHost(
+    genesis,
+    [],
+    new Map(delegating.map(a => [a, [{ delegate: delegate.ss58Address, proxy_type: 'Messaging', delay: 0 }]])),
+    new Map(delegating.map(a => [`${a}:${delegate.ss58Address}`, true])),
+  )
+  const msg = createMessagingClient(host, { publicKeyFromSs58, ss58FromPublic })
+  const since = Date.now() - 1_000
+  await msg.sendDm(alice, bob.ss58Address, 'to-bob')
+  await msg.sendDm(alice, carol.ss58Address, 'to-carol')
+  await msg.sendDm(delegate, alice.ss58Address, 'from-bob', { author: bob.ss58Address })
+  await msg.sendDm(delegate, carol.ss58Address, 'bob-to-carol', { author: bob.ss58Address })
+
+  const texts = page => page.messages.map(m => m.text).sort()
+  assert.deepEqual(texts(await msg.readDm(alice, bob.ss58Address)), ['from-bob', 'to-bob'])
+  assert.deepEqual(texts(await msg.readDm(alice, carol.ss58Address)), ['to-carol'])
+  assert.deepEqual(texts(await msg.readDm(delegate, alice.ss58Address, { author: carol.ss58Address })), ['to-carol'])
+
+  const dms = (...peers) => peers.map(peer => ({ kind: 'dm', peer: peer.ss58Address }))
+  const feedTexts = async (signer, targets, options = {}) => {
+    const feed = await msg.openFeed(targets, { signer, since, ...options })
+    const seen = []
+    for await (const ev of feed) {
+      if (ev.kind === 'message') seen.push(`${ev.conversation.peer}:${ev.message.text}`)
+      if (ev.kind === 'caughtUp' && ev.caughtUp) break
+    }
+    return seen.sort()
+  }
+  assert.deepEqual(
+    await feedTexts(alice, dms(bob, carol)),
+    [`${bob.ss58Address}:from-bob`, `${bob.ss58Address}:to-bob`, `${carol.ss58Address}:to-carol`].sort(),
+  )
+  assert.deepEqual(
+    await feedTexts(delegate, dms(alice, carol), { author: bob.ss58Address }),
+    [`${alice.ss58Address}:from-bob`, `${alice.ss58Address}:to-bob`, `${carol.ss58Address}:bob-to-carol`].sort(),
+  )
+  assert.deepEqual(
+    await feedTexts(delegate, [{ kind: 'inbox' }], { author: bob.ss58Address }),
+    [`${alice.ss58Address}:to-bob`, `${carol.ss58Address}:bob-to-carol`].sort(),
+  )
+
+  const topic = '0x' + 'ee'.repeat(32)
+  await msg.putRecord(alice, topic, 'card', 'alice')
+  await msg.putRecord(alice, topic, 'other', 'alice')
+  await msg.putRecord(bob, topic, 'card', 'bob')
+  const cards = await msg.readRecords(topic, { slot: 'card', limit: 2 })
+  assert.deepEqual(cards.map(r => r.text).sort(), ['alice', 'bob'])
+})
+
 test('TS messaging: openFeed keeps chunks stable, enforces 1024 cap, and does not lose messages on swap', async () => {
   const genesis = '0x' + '33'.repeat(32)
   const spaceA = '0x' + 'c3'.repeat(32)
@@ -483,6 +536,7 @@ test('TS messaging: openFeed handles per-stream cursors, replay > 100, failed ad
   assert.ok(seen2.has('a-before-drop'))
   assert.ok(seen2.has('a-during-drop'))
   assert.ok(seen2.has('b-far-ahead'))
+  assert.ok(host2.subs.length > 2 && host2.subs.every(s => s.filter.since >= t0)) // reconnect never reads before `since`
 
   // 3. Failed `add` (permanent -32603) preserves existing working feed and rejects `add`
   const host3 = createMockFeedHost(genesis, [])

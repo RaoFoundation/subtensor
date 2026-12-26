@@ -105,7 +105,7 @@ DMs to `P_target` are posted under `Scope::Private { topic: H("samp/inbox", g, P
 2. `mk` is wrapped under `XChaCha20-Poly1305` (zero nonce, unique per-message key) for every curve encoding valid for `P_target`:
    - Ristretto255 (`sr25519`): if `P_target` decompresses as a non-identity Ristretto point, wrap `mk` under `H("samp/dm-sr", g, r_sr * P_target, r_sr * G, P_target, salt)`.
    - X25519 (`ed25519`): if `P_target` decompresses as a non-small-order Edwards25519 point `E`, convert `M = E.to_montgomery()` and wrap `mk` under `H("samp/dm-ed", g, mul_clamped(M, r_ed), mul_clamped(G_x25519, r_ed), P_target, salt)`.
-3. Plaintext bytes are encrypted with `XChaCha20-Poly1305(H("samp/dm-body", g, mk, salt), [0; 24], aad, plaintext)`.
+3. `recipient || plaintext` is encrypted with `XChaCha20-Poly1305(H("samp/dm-body", g, mk, salt), [0; 24], aad, ...)`, where `recipient` is the 32-byte account the message is addressed to. Only the two ends learn it, and it keeps conversations apart when several accounts share one delegate.
 4. `body.data` carries canonical `SCALE(DmEnvelope { salt, sr_wrap, ed_wrap, ciphertext })`.
 
 Security properties: `P_target` is resolved from the connected RPC node; inbox topics are publicly computable from `P_target` (so nodes can observe DM sender/recipient timing metadata); DMs are static-key encrypted without forward secrecy; and if an account registers multiple zero-delay `Messaging` proxies, adding or removing one can change which delegate is first in `Proxy::Proxies`.

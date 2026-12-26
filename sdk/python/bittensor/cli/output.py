@@ -2939,7 +2939,9 @@ class Output:
     ) -> None:
         """Render a message feed as a borderless two-line stream, or a JSON array."""
         if self.json_mode:
-            self._json([record for _, _, _, _, record in items])
+            # Compact, because indenting a deeply nested message costs quadratic time.
+            records = _json.dumps([record for _, _, _, _, record in items])
+            self._out.print(records, markup=False, highlight=False, soft_wrap=True)
             return
         self._print_title(title)
         if not items:

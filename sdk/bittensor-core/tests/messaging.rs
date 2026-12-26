@@ -61,9 +61,12 @@ fn dm_universal_sr25519_ed25519_matrix_and_private_groups() {
         (&ed_a, &sr_b),
         (&ed_a, &ed_b),
     ] {
+        // The account a delegate key serves travels inside the encryption, visible to both ends only.
+        let account = [0x44; 32];
         let stmt = build_dm_message(
             sender,
             sender.public(),
+            account,
             recip.public(),
             1_700_000_000_000,
             b"secret dm",
@@ -73,11 +76,11 @@ fn dm_universal_sr25519_ed25519_matrix_and_private_groups() {
         let verified = decode_and_verify(&g, &stmt.encode()).unwrap();
         assert_eq!(
             open_dm_message(recip, None, &verified).unwrap(),
-            b"secret dm"
+            (account, b"secret dm".to_vec())
         );
         assert_eq!(
             open_dm_message(sender, Some(&recip.public()), &verified).unwrap(),
-            b"secret dm"
+            (account, b"secret dm".to_vec())
         );
         assert!(open_dm_message(&outsider, None, &verified).is_err());
     }
