@@ -305,12 +305,13 @@ async def _proxy_account_policy_allows(
 
 
 # Proxy types that never receive the universal MevShield.submit_encrypted grant
-# (``supports_recipient_guards`` is false for Validate/Weights; deprecated types
-# are also excluded). Mirrors ``runtime/src/proxy_filters/mod.rs``.
+# (``supports_recipient_guards`` is false for Validate/Weights/Messaging; deprecated
+# types are also excluded). Mirrors ``runtime/src/proxy_filters/mod.rs``.
 _SHIELD_CARRIER_EXCLUDED_PROXY_TYPES = frozenset(
     {
         "Validate",
         "Weights",
+        "Messaging",
         "Triumvirate",
         "Senate",
         "Governance",
@@ -327,7 +328,7 @@ async def _proxy_allows_shield_carrier_sponsorship(
 
     Mirrors ``proxy_allows_fee_sponsorship`` for the carrier's inner call
     ``MevShield.submit_encrypted``: a matching zero-delay grant whose type is
-    not Validate/Weights/deprecated (those never get the universal carrier
+    not Validate/Weights/Messaging/deprecated (those never get the universal carrier
     grant). Missing ``Proxies`` storage is treated as no sponsorship.
     """
     try:
