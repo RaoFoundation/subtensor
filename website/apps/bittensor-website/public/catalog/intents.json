@@ -394,7 +394,7 @@
   {
     "name": "associate_hotkey",
     "summary": "Associate a hotkey with the signing coldkey.",
-    "description": "Associate a hotkey with the signing coldkey.\n\nRecords on chain that the signing coldkey owns the hotkey, without\nregistering it on any subnet or staking anything. Useful when the pairing\nshould be visible before the hotkey's first registration (registration and\nstaking establish it as a side effect). The chain only associates hotkeys\nthat are not already owned: if the hotkey already belongs to a coldkey the\ncall succeeds but is silently a no-op \u2014 it does not error, and it does not\ntake over the hotkey.",
+    "description": "Associate a hotkey with the signing coldkey.\n\nRecords on chain that the signing coldkey owns the hotkey, without\nregistering it on any subnet or staking anything. Useful when the pairing\nshould be visible before the hotkey's first registration (registration\nestablishes it as a side effect). Calling it again from the owning\ncoldkey succeeds as an idempotent no-op, while calling it from any other\ncoldkey fails with `NonAssociatedColdKey`.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
