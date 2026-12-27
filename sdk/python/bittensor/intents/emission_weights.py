@@ -202,7 +202,7 @@ class SetSubnetEmissionWeights(Intent):
         split: list[tuple[Any, int]] = [
             (name.capitalize(), w) for name, w in zip(ew.SLOT_NAMES, weights)
         ]
-        split += [({"Gamma": {"netuid": t}}, share) for t, share in gamma.items()]
+        split += [({"Gamma": {"netuid": t}}, share) for t, share in sorted(gamma.items())]
         return calls.AdminUtils.sudo_set_subnet_emission_weights_v2(self.netuid, split)
 
     async def build(self, substrate, wallet: Any):

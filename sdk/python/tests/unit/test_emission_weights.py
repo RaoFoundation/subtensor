@@ -658,6 +658,12 @@ def test_intent_build_sends_full_vector_when_renormalizing():
     split = asyncio.run(sparse.build(fake, dev_wallet())).params["split"]
     assert split[2] == ("Owner", 1) and split[4] == ("Miner", ONE // 2)
 
+    gamma = SetSubnetEmissionWeights(
+        netuid=1, slots=[], values=[], renormalize=True, gamma={117: 1, 28: 1}
+    )
+    split = asyncio.run(gamma.build(fake, dev_wallet())).params["split"]
+    assert split[5:] == [({"Gamma": {"netuid": 28}}, 1), ({"Gamma": {"netuid": 117}}, 1)]
+
 
 #: The fixture subnet after its owner gave 10% of its emission, from the validator
 #: slot, to subnet 2's gamma.
