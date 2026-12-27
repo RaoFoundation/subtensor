@@ -413,7 +413,7 @@ impl<T: Config> Pallet<T> {
     //      reserve-adjusted flow rank `r`, and renormalizes (restoring Stage-2 weights
     //      on zero denominator).
     // Upgrade default `(lambda=0, liquidity_k=0, PriceGateEnabled=true, FlowGateEnabled=false)`
-    // is bit-for-bit identical to release 508.
+    // is bit-for-bit identical to release 508 over the subnets beyond `NetworkImmunityPeriod`.
     /// Compute the Stage-1 effective-price multiplier combining the maturity discount
     /// (`lambda = FlowPriceMaturityLambda`) and the pool-depth ramp (`liquidity_k = FlowPriceLiquidityK`).
     ///
@@ -486,10 +486,28 @@ impl<T: Config> Pallet<T> {
         // `subnets_to_emit_to` for `root_sell_flag` (Spiigot re-audit #1).
         let mut raw_total_moving_prices = zero;
         let mut raw_prices: BTreeMap<NetUid, U64F64> = BTreeMap::new();
+        // Subnets inside `NetworkImmunityPeriod`, counted from the later of registration
+        // and first emission, carry no price weight.
+        let current_block = Self::get_current_block_as_u64();
+        let immunity_period = Self::get_network_immunity_period();
+        let mut total_moving_prices = zero;
+        let mut prices: BTreeMap<NetUid, U64F64> = BTreeMap::new();
         for &netuid in subnets_to_emit_to {
             let p = Self::get_moving_alpha_price(netuid);
             raw_total_moving_prices = raw_total_moving_prices.saturating_add(p);
             raw_prices.insert(netuid, p);
+            let immune_from = Self::get_network_registered_block(netuid)
+                .max(FirstEmissionBlockNumber::<T>::get(netuid).unwrap_or_default());
+            if current_block.saturating_sub(immune_from) >= immunity_period {
+                total_moving_prices = total_moving_prices.saturating_add(p);
+                prices.insert(netuid, p);
+            }
+        }
+        // With no price beyond immunity (a fresh chain or a clone whose block number
+        // restarts), keep the raw prices rather than strand the block's emission.
+        if total_moving_prices == zero {
+            total_moving_prices = raw_total_moving_prices;
+            prices = raw_prices.clone();
         }
 
         // Fast path for live emission (`mutate_bar = true`) when `lambda == 0`,
@@ -499,11 +517,8 @@ impl<T: Config> Pallet<T> {
             let mut shares: BTreeMap<NetUid, U64F64> = subnets_to_emit_to
                 .iter()
                 .map(|&netuid| {
-                    let p = raw_prices.get(&netuid).copied().unwrap_or(zero);
-                    (
-                        netuid,
-                        p.checked_div(raw_total_moving_prices).unwrap_or(zero),
-                    )
+                    let p = prices.get(&netuid).copied().unwrap_or(zero);
+                    (netuid, p.checked_div(total_moving_prices).unwrap_or(zero))
                 })
                 .collect();
             if price_gate {
@@ -527,7 +542,7 @@ impl<T: Config> Pallet<T> {
         let mut eff_total = zero;
 
         for &netuid in subnets_to_emit_to {
-            let p = raw_prices.get(&netuid).copied().unwrap_or(zero);
+            let p = prices.get(&netuid).copied().unwrap_or(zero);
             let p_eff = if lambda == zero && liquidity_k == 0 {
                 if !mutate_bar {
                     unmatured_map.insert(netuid, Self::unmatured_liquid_at(netuid, now));

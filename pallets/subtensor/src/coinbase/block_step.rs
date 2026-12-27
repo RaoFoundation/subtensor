@@ -88,7 +88,14 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         } else {
             2
         };
-        T::DbWeight::get().reads(gate_reads.saturating_add(discount_reads))
+        // Network immunity: the period, then two anchor reads for each subnet.
+        let immunity_reads =
+            1u64.saturating_add(u64::from(TotalNetworks::<T>::get()).saturating_mul(2));
+        T::DbWeight::get().reads(
+            gate_reads
+                .saturating_add(discount_reads)
+                .saturating_add(immunity_reads),
+        )
     }
 
     fn try_set_pending_children(all_netuids: &[NetUid], block_number: u64) {

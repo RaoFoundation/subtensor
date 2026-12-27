@@ -271,6 +271,58 @@ fn get_shares_follow_the_price_alone() {
     });
 }
 
+/// A subnet inside the network immunity period, counted from the later of its
+/// registration and first emission, carries no price weight on either Stage-1 path
+/// and takes its share on the first block past immunity.
+#[test]
+fn get_shares_skip_subnets_inside_network_immunity() {
+    new_test_ext(1).execute_with(|| {
+        let owner_hotkey = U256::from(94);
+        let owner_coldkey = U256::from(95);
+        let mature = add_dynamic_network(&owner_hotkey, &owner_coldkey);
+        let immune = add_dynamic_network(&owner_hotkey, &owner_coldkey);
+        let nets = [mature, immune];
+        let period = SubtensorModule::get_network_immunity_period();
+
+        PriceGateEnabled::<Test>::put(false);
+        SubnetMovingPrice::<Test>::insert(mature, i96f32(1.0));
+        SubnetMovingPrice::<Test>::insert(immune, i96f32(3.0));
+        SubnetTAO::<Test>::insert(mature, TaoBalance::from(1_000_000_000_000_u64));
+        SubnetTAO::<Test>::insert(immune, TaoBalance::from(1_000_000_000_000_u64));
+
+        for liquidity_k in [0, 1_000_000_000_000_u64] {
+            FlowPriceLiquidityK::<Test>::put(liquidity_k);
+            NetworkRegisteredAt::<Test>::insert(immune, 10);
+            FirstEmissionBlockNumber::<Test>::insert(immune, 0);
+
+            // Last block of immunity, then the first block past it.
+            System::set_block_number(period + 9);
+            let shares = SubtensorModule::get_shares(&nets);
+            assert_abs_diff_eq!(shares[&mature].to_num::<f64>(), 1.0, epsilon = 1e-9);
+            assert_eq!(shares[&immune], u64f64(0.0));
+            System::set_block_number(period + 10);
+            let shares = SubtensorModule::get_shares(&nets);
+            assert_abs_diff_eq!(shares[&immune].to_num::<f64>(), 0.75, epsilon = 1e-9);
+
+            // A later first emission moves the boundary.
+            FirstEmissionBlockNumber::<Test>::insert(immune, 11);
+            assert_eq!(SubtensorModule::get_shares(&nets)[&immune], u64f64(0.0));
+            System::set_block_number(period + 11);
+            let shares = SubtensorModule::get_shares(&nets);
+            assert_abs_diff_eq!(shares[&immune].to_num::<f64>(), 0.75, epsilon = 1e-9);
+
+            // With no price beyond immunity the raw price shares are kept.
+            NetworkRegisteredAt::<Test>::insert(immune, period + 11);
+            assert_eq!(SubtensorModule::get_shares(&[immune])[&immune], u64f64(1.0));
+        }
+
+        // Weight charges the immunity period and two reads per subnet.
+        let db = frame_support::weights::constants::RocksDbWeight::get();
+        TotalNetworks::<Test>::put(128);
+        assert!(SubtensorModule::flow_gate_weight().all_gte(db.reads(6 + 128 + 1 + 2 * 128)));
+    });
+}
+
 /// Empty candidate set: no panic, empty map, bar stays unset.
 #[test]
 fn emission_gate_empty_set_no_panic() {
