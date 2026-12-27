@@ -89,4 +89,11 @@ export const explorers: ExplorerCardData[] = [
     leftIconSrc: '/assets/explorers/taoxyz-icon.svg',
     logoSrc: '/assets/explorers/taoxyz-logo.svg',
   },
+  {
+    id: 'metagraphed',
+    name: 'Metagraphed',
+    href: 'https://metagraph.sh',
+    imageSrc: '/assets/explorers/metagraphed-card.png',
+    logoSrc: '/assets/explorers/metagraphed-logo.svg',
+  },
 ];

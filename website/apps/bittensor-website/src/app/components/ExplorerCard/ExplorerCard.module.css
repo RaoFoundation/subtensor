@@ -253,6 +253,11 @@
   height: 5.688cqw;
 }
 
+.card[data-id='metagraphed'] .rightLogo {
+  width: 53.12cqw;
+  height: 6.943cqw;
+}
+
 .card[data-id='taoswap'] .leftIcon {
   width: 10.157cqw;
   height: 5.688cqw;
