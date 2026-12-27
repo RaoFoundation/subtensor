@@ -401,9 +401,10 @@ impl<T: Config> Pallet<T> {
 
     // Price-based emission shares: normalize EMA prices, then pass the result
     // Composable 3-stage multiplicative emission pipeline:
-    //   1. `maybe_matured(price)`: when `FlowPriceMaturityLambda > 0`, discounts
-    //      EMA price output in `get_shares_price_ema_with_total` (no storage reads
-    //      beyond lambda when 0).
+    //   1. `maybe_matured(price)`: when `FlowPriceMaturityLambda > 0` or
+    //      `FlowPriceLiquidityK > 0`, discounts EMA price output by the maturity
+    //      factor and/or pool-depth ramp `SubnetTAO / (SubnetTAO + K)` (no extra
+    //      storage reads when both are 0).
     //   2. `maybe_gated_price(p_eff)`: when `PriceGateEnabled` (default true),
     //      updates `EmissionGateBar` and applies the 508 Hill price gate.
     //   3. `maybe_gated_flow(flow)`: when `FlowGateEnabled` (default false),
@@ -411,8 +412,41 @@ impl<T: Config> Pallet<T> {
     //      weights by `g(r) = 1 / (1 + exp((r - K) / T))` using 1-based
     //      reserve-adjusted flow rank `r`, and renormalizes (restoring Stage-2 weights
     //      on zero denominator).
-    // Upgrade default `(lambda=0, PriceGateEnabled=true, FlowGateEnabled=false)`
+    // Upgrade default `(lambda=0, liquidity_k=0, PriceGateEnabled=true, FlowGateEnabled=false)`
     // is bit-for-bit identical to release 508.
+    /// Compute the Stage-1 effective-price multiplier combining the maturity discount
+    /// (`lambda = FlowPriceMaturityLambda`) and the pool-depth ramp (`liquidity_k = FlowPriceLiquidityK`).
+    ///
+    /// - When `liquidity_k == 0`: exact no-op vs prior maturity-only formula.
+    /// - When `liquidity_k > 0` and `reserve == 0`: returns `0`.
+    /// - When `liquidity_k > 0` and `reserve > 0`: computes
+    ///   `max(0, tau - lambda * min(U, tau)) / (tau + K)` using `u128` for `tau + K`
+    ///   so there is no overflow even at `tau = K = u64::MAX`, and flash buys
+    ///   (equal increments to `tau` and `U`) cannot grow the numerator when `lambda = 1`.
+    fn effective_price_factor(lambda: U64F64, liquidity_k: u64, reserve: u64, u: U64F64) -> U64F64 {
+        let zero = U64F64::saturating_from_num(0);
+        let one = U64F64::saturating_from_num(1);
+        let tau = U64F64::saturating_from_num(reserve);
+        if liquidity_k == 0 {
+            if lambda == zero {
+                return one;
+            }
+            let ratio = u.min(tau).checked_div(tau).unwrap_or(one);
+            return one.saturating_sub(lambda.saturating_mul(ratio));
+        }
+        if reserve == 0 {
+            return zero;
+        }
+        let num = if lambda == zero {
+            tau
+        } else {
+            tau.saturating_sub(lambda.saturating_mul(u.min(tau)))
+        };
+        let denom = u128::from(reserve).saturating_add(u128::from(liquidity_k));
+        // `num <= tau < denom`, so `num.to_bits() / denom` is exact `floor((num / denom) * 2^64)`.
+        U64F64::from_bits(num.to_bits().checked_div(denom).unwrap_or(0))
+    }
+
     #[cfg(test)]
     pub(crate) fn get_shares(subnets_to_emit_to: &[NetUid]) -> BTreeMap<NetUid, U64F64> {
         Self::get_shares_with_total_price(subnets_to_emit_to).0
@@ -446,6 +480,7 @@ impl<T: Config> Pallet<T> {
         let flow_gate = FlowGateEnabled::<T>::get();
         let price_gate = PriceGateEnabled::<T>::get();
         let lambda = FlowPriceMaturityLambda::<T>::get();
+        let liquidity_k = FlowPriceLiquidityK::<T>::get();
 
         // Always accumulate the raw, undiscounted, unfiltered moving-price sum over
         // `subnets_to_emit_to` for `root_sell_flag` (Spiigot re-audit #1).
@@ -457,9 +492,10 @@ impl<T: Config> Pallet<T> {
             raw_prices.insert(netuid, p);
         }
 
-        // Fast path for live emission (`mutate_bar = true`) when `lambda == 0` and
-        // `FlowGateEnabled == false`: zero extra flow/funding/reserve reads (bit-for-bit 508).
-        if mutate_bar && lambda == zero && !flow_gate {
+        // Fast path for live emission (`mutate_bar = true`) when `lambda == 0`,
+        // `liquidity_k == 0`, and `FlowGateEnabled == false`: zero extra flow/funding/reserve
+        // reads (bit-for-bit 508).
+        if mutate_bar && lambda == zero && liquidity_k == 0 && !flow_gate {
             let mut shares: BTreeMap<NetUid, U64F64> = subnets_to_emit_to
                 .iter()
                 .map(|&netuid| {
@@ -492,27 +528,33 @@ impl<T: Config> Pallet<T> {
 
         for &netuid in subnets_to_emit_to {
             let p = raw_prices.get(&netuid).copied().unwrap_or(zero);
-            let p_eff = if lambda == zero {
+            let p_eff = if lambda == zero && liquidity_k == 0 {
                 if !mutate_bar {
                     unmatured_map.insert(netuid, Self::unmatured_liquid_at(netuid, now));
                     funding_map.insert(netuid, Self::pending_initial_funding_at(netuid, now));
                 }
                 p
             } else {
-                let u_liq = Self::unmatured_liquid_at(netuid, now);
-                let u_seed = Self::pending_initial_funding_at(netuid, now);
-                let u = u_liq.saturating_add(u_seed);
+                let u = if lambda > zero {
+                    let u_liq = Self::unmatured_liquid_at(netuid, now);
+                    let u_seed = Self::pending_initial_funding_at(netuid, now);
+                    if !mutate_bar {
+                        unmatured_map.insert(netuid, u_liq);
+                        funding_map.insert(netuid, u_seed);
+                    }
+                    u_liq.saturating_add(u_seed)
+                } else {
+                    if !mutate_bar {
+                        unmatured_map.insert(netuid, Self::unmatured_liquid_at(netuid, now));
+                        funding_map.insert(netuid, Self::pending_initial_funding_at(netuid, now));
+                    }
+                    zero
+                };
                 let reserve = SubnetTAO::<T>::get(netuid).to_u64();
                 if flow_gate || !mutate_bar {
                     reserves.insert(netuid, reserve);
                 }
-                let tau = U64F64::saturating_from_num(reserve);
-                let ratio = u.min(tau).checked_div(tau).unwrap_or(one);
-                let factor = one.saturating_sub(lambda.saturating_mul(ratio));
-                if !mutate_bar {
-                    unmatured_map.insert(netuid, u_liq);
-                    funding_map.insert(netuid, u_seed);
-                }
+                let factor = Self::effective_price_factor(lambda, liquidity_k, reserve, u);
                 p.saturating_mul(factor)
             };
             eff_total = eff_total.saturating_add(p_eff);
@@ -863,7 +905,8 @@ impl<T: Config> Pallet<T> {
     ) -> (BTreeMap<NetUid, U64F64>, U64F64) {
         let zero = U64F64::saturating_from_num(0);
         let lambda = FlowPriceMaturityLambda::<T>::get();
-        if lambda == zero {
+        let liquidity_k = FlowPriceLiquidityK::<T>::get();
+        if lambda == zero && liquidity_k == 0 {
             // Read moving prices once while summing.
             let mut total_moving_prices = zero;
             let prices: Vec<(NetUid, U64F64)> = subnets_to_emit_to
@@ -890,18 +933,23 @@ impl<T: Config> Pallet<T> {
             return (shares, total_moving_prices);
         }
 
-        let one = U64F64::saturating_from_num(1);
-        let now = Self::flow_clocks();
+        let now = if lambda > zero {
+            Self::flow_clocks()
+        } else {
+            (zero, zero)
+        };
         let mut effective_prices = Vec::with_capacity(subnets_to_emit_to.len());
         let mut total_moving_prices = zero;
         for &netuid in subnets_to_emit_to {
             let moving_price = Self::get_moving_alpha_price(netuid);
-            let u = Self::unmatured_liquid_at(netuid, now)
-                .saturating_add(Self::pending_initial_funding_at(netuid, now));
-            let tau = U64F64::saturating_from_num(SubnetTAO::<T>::get(netuid).to_u64());
-            // A failed division (e.g. tau == 0) treats the unmatured ratio as 1.
-            let ratio = u.min(tau).checked_div(tau).unwrap_or(one);
-            let factor = one.saturating_sub(lambda.saturating_mul(ratio));
+            let u = if lambda > zero {
+                Self::unmatured_liquid_at(netuid, now)
+                    .saturating_add(Self::pending_initial_funding_at(netuid, now))
+            } else {
+                zero
+            };
+            let reserve = SubnetTAO::<T>::get(netuid).to_u64();
+            let factor = Self::effective_price_factor(lambda, liquidity_k, reserve, u);
             let p_eff = moving_price.saturating_mul(factor);
             total_moving_prices = total_moving_prices.saturating_add(p_eff);
             effective_prices.push((netuid, p_eff));

@@ -1,0 +1,11 @@
+{
+  "kind": "python",
+  "packages": [
+    {"name": "bittensor", "version": "11.3.18"},
+    {"name": "bittensor-core", "version": "0.1.25"}
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v603-upgrade/page.tsx",
+  "public_path": "/releases/v603-upgrade",
+  "audiences": ["Python SDK users", "wallets and indexers", "miners and validators", "subnet owners"],
+  "summary": "Bittensor 11.3.18 and bittensor-core 0.1.25 ship the paired Python SDK release for runtime spec 603. Generated bindings add AdminUtils.sudo_set_flow_price_liquidity_k (call index 164) and the SubtensorModule.FlowPriceLiquidityK storage item for the root-settable pool-depth emission ramp."
+}
