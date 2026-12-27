@@ -54,14 +54,26 @@ where each stage is independently root-toggleable:
 maybe_matured(price)  ×  maybe_gated_price(p_eff)  ×  maybe_gated_flow(flow)
 ```
 
-1. **Stage 1 — `maybe_matured(price)` (`FlowPriceMaturityLambda`, default `0` = off):**
-   Runs over all `subnets_to_emit_to`. When nonzero, discounts each subnet's EMA
-   price output before normalization:
-   `p_eff_i = p_i * max(0, 1 - lambda * min(U_i, tau_i) / tau_i)`,
-   where `tau_i = SubnetTAO(i)` and `U_i = FlowUnmatured(i).withheld + pending_initial_funding(i)`.
+1. **Stage 1 — `maybe_matured(price)` (`FlowPriceMaturityLambda`, default `0` = off; `FlowPriceLiquidityK`, default `0` = off):**
+   Runs over all `subnets_to_emit_to`. When `FlowPriceMaturityLambda > 0` and/or
+   `FlowPriceLiquidityK > 0`, discounts each subnet's EMA price output before
+   normalization:
+   - When `K == 0` (`FlowPriceLiquidityK == 0`):
+     `p_eff_i = p_i * max(0, 1 - lambda * min(U_i, tau_i) / tau_i)` (exact no-op vs prior code).
+   - When `K > 0` and `tau_i == 0`: `p_eff_i = 0`.
+   - When `K > 0` and `tau_i > 0`:
+     `p_eff_i = p_i * max(0, tau_i - lambda * min(U_i, tau_i)) / (tau_i + K)`
+     `= p_i * max(0, 1 - lambda * min(U_i, tau_i) / tau_i) * (tau_i / (tau_i + K))`,
+     where `tau_i = SubnetTAO(i)` (in rao), `K = FlowPriceLiquidityK` (in rao),
+     and `U_i = FlowUnmatured(i).withheld + pending_initial_funding(i)`.
+     The `tau_i + K` denominator is computed in `u128` so it never overflows
+     (even at `tau_i = K = u64::MAX`). When `lambda == 1`, a flash buy that raises
+     both `tau_i` and `U_i` by `delta` leaves the numerator `tau_i - min(U_i, tau_i)`
+     unchanged while growing the denominator `tau_i + K`, so it cannot raise
+     effective price.
    `SubnetMovingPrice` and `root_sell_flag`'s raw moving-price sum are untouched.
-   When `lambda == 0` and `FlowGateEnabled == false`, returns via the fast path
-   before reading any flow, funding, or reserve storage.
+   When `lambda == 0`, `K == 0`, and `FlowGateEnabled == false`, returns via the
+   fast path before reading any flow, funding, or reserve storage.
 2. **Stage 2 — `maybe_gated_price(p_eff)` (`PriceGateEnabled`, default `true`):**
    Runs over all `subnets_to_emit_to`. When `true`, runs the release-508 Hill
    price gate (`EmissionBarRank`, `EmissionBarQuantile`, `EmissionGateExponent`)
@@ -83,7 +95,7 @@ maybe_matured(price)  ×  maybe_gated_price(p_eff)  ×  maybe_gated_flow(flow)
    `g(r) = 1 / (1 + exp((r - K) / T))`.
    When `false`, skips Stage 3 (multiplier `= 1`).
 
-The upgrade default `(lambda = 0, PriceGateEnabled = true, FlowGateEnabled = false)`
+The upgrade default `(lambda = 0, K = 0, PriceGateEnabled = true, FlowGateEnabled = false)`
 is bit-for-bit identical to release 508.
 
 * Default `T = 50` ranks (`U64F64::from_num(50)`, slope `-1 / (4T) = -0.005000`).
@@ -236,6 +248,7 @@ All indices are local to `AdminUtils` unless marked `Lending`.
 | FlowPriceMaturityLambda | 0 (dormant) | U64F64 | 154 | sudo_set_flow_price_maturity_lambda |
 | PriceGateEnabled | true (508 parity) | bool | 155 | sudo_set_price_gate_enabled |
 | FlowLockBonusBps | 0 | u64 | 156 | sudo_set_flow_lock_bonus_bps |
+| FlowPriceLiquidityK | 0 (dormant) | u64 (rao TAO) | 164 | sudo_set_flow_price_liquidity_k |
 | ShortParamsStore.cover_bps, max_short_share_bps, max_short_duration_blocks | 40,000 / 100 / 50,400 | `cover_bps >= 10,000`; `u32` for rest | Lending 11 | set_short_params |
 | LendingParamsStore.min_notional, apr_bps, yield_margin_bps, rate_cap_bps, charge_interval_blocks | 10 billion RAO / 1,800 / 500 / 20,000 / 1,800 | u64 then u32 each | Lending 12 | set_lending_params |
 | LongParamsStore.dump_cover_bps, max_long_share_bps, max_long_duration_blocks, apr_bps, rate_cap_bps | 10,000 / 100 / 50,400 / 1,800 / 20,000 | u32 each | Lending 15 | set_long_params |

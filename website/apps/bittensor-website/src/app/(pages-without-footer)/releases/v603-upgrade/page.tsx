@@ -65,6 +65,21 @@ export default function Page() {
           </p>
         </section>
         <section className={styles.section}>
+          <h2 className={styles.subtitle}>Pool-depth emission ramp</h2>
+          <p>
+            V603 adds a root-settable hyperparameter <code>FlowPriceLiquidityK</code> (
+            <code>u64</code> in rao TAO, defaulting to <code>0</code> so it is an exact no-op until
+            enabled via <code>AdminUtils.sudo_set_flow_price_liquidity_k</code> at{' '}
+            <code>call_index 164</code>). When <code>K &gt; 0</code>, Stage-1 effective price scales
+            by <code>SubnetTAO / (SubnetTAO + K)</code> alongside the maturity discount{' '}
+            <code>FlowPriceMaturityLambda</code>: for <code>lambda = 1</code>,{' '}
+            <code>p_eff = moving_price × (SubnetTAO − min(U, SubnetTAO)) / (SubnetTAO + K)</code>{' '}
+            (and <code>0</code> when <code>SubnetTAO = 0</code>), preserving flash-buy resistance
+            because adding equal amounts to <code>SubnetTAO</code> and unmatured <code>U</code>{' '}
+            cannot grow the numerator.
+          </p>
+        </section>
+        <section className={styles.section}>
           <h2 className={styles.subtitle}>What to do</h2>
           <p>
             Wallets and indexers that read <code>getCreditedFlow</code> /{' '}
