@@ -87,6 +87,12 @@ export default function Page() {
             stake (<code>withheld</code>) only. Pending short covers are still visible through
             lending open-interest views. Sign with runtime spec 603 and transaction version 3.
           </p>
+          <p>
+            The paired Python SDK release is <code>bittensor</code> <code>11.3.18</code> with{' '}
+            <code>bittensor-core</code> <code>0.1.25</code>, which adds generated bindings for{' '}
+            <code>AdminUtils.sudo_set_flow_price_liquidity_k</code> (<code>call_index 164</code>)
+            and <code>SubtensorModule.FlowPriceLiquidityK</code>.
+          </p>
         </section>
       </FadeInWrapper>
     </Suspense>
