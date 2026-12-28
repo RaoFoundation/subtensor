@@ -122,8 +122,6 @@ pub fn new_partial(
     >,
     ServiceError,
 > {
-    crate::purge_grandpa_rounds::ensure_not_interrupted(&config.database)?;
-
     let telemetry = config
         .telemetry_endpoints
         .clone()
@@ -143,6 +141,8 @@ pub fn new_partial(
             telemetry.as_ref().map(|(_, telemetry)| telemetry.handle()),
             executor,
         )?;
+    // Before GRANDPA loads its state, or creates a new one.
+    crate::purge_grandpa_rounds::ensure_not_interrupted(&config.database)?;
     let _pq_keystore = Arc::new(crate::pq_keystore::PqKeystore::new(
         keystore_container.local_keystore(),
     ));

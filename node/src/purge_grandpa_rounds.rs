@@ -16,7 +16,10 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Once,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use codec::{DecodeAll, Encode};
@@ -27,6 +30,7 @@ use sc_service::DatabaseSource;
 const AUX_COLUMN: u8 = 8;
 const CONCLUDED_ROUNDS: &[u8] = b"grandpa_concluded_rounds";
 const SAVED_RECORDS_FILE: &str = "purge-grandpa-rounds.saved";
+const LOCK_FILE: &str = "purge-grandpa-rounds.lock";
 /// Without this record a node would start GRANDPA from scratch.
 const VOTER_STATE_KEY: &[u8] = b"grandpa_completed_round";
 const AUTHORITY_SET_KEY: &[u8] = b"grandpa_voters";
@@ -49,9 +53,11 @@ const SLOT_KEYS: &[(&[u8], &[u8])] = &[
     (b"slot_header_start", b"slot_header_map"),
     (b"aura_pq_header_start", b"aura_pq_header_map"),
 ];
-/// More slots than `sc_consensus_slots::aux_schema::PRUNING_BOUND` lets accumulate, with
-/// room for slots that had no block.
-const SLOT_SEARCH_RANGE: u64 = 1_000_000;
+/// More slots than `sc_consensus_slots::aux_schema::PRUNING_BOUND` lets accumulate.
+const SLOTS_AFTER_FIRST: u64 = 10_000;
+/// A header that arrived late, just after a node stored its first slot, is stored under an
+/// earlier slot and never pruned. This reaches back more than four months.
+const SLOTS_BEFORE_FIRST: u64 = 1_000_000;
 /// About four years of rounds in one voter set.
 const ROUND_SEARCH_RANGE: u64 = 100_000_000;
 
@@ -124,14 +130,14 @@ fn existing_database(database: &DatabaseSource) -> Result<ExistingDatabase> {
     Ok(found)
 }
 
-/// Refuse to open a database whose purge was interrupted: its voter state is in the saved file.
+/// Refuse to use a database whose purge was interrupted: its voter state is in the saved file.
+///
+/// Call this with the database open. Its lock keeps a purge from starting after the check.
 pub fn ensure_not_interrupted(database: &DatabaseSource) -> std::result::Result<(), String> {
-    let path = match database {
-        DatabaseSource::ParityDb { path } => path,
-        DatabaseSource::Auto { paritydb_path, .. } => paritydb_path,
-        _ => return Ok(()),
+    let Ok(ExistingDatabase::ParityDb(path)) = existing_database(database) else {
+        return Ok(());
     };
-    let saved = saved_records_path(path);
+    let saved = saved_records_path(&path);
     if saved.exists() {
         return Err(format!(
             "purge-grandpa-rounds was interrupted ({} exists). Run it again to finish before \
@@ -147,11 +153,18 @@ pub fn ensure_not_interrupted(database: &DatabaseSource) -> std::result::Result<
 /// Runs in its own thread: opening a large RocksDB read-only takes a moment.
 pub fn warn_if_worthwhile(database: &DatabaseSource) {
     const WORTHWHILE: u64 = 1_000_000_000;
+    // The node starts its service twice when it falls back to another consensus.
+    static ONCE: Once = Once::new();
+
     let Ok(database) = existing_database(database) else {
         return;
     };
-    std::thread::spawn(move || {
-        let size = match &database {
+    ONCE.call_once(|| {
+        std::thread::spawn(move || warn_about(&database));
+    });
+
+    fn warn_about(database: &ExistingDatabase) {
+        let size = match database {
             ExistingDatabase::ParityDb(path) => column_size(path),
             ExistingDatabase::RocksDb(path) => rocks_db_column_size(path),
         }
@@ -163,7 +176,7 @@ pub fn warn_if_worthwhile(database: &DatabaseSource) {
                 size / 1_000_000_000
             );
         }
-    });
+    }
 }
 
 fn saved_records_path(database: &Path) -> PathBuf {
@@ -180,6 +193,12 @@ fn purge_parity_db(path: &Path, dry_run: bool) -> Result<()> {
         Some(column) if !column.ref_counted && !column.uniform && !column.btree_index => {}
         _ => return Err(input("unexpected database layout: aux column not found")),
     }
+
+    // Held until the end. The database lock is released between the steps, and a second purge
+    // could otherwise drop the column after this one has removed the saved file.
+    let lock = File::create(path.with_file_name(LOCK_FILE))?;
+    lock.try_lock()
+        .map_err(|e| input(format!("another purge is running: {e}")))?;
 
     let saved_path = saved_records_path(path);
     let kept = if saved_path.exists() {
@@ -252,6 +271,7 @@ fn purge_parity_db(path: &Path, dry_run: bool) -> Result<()> {
     }
     drop(db);
     let after = column_size(path)?;
+    File::open(path)?.sync_all()?;
     fs::remove_file(&saved_path)?;
     sync_parent(&saved_path)?;
     println!(
@@ -282,7 +302,9 @@ fn records_to_keep(get: impl Fn(&[u8]) -> Result<Option<Vec<u8>>>) -> Result<Vec
         let first = u64::decode_all(&mut &start[..])
             .map_err(|e| input(format!("cannot read the first stored slot: {e}")))?;
         kept.push((start_key.to_vec(), start));
-        for slot in first..first.saturating_add(SLOT_SEARCH_RANGE) {
+        let slots =
+            first.saturating_sub(SLOTS_BEFORE_FIRST)..first.saturating_add(SLOTS_AFTER_FIRST);
+        for slot in slots {
             let key = numbered_key(prefix, slot);
             if let Some(value) = get(&key)? {
                 kept.push((key, value));
