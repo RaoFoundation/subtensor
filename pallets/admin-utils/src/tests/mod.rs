@@ -6571,6 +6571,30 @@ fn sudo_set_flow_price_liquidity_k() {
 }
 
 #[test]
+fn sudo_set_emission_reserve_cap_bps() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(100);
+        assert_eq!(pallet_subtensor::EmissionReserveCapBps::<Test>::get(), 0);
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_set_emission_reserve_cap_bps(origin, 100),
+                DispatchError::BadOrigin
+            );
+        }
+        for bps in [0u16, u16::MAX, 100] {
+            assert_ok!(AdminUtils::sudo_set_emission_reserve_cap_bps(
+                RuntimeOrigin::root(),
+                bps
+            ));
+            assert_eq!(pallet_subtensor::EmissionReserveCapBps::<Test>::get(), bps);
+        }
+        System::assert_last_event(RuntimeEvent::AdminUtils(
+            crate::Event::EmissionReserveCapBpsSet { bps: 100 },
+        ));
+    });
+}
+
+#[test]
 fn sudo_set_price_gate_enabled() {
     new_test_ext().execute_with(|| {
         System::set_block_number(100);

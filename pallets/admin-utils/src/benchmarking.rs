@@ -1270,6 +1270,13 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn sudo_set_emission_reserve_cap_bps() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, 100u16);
+        assert_eq!(pallet_subtensor::EmissionReserveCapBps::<T>::get(), 100u16);
+    }
+
+    #[benchmark]
     fn sudo_set_price_gate_enabled() {
         #[extrinsic_call]
         _(RawOrigin::Root, false);

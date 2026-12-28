@@ -2758,6 +2758,12 @@ pub mod pallet {
     #[pallet::storage]
     pub type FlowPriceLiquidityK<T: Config> = StorageValue<_, u64, ValueQuery>;
 
+    /// Most TAO a subnet may receive as emission per day, in basis points of its matured
+    /// pool reserve `SubnetTAO - min(U, SubnetTAO)` (0 = no cap). Emission above the cap
+    /// goes to the subnets below theirs.
+    #[pallet::storage]
+    pub type EmissionReserveCapBps<T: Config> = StorageValue<_, u16, ValueQuery>;
+
     /// Price-only pending initial pool funding recorded at subnet registration:
     /// `(amount_rao, (decay_clock, maturity_clock))`. Never enters CreditedFlow.
     #[pallet::storage]

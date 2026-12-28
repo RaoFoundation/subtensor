@@ -720,6 +720,11 @@ pub mod pallet {
             /// Half-credit pool depth K in rao TAO (0 disables the ramp).
             value: u64,
         },
+        /// Changed the daily cap on subnet TAO emission.
+        EmissionReserveCapBpsSet {
+            /// Cap in basis points of a subnet's matured pool reserve per day (0 disables it).
+            bps: u16,
+        },
     }
 
     // Errors inform users that something went wrong.
@@ -3164,6 +3169,17 @@ pub mod pallet {
             ensure_root(origin)?;
             pallet_subtensor::FlowPriceLiquidityK::<T>::put(value);
             Self::deposit_event(Event::FlowPriceLiquidityKSet { value });
+            Ok(())
+        }
+
+        /// Set the most TAO a subnet may receive as emission per day, in basis points of its
+        /// matured pool reserve (0 disables the cap).
+        #[pallet::call_index(165)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_emission_reserve_cap_bps())]
+        pub fn sudo_set_emission_reserve_cap_bps(origin: OriginFor<T>, bps: u16) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::EmissionReserveCapBps::<T>::put(bps);
+            Self::deposit_event(Event::EmissionReserveCapBpsSet { bps });
             Ok(())
         }
 
