@@ -721,7 +721,11 @@ where
 				NewAuthoritySet { canon_number: number, canon_hash: hash, set_id, authorities };
 			Ok((authority_set, new_set))
 		};
-		let verified_set = self.authority_set.warp_sync_authority_set(&hash);
+		let verified_set = match self.authority_set.warp_sync_authority_set(&hash) {
+			Some(set) => Some(set),
+			None => crate::aux_schema::load_warp_sync_authority_set(&*self.inner, &hash)
+				.map_err(|e| ConsensusError::ClientImport(e.to_string()))?,
+		};
 
 		let pending_change_key =
 			[sp_core::hashing::twox_128(b"Grandpa"), sp_core::hashing::twox_128(b"PendingChange")]
@@ -770,6 +774,9 @@ where
 			crate::PQ_ACTIVATION_SET_ID_KEY.to_vec(),
 			activation.value().map(|id| id.encode()),
 		));
+		block
+			.auxiliary
+			.push((crate::aux_schema::WARP_SYNC_AUTHORITY_SET_KEY.to_vec(), None));
 		block.finalized = true;
 		let import_result = (&*self.inner).import_block(block).await;
 		match import_result {

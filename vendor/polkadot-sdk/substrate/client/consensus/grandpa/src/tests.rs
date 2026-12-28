@@ -1458,6 +1458,141 @@ async fn state_import_uses_warp_verified_authority_set() {
 	assert_eq!(voter_set_state.last_completed_round().base, (target_hash, 1));
 }
 
+#[tokio::test]
+async fn resumed_warp_sync_import_survives_restart_with_persisted_authority_set() {
+	use crate::warp_proof::{HardForks, NetworkProvider, WarpSyncFragment};
+	use sc_network_sync::strategy::warp::{EncodedProof, VerificationResult, WarpSyncProvider};
+
+	let initial_voters = make_ids(&[Ed25519Keyring::Alice]);
+	let next_voters = make_ids(&[Ed25519Keyring::Bob]);
+	let mut source = GrandpaTestNet::new(TestApi::new(initial_voters.clone()), 0, 1);
+	let source_client = source.peer(0).client().as_client();
+
+	// Build a transition block (set 0 -> set 1) and a tip finalized by set 1.
+	source.peer(0).generate_blocks(1, BlockOrigin::Own, |mut b| {
+		add_scheduled_change(
+			&mut b,
+			ScheduledChange { next_authorities: next_voters.clone(), delay: 0 },
+		);
+		b.build().unwrap().block
+	});
+	let transition_hash = source_client.info().best_hash;
+	let transition_header = source_client.header(transition_hash).unwrap().unwrap();
+	let target_hash = source.peer(0).push_blocks(1, false)[0];
+	let target_header = source_client.header(target_hash).unwrap().unwrap();
+
+	let sign_block = |header: &substrate_test_runtime_client::runtime::Header,
+	                  set_id: SetId,
+	                  keyring: Ed25519Keyring|
+	 -> GrandpaJustification<Block> {
+		let precommit =
+			finality_grandpa::Precommit::new(header.hash(), *header.number());
+		let msg = finality_grandpa::Message::Precommit(precommit.clone());
+		let encoded = sp_consensus_grandpa::localized_payload(1, set_id, &msg);
+		sp_consensus_grandpa::GrandpaJustification {
+			round: 1,
+			commit: finality_grandpa::Commit {
+				target_hash: header.hash(),
+				target_number: *header.number(),
+				precommits: vec![finality_grandpa::SignedPrecommit {
+					precommit,
+					signature: keyring.sign(&encoded).into(),
+					id: keyring.public().into(),
+				}],
+			},
+			votes_ancestries: vec![],
+		}
+		.into()
+	};
+
+	let encoded_proof = EncodedProof(
+		(
+			vec![
+				WarpSyncFragment::<Block> {
+					header: transition_header.clone(),
+					justification: sign_block(&transition_header, 0, Ed25519Keyring::Alice),
+				},
+				WarpSyncFragment::<Block> {
+					header: target_header.clone(),
+					justification: sign_block(&target_header, 1, Ed25519Keyring::Bob),
+				},
+			],
+			true,
+		)
+			.encode(),
+	);
+
+	// First run: warp proof completes and partial state download is staged, then node restarts.
+	let mut target = GrandpaTestNet::new(TestApi::new(initial_voters.clone()), 0, 0);
+	target.add_full_peer_with_config(FullPeerConfig {
+		sync_mode: sc_network::config::SyncMode::Warp,
+		notifications_protocols: vec![grandpa_protocol_name::NAME.into()],
+		..Default::default()
+	});
+	let target_peer = target.peer(0).client().clone();
+	let target_client = target_peer.as_client();
+	let target_backend = target_peer.as_backend();
+	let (_, _, first_link) = target.make_block_import(target_peer.clone());
+	let first_authority_set = first_link.lock().as_ref().unwrap().shared_authority_set().clone();
+
+	let provider = NetworkProvider::new(
+		target_backend.clone(),
+		first_authority_set,
+		HardForks::new_hard_forked_authorities(vec![]),
+	)
+	.with_verified_state_import();
+	let mut verifier = provider.create_verifier();
+	let VerificationResult::Complete(verified_header, _) = verifier
+		.verify(&encoded_proof)
+		.expect("warp proof verifies and persists target authority set")
+	else {
+		panic!("expected Complete warp verification");
+	};
+	assert_eq!(verified_header.hash(), target_hash);
+	stage_partial_state_from_source(&source_client, &target_client, target_hash, &target_header)
+		.await;
+
+	// Simulated restart: fresh SharedAuthoritySet + GrandpaBlockImport loaded from the same DB
+	// has no in-memory warp_sync_authority_set, yet resuming the staged import must succeed.
+	let (restarted_import, _, restarted_link) = target.make_block_import(target_peer);
+	let restarted_authority_set =
+		restarted_link.lock().as_ref().unwrap().shared_authority_set().clone();
+	assert_eq!(restarted_authority_set.warp_sync_authority_set(&target_hash), None);
+
+	// Unverified target hash must still be rejected even with another verified target persisted.
+	let mut wrong_header = target_header.clone();
+	wrong_header.number += 1;
+	let mut wrong_import = BlockImportParams::new(BlockOrigin::NetworkInitialSync, wrong_header);
+	wrong_import.state_action = StateAction::ApplyChanges(StorageChanges::Import);
+	wrong_import.fork_choice = Some(ForkChoiceStrategy::LongestChain);
+	let err = restarted_import.import_block(wrong_import).await.unwrap_err();
+	assert!(err.to_string().contains("verified for its target hash"));
+
+	// Resuming the interrupted warp target import succeeds from the persisted authority set.
+	let mut resumed_import =
+		BlockImportParams::new(BlockOrigin::NetworkInitialSync, target_header);
+	resumed_import.state_action = StateAction::ApplyChanges(StorageChanges::Import);
+	resumed_import.fork_choice = Some(ForkChoiceStrategy::LongestChain);
+	assert_matches!(
+		restarted_import.import_block(resumed_import).await.unwrap(),
+		ImportResult::Imported(_)
+	);
+
+	assert_eq!(restarted_authority_set.inner().current(), (1, next_voters.as_slice()));
+	assert_eq!(
+		target_client.get_aux(aux_schema::WARP_SYNC_AUTHORITY_SET_KEY).unwrap(),
+		None,
+	);
+	let persistent_data: PersistentData<Block> = aux_schema::load_persistent(
+		&*target_client,
+		target_client.info().genesis_hash,
+		0,
+		|| unreachable!(),
+	)
+	.unwrap();
+	assert_eq!(persistent_data.authority_set.inner().current(), (1, next_voters.as_slice()));
+}
+
 // An unresolved handoff must not be discarded during snapshot import, even with verified voters.
 // A later verified target with no pending handoff must still initialize the voter (#7).
 // PROTECTED_REGRESSION: changes require explicit human approval.

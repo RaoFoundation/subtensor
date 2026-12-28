@@ -561,7 +561,11 @@ impl<Block: BlockT> DecodedJustificationCandidates<Block> {
 			Some(justification) => match verify_candidate(justification) {
 				Ok(valid) => Ok(valid),
 				Err(err) => match self.legacy {
-					Some(legacy) => verify_candidate(legacy).or(Err(err)),
+					Some(legacy) => match verify_candidate(legacy) {
+						Ok(valid) => Ok(valid),
+						Err(legacy_err @ ClientError::OutdatedJustification) => Err(legacy_err),
+						Err(_) => Err(err),
+					},
 					None => Err(err),
 				},
 			},

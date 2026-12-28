@@ -116,8 +116,8 @@ impl From<sp_runtime::MultiSignature> for OrderSignature {
             sp_runtime::MultiSignature::Ed25519(signature) => Self::Ed25519(signature),
             sp_runtime::MultiSignature::Sr25519(signature) => Self::Sr25519(signature),
             sp_runtime::MultiSignature::Ecdsa(signature) => Self::Ecdsa(signature),
-            sp_runtime::MultiSignature::Eth(signature) => {
-                Self::Ecdsa(sp_core::ecdsa::Signature::from_raw(signature.0))
+            sp_runtime::MultiSignature::Eth(_) => {
+                unimplemented!("MultiSignature::Eth is unsupported by OrderSignature")
             }
         }
     }
@@ -489,5 +489,37 @@ impl<T: Config> Pallet<T> {
         }
         Self::execute_classified_batch(netuid, price, buys, sells)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_multi_signature_accepts_classical_variants() {
+        let ed = sp_core::ed25519::Signature::from_raw([1u8; 64]);
+        let sr = sp_core::sr25519::Signature::from_raw([2u8; 64]);
+        let ecdsa = sp_core::ecdsa::Signature::from_raw([3u8; 65]);
+
+        assert_eq!(
+            OrderSignature::from(sp_runtime::MultiSignature::Ed25519(ed)),
+            OrderSignature::Ed25519(ed)
+        );
+        assert_eq!(
+            OrderSignature::from(sp_runtime::MultiSignature::Sr25519(sr)),
+            OrderSignature::Sr25519(sr)
+        );
+        assert_eq!(
+            OrderSignature::from(sp_runtime::MultiSignature::Ecdsa(ecdsa)),
+            OrderSignature::Ecdsa(ecdsa)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "MultiSignature::Eth is unsupported by OrderSignature")]
+    fn from_multi_signature_rejects_eth() {
+        let eth = sp_core::ecdsa::KeccakSignature::from_raw([4u8; 65]);
+        let _ = OrderSignature::from(sp_runtime::MultiSignature::Eth(eth));
     }
 }

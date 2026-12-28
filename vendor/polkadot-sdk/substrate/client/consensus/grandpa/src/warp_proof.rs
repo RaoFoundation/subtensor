@@ -430,8 +430,6 @@ where
 	retain_verified_set: bool,
 	required_checkpoint: Option<(Block::Hash, NumberFor<Block>)>,
 	initial_set_id: Option<SetId>,
-	#[cfg(test)]
-	checkpoint_continuation: parking_lot::Mutex<Option<(SetId, AuthorityList)>>,
 }
 
 /// Contains the data needed to verify a warp sync proof for hard forks
@@ -523,8 +521,6 @@ where
 			retain_verified_set,
 			required_checkpoint,
 			initial_set_id: None,
-			#[cfg(test)]
-			checkpoint_continuation: parking_lot::Mutex::new(None),
 		}
 	}
 
@@ -541,93 +537,12 @@ where
 		self
 	}
 
-	/// Create a warp sync verifier, applying `initial_set_id` once when starting from set 0.
-	pub fn create_verifier_with_initial_set_id(
-		&self,
-		initial_set_id: SetId,
-	) -> Box<dyn Verifier<Block>> {
-		let authority_set = self.authority_set.inner();
-		let genesis_hash = self.backend.blockchain().info().genesis_hash;
-		let start_set_id = if authority_set.set_id == 0 {
-			initial_set_id
-		} else {
-			authority_set.set_id
-		};
-		Box::new(GrandpaVerifier {
-			state: VerifierState {
-				set_id: start_set_id,
-				authorities: authority_set.current_authorities.clone(),
-				next_proof_context: genesis_hash,
-			},
-			authority_set: self.authority_set.clone(),
-			hard_forks: self.hard_forks.clone(),
-			retain_verified_set: self.retain_verified_set,
-			required_checkpoint: self.required_checkpoint,
-			checkpoint_verified: false,
-			eras_synced: 0,
-		})
-	}
-
 	/// Retain the authenticated voters and set ID for importing each completed
 	/// warp target, including chains that correct their historical starting set ID.
 	pub fn with_verified_state_import(mut self) -> Self {
 		self.retain_verified_set = true;
 		self
 	}
-
-	#[cfg(test)]
-	fn verify(
-		&self,
-		proof: &EncodedProof,
-		set_id: SetId,
-		authorities: AuthorityList,
-	) -> Result<LegacyVerificationResult<Block>, Box<dyn std::error::Error + Send + Sync>> {
-		let checkpoint_verified = self
-			.checkpoint_continuation
-			.lock()
-			.as_ref()
-			.is_some_and(|(expected_set_id, expected_authorities)| {
-				*expected_set_id == set_id && expected_authorities == &authorities
-			});
-		let mut verifier = GrandpaVerifier::<Block> {
-			state: VerifierState {
-				set_id,
-				authorities,
-				next_proof_context: self.backend.blockchain().info().genesis_hash,
-			},
-			authority_set: self.authority_set.clone(),
-			hard_forks: self.hard_forks.clone(),
-			retain_verified_set: self.retain_verified_set,
-			required_checkpoint: self.required_checkpoint,
-			checkpoint_verified,
-			eras_synced: 0,
-		};
-		let (next_set_id, next_authorities, last_header, _, is_finished) =
-			verifier.verify_encoded_proof(proof)?;
-		if self.required_checkpoint.is_some() {
-			let mut continuation = self.checkpoint_continuation.lock();
-			if is_finished {
-				*continuation = None;
-			} else {
-				*continuation = Some((next_set_id, next_authorities.clone()));
-			}
-		}
-		if is_finished {
-			Ok(LegacyVerificationResult::Complete(next_set_id, next_authorities, last_header))
-		} else {
-			Ok(LegacyVerificationResult::Partial(
-				next_set_id,
-				next_authorities,
-				last_header.hash(),
-			))
-		}
-	}
-}
-
-#[cfg(test)]
-enum LegacyVerificationResult<Block: BlockT> {
-	Partial(SetId, AuthorityList, Block::Hash),
-	Complete(SetId, AuthorityList, Block::Header),
 }
 
 /// Verifier state for GRANDPA warp sync.
@@ -638,11 +553,12 @@ struct VerifierState<Block: BlockT> {
 }
 
 /// Verifier implementation for GRANDPA warp sync.
-struct GrandpaVerifier<Block: BlockT>
+struct GrandpaVerifier<Block: BlockT, Backend: ClientBackend<Block>>
 where
 	NumberFor<Block>: BlockNumberOps,
 {
 	state: VerifierState<Block>,
+	backend: Arc<Backend>,
 	authority_set: SharedAuthoritySet<Block::Hash, NumberFor<Block>>,
 	hard_forks: HardForks<Block>,
 	retain_verified_set: bool,
@@ -651,7 +567,7 @@ where
 	eras_synced: u64,
 }
 
-impl<Block: BlockT> GrandpaVerifier<Block>
+impl<Block: BlockT, Backend: ClientBackend<Block>> GrandpaVerifier<Block, Backend>
 where
 	NumberFor<Block>: BlockNumberOps,
 {
@@ -702,6 +618,13 @@ where
 			self.checkpoint_verified = !proof.is_finished;
 		}
 		if proof.is_finished && self.retain_verified_set {
+			crate::aux_schema::write_warp_sync_authority_set(
+				&*self.backend,
+				last_header.hash(),
+				next_set_id,
+				&next_authorities,
+			)
+			.map_err(Box::new)?;
 			self.authority_set.set_warp_sync_authority_set(
 				last_header.hash(),
 				next_set_id,
@@ -734,7 +657,8 @@ where
 	}
 }
 
-impl<Block: BlockT> Verifier<Block> for GrandpaVerifier<Block>
+impl<Block: BlockT, Backend: ClientBackend<Block>> Verifier<Block>
+	for GrandpaVerifier<Block, Backend>
 where
 	NumberFor<Block>: BlockNumberOps,
 {
@@ -760,7 +684,7 @@ where
 	}
 }
 
-impl<Block: BlockT, Backend: ClientBackend<Block>> WarpSyncProvider<Block>
+impl<Block: BlockT, Backend: ClientBackend<Block> + 'static> WarpSyncProvider<Block>
 	for NetworkProvider<Block, Backend>
 where
 	NumberFor<Block>: BlockNumberOps,
@@ -793,6 +717,7 @@ where
 				authorities: authority_set.current_authorities.clone(),
 				next_proof_context: genesis_hash,
 			},
+			backend: self.backend.clone(),
 			authority_set: self.authority_set.clone(),
 			hard_forks: self.hard_forks.clone(),
 			retain_verified_set: self.retain_verified_set,
@@ -805,10 +730,7 @@ where
 
 #[cfg(test)]
 mod tests {
-	use super::{
-		Error, HardForks, LegacyVerificationResult as VerificationResult, NetworkProvider,
-		WarpSyncProof,
-	};
+	use super::{Error, HardForks, NetworkProvider, WarpSyncProof};
 	use crate::{
 		find_scheduled_change, AuthoritySet, AuthoritySetChanges, AuthoritySetHardFork,
 		GrandpaJustification, SharedAuthoritySet,
@@ -816,7 +738,7 @@ mod tests {
 	use codec::Encode;
 	use rand::prelude::*;
 	use sc_block_builder::BlockBuilderBuilder;
-	use sc_network_sync::strategy::warp::{EncodedProof, WarpSyncProvider};
+	use sc_network_sync::strategy::warp::{EncodedProof, VerificationResult, WarpSyncProvider};
 	use sp_blockchain::HeaderBackend;
 	use sp_consensus::BlockOrigin;
 	use sp_consensus_grandpa::{AuthorityList, SetId, GRANDPA_ENGINE_ID};
@@ -1113,18 +1035,17 @@ mod tests {
 		let provider =
 			NetworkProvider::new(fresh_backend, shared_authority_set.clone(), hard_forks);
 
-		let VerificationResult::Complete(set_id, authorities, header) = provider
-			.verify(&EncodedProof(proof.encode()), 0, chain.genesis_authorities)
-			.unwrap()
+		let mut verifier = provider.create_verifier();
+		let VerificationResult::Complete(header, justifications) =
+			verifier.verify(&EncodedProof(proof.encode())).unwrap()
 		else {
 			panic!("generated complete proof must verify as complete");
 		};
 
-		assert_eq!(set_id, chain.expected_set_id);
-		assert_eq!(authorities, chain.expected_authorities);
+		assert!(!justifications.is_empty());
 		assert_eq!(
 			shared_authority_set.warp_sync_authority_set(&header.hash()),
-			Some((set_id, authorities)),
+			Some((chain.expected_set_id, chain.expected_authorities)),
 		);
 	}
 
@@ -1143,13 +1064,17 @@ mod tests {
 			AuthoritySet::genesis(chain.genesis_authorities.clone()).unwrap().into();
 		let provider = NetworkProvider::new(chain.backend, shared.clone(), hard_forks)
 			.with_verified_state_import();
-		let VerificationResult::Complete(id, voters, header) = provider
-			.verify(&EncodedProof(proof.encode()), 0, chain.genesis_authorities)
-			.unwrap()
+		let mut verifier = provider.create_verifier();
+		let VerificationResult::Complete(header, justifications) =
+			verifier.verify(&EncodedProof(proof.encode())).unwrap()
 		else {
 			panic!("expected a complete warp proof")
 		};
-		assert_eq!(shared.warp_sync_authority_set(&header.hash()), Some((id, voters)));
+		assert!(!justifications.is_empty());
+		assert_eq!(
+			shared.warp_sync_authority_set(&header.hash()),
+			Some((chain.expected_set_id, chain.expected_authorities)),
+		);
 	}
 
 	#[test]
@@ -1168,9 +1093,9 @@ mod tests {
 		let provider =
 			NetworkProvider::new(chain.backend, shared_authority_set.clone(), hard_forks);
 
-		let VerificationResult::Complete(_, _, header) = provider
-			.verify(&EncodedProof(proof.encode()), 0, chain.genesis_authorities)
-			.unwrap()
+		let mut verifier = provider.create_verifier();
+		let VerificationResult::Complete(header, _) =
+			verifier.verify(&EncodedProof(proof.encode())).unwrap()
 		else {
 			panic!("generated complete proof must verify as complete");
 		};
@@ -1513,10 +1438,11 @@ mod tests {
 			AuthoritySet::genesis(legacy_auths.clone()).unwrap().into();
 		let provider = NetworkProvider::new(
 			backend,
-			authority_set,
+			authority_set.clone(),
 			HardForks::new_hard_forked_authorities(vec![cp_hard_fork]),
 		)
 		.with_verified_state_import();
+		let mut verifier = provider.create_verifier();
 
 		// 1. A classical chain omitting the PQ checkpoint must be rejected even if complete.
 		let classical_tip = make_header(40, None);
@@ -1530,7 +1456,7 @@ mod tests {
 			}
 			.encode_with_legacy(),
 		);
-		assert!(provider.verify(&classical_complete, 0, legacy_auths.clone()).is_err());
+		assert!(verifier.verify(&classical_complete).is_err());
 
 		// 2. A pre-checkpoint classical partial proof must also be rejected so a malicious
 		//    peer cannot steer warp sync onto a forged classical fork.
@@ -1545,7 +1471,7 @@ mod tests {
 			}
 			.encode_with_legacy(),
 		);
-		assert!(provider.verify(&classical_partial, 0, legacy_auths.clone()).is_err());
+		assert!(verifier.verify(&classical_partial).is_err());
 
 		// 3. Multi-message proof authenticating the PQ checkpoint in message 1 and finishing
 		//    with a PQ->PQ handoff in message 2 succeeds.
@@ -1555,19 +1481,19 @@ mod tests {
 			WarpSyncProof::<Block> {
 				proofs: vec![
 					super::WarpSyncFragment { header: cp_header, justification: cp_just },
-					super::WarpSyncFragment { header: h_rot, justification: j_rot },
+					super::WarpSyncFragment { header: h_rot.clone(), justification: j_rot },
 				],
 				is_finished: false,
 			}
 			.encode_with_legacy(),
 		);
-		let VerificationResult::Partial(mid_set, mid_auths, _) =
-			provider.verify(&msg1, 0, legacy_auths.clone()).expect("checkpoint partial succeeds")
+		let VerificationResult::Partial(msg1_justifications) =
+			verifier.verify(&msg1).expect("checkpoint partial succeeds")
 		else {
 			panic!("expected Partial result");
 		};
-		assert_eq!(mid_set, 6);
-		assert_eq!(mid_auths, pq_auths2);
+		assert_eq!(msg1_justifications.len(), 2);
+		assert_eq!(verifier.next_proof_context(), h_rot.hash());
 
 		let h_tip = make_header(70, None);
 		let j_tip = sign_pq(&h_tip, 6, ConsensusSchemeId::MlDsa65, &pq_seed2, &pq_id2);
@@ -1578,14 +1504,14 @@ mod tests {
 			}
 			.encode_with_legacy(),
 		);
-		let VerificationResult::Complete(final_set, final_auths, final_header) =
-			provider.verify(&msg2, mid_set, mid_auths).expect("post-checkpoint completion succeeds")
+		let VerificationResult::Complete(final_header, msg2_justifications) =
+			verifier.verify(&msg2).expect("post-checkpoint completion succeeds")
 		else {
 			panic!("expected Complete result");
 		};
-		assert_eq!(final_set, 6);
-		assert_eq!(final_auths, pq_auths2);
+		assert_eq!(msg2_justifications.len(), 1);
 		assert_eq!(final_header.hash(), h_tip.hash());
+		assert_eq!(authority_set.warp_sync_authority_set(&final_header.hash()), Some((6, pq_auths2)));
 	}
 
 	#[test]
@@ -1715,8 +1641,6 @@ mod tests {
 
 	#[test]
 	fn warp_sync_create_verifier_enforces_required_pq_checkpoint_and_initial_set_id() {
-		use sc_network_sync::strategy::warp::VerificationResult as SyncVerificationResult;
-
 		let chain = test_chain_with_initial_set_id(3);
 		let hard_forks = HardForks::new_initial_set_id(3);
 		let proof = WarpSyncProof::generate(
@@ -1732,12 +1656,12 @@ mod tests {
 		let _fresh_client = fresh_builder.build();
 		let shared: SharedAuthoritySet<BlockHash, u64> =
 			AuthoritySet::genesis(chain.genesis_authorities.clone()).unwrap().into();
-		let provider = NetworkProvider::new(fresh_backend, shared.clone(), hard_forks)
+		let provider = NetworkProvider::new(fresh_backend.clone(), shared.clone(), hard_forks)
 			.with_initial_set_id(3)
 			.with_verified_state_import();
 
 		let mut verifier = provider.create_verifier();
-		let SyncVerificationResult::Complete(header, justifications) = verifier
+		let VerificationResult::Complete(header, justifications) = verifier
 			.verify(&EncodedProof(proof.encode_with_legacy()))
 			.expect("verifier accepts complete proof with initial set id")
 		else {
@@ -1746,6 +1670,53 @@ mod tests {
 		assert!(!justifications.is_empty());
 		assert_eq!(
 			shared.warp_sync_authority_set(&header.hash()),
+			Some((chain.expected_set_id, chain.expected_authorities.clone())),
+		);
+
+		// Explicitly configuring `required_checkpoint = Some(...)` rejects proofs omitting it
+		// and accepts proofs that authenticate the configured checkpoint.
+		let checkpoint = chain.scheduled_checkpoint.hard_fork();
+		let cp_block = checkpoint.block;
+		let cp_hard_forks = HardForks::new_hard_forked_authorities(vec![checkpoint]);
+		let cp_proof = WarpSyncProof::generate(
+			&*chain.backend,
+			chain.genesis_hash,
+			&chain.incomplete_authority_set_changes(),
+			&cp_hard_forks,
+		)
+		.unwrap();
+		let truncated_without_cp = WarpSyncProof::<Block> {
+			proofs: proof
+				.proofs
+				.iter()
+				.take_while(|frag| *frag.header.number() < cp_block.1)
+				.map(|frag| super::WarpSyncFragment {
+					header: frag.header.clone(),
+					justification: frag.justification.clone(),
+				})
+				.collect(),
+			is_finished: true,
+		};
+		let cp_shared: SharedAuthoritySet<BlockHash, u64> =
+			AuthoritySet::genesis(chain.genesis_authorities.clone()).unwrap().into();
+		let cp_provider = NetworkProvider::new(fresh_backend, cp_shared.clone(), cp_hard_forks)
+			.with_initial_set_id(3)
+			.with_required_checkpoint(cp_block)
+			.with_verified_state_import();
+
+		let mut cp_verifier = cp_provider.create_verifier();
+		assert!(cp_verifier
+			.verify(&EncodedProof(truncated_without_cp.encode_with_legacy()))
+			.is_err());
+		let VerificationResult::Complete(cp_final_header, cp_justifications) = cp_verifier
+			.verify(&EncodedProof(cp_proof.encode_with_legacy()))
+			.expect("verifier accepts proof authenticating required checkpoint")
+		else {
+			panic!("expected Complete verification result");
+		};
+		assert!(!cp_justifications.is_empty());
+		assert_eq!(
+			cp_shared.warp_sync_authority_set(&cp_final_header.hash()),
 			Some((chain.expected_set_id, chain.expected_authorities)),
 		);
 	}

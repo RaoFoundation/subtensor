@@ -1,12 +1,13 @@
 use node_subtensor_runtime::opaque::Block;
 use sc_chain_spec::ChainType;
 use sc_consensus_grandpa::{
-    AuthoritySetHardFork,
+    AuthoritySetHardFork, SharedAuthoritySet,
     warp_proof::{HardForks, NetworkProvider},
 };
-use sc_network_sync::strategy::warp::{EncodedProof, Verifier, WarpSyncProvider};
 use sp_consensus_grandpa::{AuthorityId, AuthorityList, SetId};
 use sp_core::H256;
+use sp_runtime::traits::NumberFor;
+use std::sync::Arc;
 
 const FINNEY_GENESIS: H256 = H256(hex_literal::hex!(
     "2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03"
@@ -87,37 +88,35 @@ impl Config {
     }
 }
 
-pub(super) struct InitialSetIdProvider<P> {
-    inner: P,
-    initial_set_id: SetId,
-}
-
-impl<P> InitialSetIdProvider<P> {
-    pub(super) fn new(inner: P, initial_set_id: SetId) -> Self {
-        Self {
-            inner,
-            initial_set_id,
-        }
-    }
-}
-
-impl<Backend> WarpSyncProvider<Block> for InitialSetIdProvider<NetworkProvider<Block, Backend>>
+pub(super) fn network_provider<Backend>(
+    genesis_hash: H256,
+    chain_type: ChainType,
+    backend: Arc<Backend>,
+    authority_set: SharedAuthoritySet<H256, NumberFor<Block>>,
+    trusted_checkpoint: Option<AuthoritySetHardFork<Block>>,
+) -> NetworkProvider<Block, Backend>
 where
     Backend: sc_client_api::Backend<Block> + 'static,
 {
-    fn generate(
-        &self,
-        start: H256,
-    ) -> Result<EncodedProof, Box<dyn std::error::Error + Send + Sync>> {
-        self.inner.generate(start)
+    let warp_sync_config = config(genesis_hash, chain_type);
+    log::warn!("{}", warp_sync_config.log_message());
+    let initial_set_id = warp_sync_config.one_time_initial_set_id(trusted_checkpoint.is_some());
+    let required_checkpoint = trusted_checkpoint
+        .as_ref()
+        .map(|checkpoint| checkpoint.block);
+    let mut provider = NetworkProvider::new(
+        backend,
+        authority_set,
+        warp_sync_config.into_hard_forks(trusted_checkpoint),
+    )
+    .with_verified_state_import();
+    if let Some(block) = required_checkpoint {
+        provider = provider.with_required_checkpoint(block);
     }
-
-    fn create_verifier(&self) -> Box<dyn Verifier<Block>> {
-        // Warp sync starts from set 0. Apply the configured historical correction once at
-        // verifier creation, then resume subsequent messages with the authenticated set ID.
-        self.inner
-            .create_verifier_with_initial_set_id(self.initial_set_id)
+    if let Some(initial_set_id) = initial_set_id {
+        provider = provider.with_initial_set_id(initial_set_id);
     }
+    provider
 }
 
 #[allow(clippy::expect_used)]
@@ -163,49 +162,67 @@ fn testnet_checkpoints() -> Vec<AuthoritySetHardFork<Block>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use codec::Encode;
+    use node_subtensor_runtime::opaque::Header;
+    use sc_consensus_grandpa::AuthoritySet;
+    use sc_network_sync::strategy::warp::{EncodedProof, VerificationResult, WarpSyncProvider};
+    use sp_consensus_grandpa::{
+        ConsensusLog, GRANDPA_ENGINE_ID, Message, Precommit, ScheduledChange,
+    };
+    use sp_core::Pair as _;
+    use sp_runtime::{Digest, DigestItem, traits::Header as _};
 
-    #[allow(dead_code)]
-    enum VerificationResult<B: sp_runtime::traits::Block> {
-        Partial(SetId, AuthorityList, B::Hash),
-        Complete(SetId, AuthorityList, B::Header),
-    }
-
-    #[derive(Default)]
-    struct RecordingProvider {
-        set_id: AtomicU64,
-    }
-
-    impl RecordingProvider {
-        fn verify(
-            &self,
-            _proof: &EncodedProof,
-            set_id: SetId,
-            authorities: AuthorityList,
-        ) -> Result<VerificationResult<Block>, Box<dyn std::error::Error + Send + Sync>> {
-            self.set_id.store(set_id, Ordering::Relaxed);
-            Ok(VerificationResult::Partial(
-                set_id.saturating_add(1),
-                authorities,
-                H256::zero(),
-            ))
+    fn make_header(number: u32, next_authorities: Option<AuthorityList>) -> Header {
+        let mut digest = Digest::default();
+        if let Some(next_authorities) = next_authorities {
+            digest.push(DigestItem::Consensus(
+                GRANDPA_ENGINE_ID,
+                ConsensusLog::<u32>::ScheduledChange(ScheduledChange {
+                    delay: 0,
+                    next_authorities,
+                })
+                .encode(),
+            ));
         }
+        Header::new(
+            number,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            digest,
+        )
     }
 
-    impl InitialSetIdProvider<RecordingProvider> {
-        fn verify(
-            &self,
-            proof: &EncodedProof,
-            set_id: SetId,
-            authorities: AuthorityList,
-        ) -> Result<VerificationResult<Block>, Box<dyn std::error::Error + Send + Sync>> {
-            let set_id = if set_id == 0 {
-                self.initial_set_id
-            } else {
-                set_id
-            };
-            self.inner.verify(proof, set_id, authorities)
+    fn sign_legacy_fragment(
+        header: &Header,
+        set_id: SetId,
+        pair: &sp_core::ed25519::Pair,
+    ) -> Vec<u8> {
+        let precommit = Precommit::<Header>::new(header.hash(), header.number);
+        let signature = pair.sign(&sp_consensus_grandpa::localized_payload(
+            1,
+            set_id,
+            &Message::<Header>::Precommit(precommit.clone()),
+        ));
+        let justification = (
+            1u64,
+            (
+                header.hash(),
+                header.number,
+                vec![(precommit, signature, pair.public())],
+            ),
+            Vec::<Header>::new(),
+        );
+        (header, justification).encode()
+    }
+
+    fn encode_warp_proof(encoded_fragments: &[Vec<u8>], is_finished: bool) -> EncodedProof {
+        let mut out = codec::Compact(encoded_fragments.len() as u32).encode();
+        for fragment in encoded_fragments {
+            out.extend_from_slice(fragment);
         }
+        is_finished.encode_to(&mut out);
+        EncodedProof(out)
     }
 
     #[test]
@@ -304,20 +321,80 @@ mod tests {
     // PROTECTED_REGRESSION: finney initial set id is applied only at warp sync start; changes require explicit human approval.
     #[test]
     fn finney_initial_set_id_is_applied_only_at_warp_sync_start() {
-        let provider = InitialSetIdProvider::new(RecordingProvider::default(), 3);
-        let proof = EncodedProof(Vec::new());
+        let alice = sp_core::ed25519::Pair::from_seed(&[1; 32]);
+        let bob = sp_core::ed25519::Pair::from_seed(&[2; 32]);
+        let charlie = sp_core::ed25519::Pair::from_seed(&[3; 32]);
+        let alice_auths: AuthorityList = vec![(AuthorityId::from(alice.public().0), 1)];
+        let bob_auths: AuthorityList = vec![(AuthorityId::from(bob.public().0), 1)];
+        let charlie_auths: AuthorityList = vec![(AuthorityId::from(charlie.public().0), 1)];
 
-        let Ok(first) = provider.verify(&proof, 0, Vec::new()) else {
-            panic!("first proof should verify");
+        let backend = Arc::new(sc_client_api::in_mem::Backend::<Block>::new());
+        let Some(authority_set) = AuthoritySet::genesis(alice_auths.clone()) else {
+            panic!("valid genesis authority set");
         };
-        assert!(matches!(first, VerificationResult::Partial(4, _, _)));
-        assert_eq!(provider.inner.set_id.load(Ordering::Relaxed), 3);
+        let authority_set: SharedAuthoritySet<H256, NumberFor<Block>> = authority_set.into();
+        let provider = network_provider(
+            FINNEY_GENESIS,
+            ChainType::Live,
+            backend.clone(),
+            authority_set,
+            None,
+        );
+        let mut verifier = provider.create_verifier();
 
-        let Ok(second) = provider.verify(&proof, 4, Vec::new()) else {
-            panic!("second proof should verify");
+        // First proof must be signed under Finney's initial set ID 3 (not 0), advancing to set 4.
+        let h1 = make_header(10, Some(bob_auths.clone()));
+        let wrong_start = encode_warp_proof(&[sign_legacy_fragment(&h1, 0, &alice)], false);
+        assert!(verifier.verify(&wrong_start).is_err());
+
+        let msg1 = encode_warp_proof(&[sign_legacy_fragment(&h1, 3, &alice)], false);
+        let Ok(VerificationResult::Partial(first_justifications)) = verifier.verify(&msg1) else {
+            panic!("first proof should verify as Partial under set 3");
         };
-        assert!(matches!(second, VerificationResult::Partial(5, _, _)));
-        assert_eq!(provider.inner.set_id.load(Ordering::Relaxed), 4);
+        assert_eq!(first_justifications.len(), 1);
+        assert_eq!(verifier.next_proof_context(), h1.hash());
+
+        // Second proof must verify under set 4 (not reapplying initial set ID 3), advancing to 5.
+        let h2 = make_header(20, Some(charlie_auths.clone()));
+        let reapplied_initial = encode_warp_proof(&[sign_legacy_fragment(&h2, 3, &bob)], true);
+        assert!(verifier.verify(&reapplied_initial).is_err());
+
+        let msg2 = encode_warp_proof(&[sign_legacy_fragment(&h2, 4, &bob)], true);
+        let Ok(VerificationResult::Complete(final_header, second_justifications)) =
+            verifier.verify(&msg2)
+        else {
+            panic!("second proof should verify as Complete under set 4");
+        };
+        assert_eq!(second_justifications.len(), 1);
+        assert_eq!(final_header.hash(), h2.hash());
+
+        // When a trusted checkpoint is configured, `required_checkpoint = Some(...)` is enforced
+        // by the production verifier alongside Finney's initial set ID.
+        let cp_header = make_header(50, Some(charlie_auths));
+        let checkpoint = AuthoritySetHardFork {
+            set_id: 7,
+            block: (cp_header.hash(), cp_header.number),
+            authorities: bob_auths,
+            last_finalized: None,
+        };
+        let Some(cp_authority_set) = AuthoritySet::genesis(alice_auths) else {
+            panic!("valid genesis authority set");
+        };
+        let cp_authority_set: SharedAuthoritySet<H256, NumberFor<Block>> = cp_authority_set.into();
+        let cp_provider = network_provider(
+            FINNEY_GENESIS,
+            ChainType::Live,
+            backend,
+            cp_authority_set,
+            Some(checkpoint),
+        );
+        let mut cp_verifier = cp_provider.create_verifier();
+        assert!(cp_verifier.verify(&msg1).is_err());
+        let cp_proof = encode_warp_proof(&[sign_legacy_fragment(&cp_header, 7, &bob)], true);
+        let Ok(VerificationResult::Complete(cp_final, _)) = cp_verifier.verify(&cp_proof) else {
+            panic!("proof authenticating required checkpoint should verify");
+        };
+        assert_eq!(cp_final.hash(), cp_header.hash());
     }
 
     #[test]

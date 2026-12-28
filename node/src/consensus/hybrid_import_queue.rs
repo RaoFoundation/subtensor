@@ -1,5 +1,8 @@
 use crate::client::FullClient;
 use crate::conditional_evm_block_import::ConditionalEVMBlockImport;
+use crate::consensus::babe_consensus::{
+    BabeCreateInherentDataProviders, babe_create_inherent_data_providers,
+};
 use crate::service::{FullSelectChain, GrandpaBlockImport};
 use fc_consensus::FrontierBlockImport;
 use node_subtensor_runtime::opaque::Block;
@@ -43,17 +46,6 @@ use sp_runtime::traits::{Block as BlockT, Header as HeaderT};
 use std::sync::Arc;
 use substrate_prometheus_endpoint::Registry;
 
-type BabeCreateInherentDataProviders = Arc<
-    dyn CreateInherentDataProviders<
-            Block,
-            (),
-            InherentDataProviders = (
-                sp_consensus_babe::inherents::InherentDataProvider,
-                sp_timestamp::InherentDataProvider,
-            ),
-        >,
->;
-
 type InnerBabeBlockImport = BabeBlockImport<
     Block,
     FullClient,
@@ -94,16 +86,7 @@ impl HybridBlockImport {
             skip_history_backfill,
         );
 
-        let babe_slot_duration = babe_config.slot_duration();
-        let babe_cidp: BabeCreateInherentDataProviders = Arc::new(move |_, ()| async move {
-            let timestamp = sp_timestamp::InherentDataProvider::from_system_time();
-            let slot =
-                sp_consensus_babe::inherents::InherentDataProvider::from_timestamp_and_slot_duration(
-                    *timestamp,
-                    babe_slot_duration,
-                );
-            Ok((slot, timestamp))
-        });
+        let babe_cidp = babe_create_inherent_data_providers(babe_config.slot_duration());
 
         #[allow(clippy::expect_used)]
         let (babe_import, babe_link) = sc_consensus_babe::block_import(

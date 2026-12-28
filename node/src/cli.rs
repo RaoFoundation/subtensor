@@ -139,17 +139,12 @@ impl BuildSpecCmd {
             spec.add_boot_node(addr);
         }
 
-        let json = sc_service::chain_ops::build_spec(&*spec, self.raw)?;
-        if let Some(ref path) = self.output {
-            std::fs::write(path, json)?;
-            println!("Exported chain spec to {}", path.display());
-        } else {
-            use std::io::Write;
-            if std::io::stdout().write_all(json.as_bytes()).is_err() {
-                let _ = std::io::stderr().write_all(b"Error writing to stdout\n");
-            }
+        sc_cli::ExportChainSpecCmd {
+            chain: String::new(),
+            output: self.output.clone(),
+            raw: self.raw,
         }
-        Ok(())
+        .run(spec)
     }
 }
 

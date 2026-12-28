@@ -34,6 +34,31 @@ use stc_shield::InherentDataProvider as ShieldInherentDataProvider;
 use std::{error::Error, sync::Arc};
 use stp_shield::ShieldKeystorePtr;
 
+pub(super) type BabeCreateInherentDataProviders = Arc<
+    dyn CreateInherentDataProviders<
+            Block,
+            (),
+            InherentDataProviders = (
+                sp_consensus_babe::inherents::InherentDataProvider,
+                sp_timestamp::InherentDataProvider,
+            ),
+        >,
+>;
+
+pub(super) fn babe_create_inherent_data_providers(
+    slot_duration: SlotDuration,
+) -> BabeCreateInherentDataProviders {
+    Arc::new(move |_, ()| async move {
+        let timestamp = sp_timestamp::InherentDataProvider::from_system_time();
+        let slot =
+            sp_consensus_babe::inherents::InherentDataProvider::from_timestamp_and_slot_duration(
+                *timestamp,
+                slot_duration,
+            );
+        Ok((slot, timestamp))
+    })
+}
+
 pub struct BabeConsensus {
     babe_link: Option<BabeLink<Block>>,
     babe_worker_handle: Option<BabeWorkerHandle<Block>>,
@@ -179,15 +204,8 @@ impl ConsensusMechanism for BabeConsensus {
                 }
 
                 let slot_duration = configuration.slot_duration();
-                let create_inherent_data_providers = move |_, ()| async move {
-                    let timestamp = sp_timestamp::InherentDataProvider::from_system_time();
-                    let slot =
-						sp_consensus_babe::inherents::InherentDataProvider::from_timestamp_and_slot_duration(
-							*timestamp,
-							slot_duration,
-						);
-                    Ok((slot, timestamp))
-                };
+                let create_inherent_data_providers =
+                    babe_create_inherent_data_providers(slot_duration);
 
                 let (babe_import, babe_link) = sc_consensus_babe::block_import(
                     configuration,

@@ -260,7 +260,8 @@ impl<Block: BlockT> BlockImportParams<Block> {
 			finalized: false,
 			intermediates: HashMap::new(),
 			auxiliary: Vec::new(),
-			fork_choice: None,
+			fork_choice: (origin == BlockOrigin::WarpSync)
+				.then_some(ForkChoiceStrategy::Custom(false)),
 			import_existing: false,
 			// Never create gaps for warp sync imported blocks.
 			// Warp sync downloads only session blocks. Gap sync to work needs one gap even if

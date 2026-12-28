@@ -2934,6 +2934,7 @@ fn fatp_watcher_ready_event_after_instant_finalization() {
 #[test]
 fn fatp_watcher_replaced_tx_not_reported_as_inblock() {
 	sp_tracing::try_init_simple();
+	let _guard = sc_transaction_pool::mock::EnvGuard::allow_tx_replacement();
 
 	let (pool, api, _) = pool();
 

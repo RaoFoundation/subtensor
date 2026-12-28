@@ -46,6 +46,7 @@ const SET_STATE_KEY: &[u8] = b"grandpa_completed_round";
 const LEGACY_SIGNED_ROUNDS_KEY: &[u8] = b"grandpa_legacy_signed_rounds";
 const AUTHORITY_SET_KEY: &[u8] = b"grandpa_voters";
 const BEST_JUSTIFICATION: &[u8] = b"grandpa_best_justification";
+pub(crate) const WARP_SYNC_AUTHORITY_SET_KEY: &[u8] = b"grandpa_warp_sync_authority_set";
 
 const CURRENT_VERSION: u32 = 3;
 
@@ -712,6 +713,39 @@ where
 		})
 		.transpose()
 }
+/// Write the verified GRANDPA authority set for a completed warp proof target so resuming an
+/// interrupted state sync after a restart can still authenticate the snapshot import.
+pub(crate) fn write_warp_sync_authority_set<H: Encode, B: AuxStore>(
+	backend: &B,
+	target_hash: H,
+	set_id: SetId,
+	authorities: &AuthorityList,
+) -> ClientResult<()> {
+	let encoded = (target_hash, set_id, authorities).encode();
+	backend.insert_aux(&[(WARP_SYNC_AUTHORITY_SET_KEY, encoded.as_slice())], &[])
+}
+
+/// Load the persisted warp-verified GRANDPA authority set if it matches `target_hash`.
+pub(crate) fn load_warp_sync_authority_set<H: Decode + PartialEq, B: AuxStore>(
+	backend: &B,
+	target_hash: &H,
+) -> ClientResult<Option<(SetId, AuthorityList)>> {
+	let Some(raw) = backend.get_aux(WARP_SYNC_AUTHORITY_SET_KEY)? else {
+		return Ok(None);
+	};
+	let (persisted_hash, set_id, authorities) =
+		<(H, SetId, AuthorityList)>::decode_all(&mut &raw[..]).map_err(|e| {
+			ClientError::Backend(format!(
+				"Failed to decode persisted warp sync authority set: {e}"
+			))
+		})?;
+	if &persisted_hash == target_hash {
+		Ok(Some((set_id, authorities)))
+	} else {
+		Ok(None)
+	}
+}
+
 /// Write voter set state.
 pub(crate) fn write_voter_set_state<Block: BlockT, B: AuxStore>(
 	backend: &B,

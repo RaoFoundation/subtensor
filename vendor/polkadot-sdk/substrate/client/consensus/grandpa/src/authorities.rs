@@ -357,7 +357,7 @@ where
 	}
 
 	/// Get a genesis set with given authorities.
-	pub(crate) fn genesis(initial: AuthorityList) -> Option<Self> {
+	pub fn genesis(initial: AuthorityList) -> Option<Self> {
 		if Self::invalid_authority_list(&initial) {
 			return None;
 		}
