@@ -109,7 +109,10 @@
 //!   ([`ChainWindows`]), and **the hourly rate of each subnet** on the chain, likewise
 //!   ([`NetuidWindows`]). A subnet has the rate that the chain's limits give every subnet,
 //!   or one of its own ([`NetuidLimits`]). A window refills evenly over
-//!   [`Config::LimitPeriod`] blocks, one hour.
+//!   [`Config::LimitPeriod`] blocks, one hour. A round trip through tUSD nets in the
+//!   chain's windows, against round trips only, and every message also counts in full
+//!   in a window of three times the chain's rate that netting never lowers
+//!   ([`GrossWindows`], see [`limits`]).
 //!
 //! The hub counts every message that carries value, in dollars: tUSD at its face, and TAO
 //! at the higher of the pool's price over time and the oracle's price. An order is counted
@@ -688,6 +691,38 @@ pub mod pallet {
     /// have used of the chain's hourly rate, for each direction.
     #[pallet::storage]
     pub type ChainWindows<T> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        OriginChain,
+        Twox64Concat,
+        Direction,
+        RateWindow,
+        ValueQuery,
+    >;
+
+    /// DMAP ( chain, direction ) --> RateWindow | What the legs of round trips through
+    /// tUSD in `direction` counted in the chain's window of `direction` ([`ChainWindows`]),
+    /// under the chain's hourly rate: a leg of the other direction may take back this
+    /// much of that window, and no more. Only such legs fill it and take from it
+    /// ([`Pallet::count_netted`]), so a round trip never takes back room that other
+    /// routes used.
+    #[pallet::storage]
+    pub type RoundTripWindows<T> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        OriginChain,
+        Twox64Concat,
+        Direction,
+        RateWindow,
+        ValueQuery,
+    >;
+
+    /// DMAP ( chain, direction ) --> RateWindow | What every message of the chain's
+    /// bridges carried in `direction`, at its full amount, under
+    /// [`limits::GROSS_HOURLY_FACTOR`] times the chain's hourly rate. Netting never takes
+    /// from it: it bounds what round trips through tUSD move in an hour.
+    #[pallet::storage]
+    pub type GrossWindows<T> = StorageDoubleMap<
         _,
         Twox64Concat,
         OriginChain,

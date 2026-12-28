@@ -388,16 +388,17 @@ fn each_direction_has_its_own_window() {
             refunded(SpokeAsset::Stable, 200 * UNIT, canonical_tao),
             Error::<Test>::RateLimited.into()
         );
-        // The same dollars for tUSD on Bittensor go through: a deposit for tUSD takes back
-        // what the chain paid out, and uses the way in only for the rest.
+        // A deposit for tUSD takes back what exits of tUSD paid out, the 100, and not what
+        // the payment of canonical TAO used: it uses the way in for the rest.
         settled(SpokeAsset::Stable, 200 * UNIT, to_alice());
-        assert_eq!(both(), (200 * UNIT, 300 * UNIT));
-        // An exit takes back what came in first.
+        assert_eq!(both(), (100 * UNIT, 200 * UNIT));
+        // An exit takes back what deposits for tUSD brought in first, and no more.
         assert_ok!(exit(100));
-        assert_eq!(both(), (300 * UNIT, 300 * UNIT));
+        assert_eq!(both(), (200 * UNIT, 200 * UNIT));
 
         // With nothing to take back, an exit uses the way out, and an exit of more than
         // the way out admits fails as a whole.
+        pass_blocks(LIMIT_PERIOD);
         settled(SpokeAsset::Stable, 1_000 * UNIT, to_alice());
         pass_blocks(LIMIT_PERIOD);
         assert_ok!(exit(600));
@@ -513,13 +514,13 @@ fn each_subnet_has_its_own_window_on_a_chain() {
             Error::<Test>::RateLimited.into()
         );
         // An order that names no subnet uses the chain's window only. A deposit for tUSD
-        // first takes back what the chain paid out: the 300 of the token.
+        // takes back nothing of what the payment of the token used.
         settled(SpokeAsset::Stable, 1_000 * UNIT, to_alice());
         assert_eq!(
             room(None, Direction::Inbound),
-            (100_000 - 200 - 300 - (1_000 - 300)) * UNIT
+            (100_000 - 200 - 300 - 1_000) * UNIT
         );
-        assert_eq!(room(None, Direction::Outbound), 100_000 * UNIT);
+        assert_eq!(room(None, Direction::Outbound), (100_000 - 300) * UNIT);
         assert_invariants();
     });
 }
@@ -1444,7 +1445,8 @@ fn paid_out(sent: Vec<Outbound>) -> u64 {
 
 /// A deposit for tUSD and an exit of that tUSD to the stablecoin offset each other in the
 /// windows of their chain: one payer who goes round and round, at the full hourly rate,
-/// shuts out nobody, and only what the chain takes in or pays out net counts.
+/// as fast as the gross windows admit, shuts out nobody, and only what the chain takes in
+/// or pays out net counts.
 #[test]
 fn a_round_trip_through_tusd_nets_in_the_chain_windows() {
     new_test_ext().execute_with(|| {
@@ -1478,6 +1480,9 @@ fn a_round_trip_through_tusd_nets_in_the_chain_windows() {
             assert_eq!(paid_out(flush()), held);
             assert_eq!(room(None, Direction::Inbound), 1_000 * UNIT);
             assert_eq!(room(None, Direction::Outbound), 1_000 * UNIT);
+            // The gross windows admit three times the hourly rate in an hour: three round
+            // trips of the rate an hour.
+            pass_blocks(LIMIT_PERIOD / 3);
         }
 
         // Every other user's deposit and exit go through.
@@ -1656,6 +1661,189 @@ fn an_empty_treasury_takes_no_fee_below_the_least_balance() {
             5 * UNIT - UNIT / 200
         );
         assert_eq!(tusd_of(treasury), UNIT / 100 + UNIT / 200);
+        assert_invariants();
+    });
+}
+
+/// What the vault pays out of stablecoin in one window, beyond the stablecoin that came in
+/// during that window, stays within the chain's hourly rate. A sale of canonical TAO for
+/// TAO on Bittensor brings no stablecoin into the vault, so an exit of tUSD does not take
+/// its room on the way in back (audit 2026-12-28 round 2, M-2).
+#[test]
+fn a_netted_exit_does_not_take_back_what_a_token_sale_brought() {
+    new_test_ext().execute_with(|| {
+        set_limits(limits(1_000_000, 500, 500, 1_000_000));
+
+        // Earlier hours: canonical TAO for a wallet on the spoke, and 1,000 tUSD for ALICE.
+        let shares = settled(
+            SpokeAsset::Stable,
+            500 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        pass_blocks(LIMIT_PERIOD);
+        settled(SpokeAsset::Stable, 500 * UNIT, to_alice());
+        pass_blocks(LIMIT_PERIOD);
+        settled(SpokeAsset::Stable, 500 * UNIT, to_alice());
+        pass_blocks(LIMIT_PERIOD);
+        flush();
+        assert_eq!(room(None, Direction::Inbound), 500 * UNIT);
+        assert_eq!(room(None, Direction::Outbound), 500 * UNIT);
+
+        // One window, no stablecoin comes in. Half the canonical TAO is sold for TAO on
+        // Bittensor: it fills part of the way in, and brings no stablecoin.
+        settled(
+            SpokeAsset::Tao,
+            shares / 2,
+            Destination::NativeTao { to: BOB },
+        );
+        let sold = 500 * UNIT - room(None, Direction::Inbound);
+        assert!(sold > 100 * UNIT, "sale counted {sold}");
+
+        let exit = |tusd: u64| {
+            Rails::bridge_out(
+                RuntimeOrigin::signed(ALICE),
+                BASE,
+                NativeAsset::Tusd,
+                tusd,
+                to_wallet(),
+                0,
+            )
+        };
+        // The first exit finds nothing of a deposit to take back, and uses the way out;
+        // the second does not fit what is left of it.
+        assert_ok!(exit(sold));
+        assert_eq!(room(None, Direction::Inbound), 500 * UNIT - sold);
+        assert_noop!(exit(500 * UNIT), Error::<Test>::RateLimited);
+
+        let paid = paid_out(flush());
+        assert!(
+            paid <= 500 * UNIT,
+            "the vault paid {paid} rao of stablecoin in one window with none coming in; \
+             the chain's hourly rate is 500 dollars"
+        );
+        assert_invariants();
+    });
+}
+
+/// Every leg of a round trip counts in full in the gross window of its direction, three
+/// times the chain's hourly rate, which netting never lowers. So round trips that net to
+/// nothing, also with deposits that were forged, pay out at most three times the rate of
+/// the stablecoin in an hour. An order that is refunded leaves the gross windows and what
+/// a leg may take back as they were.
+#[test]
+fn round_trips_pay_out_at_most_three_times_the_hourly_rate_in_an_hour() {
+    new_test_ext().execute_with(|| {
+        set_limits(limits(1_000_000, 1_000, 1_000, 1_000_000));
+        // BOB has tUSD from an earlier hour.
+        settled(
+            SpokeAsset::Stable,
+            500 * UNIT,
+            Destination::NativeTusd { to: BOB },
+        );
+        pass_blocks(LIMIT_PERIOD);
+        flush();
+        let exit = |who: AccountId, tusd: u64| {
+            Rails::bridge_out(
+                RuntimeOrigin::signed(who),
+                BASE,
+                NativeAsset::Tusd,
+                tusd,
+                to_wallet(),
+                0,
+            )
+        };
+        let round_trips_left = |direction: Direction| {
+            crate::GrossWindows::<Test>::get(BASE_CHAIN, direction)
+                .under_new_terms(System::block_number() as u32, 3_000 * UNIT, LIMIT_PERIOD)
+                .available_at(System::block_number() as u32)
+        };
+
+        let mut paid = 0;
+        for round in 1..=3u64 {
+            settled(SpokeAsset::Stable, 1_000 * UNIT, to_alice());
+            assert_ok!(exit(ALICE, 1_000 * UNIT));
+            paid += paid_out(flush());
+            // The chain's windows net to nothing, and the gross ones fill.
+            assert_eq!(
+                round_trips_left(Direction::Inbound),
+                (3 - round) * 1_000 * UNIT
+            );
+            assert_eq!(
+                round_trips_left(Direction::Outbound),
+                (3 - round) * 1_000 * UNIT
+            );
+        }
+        assert_eq!(paid, 3_000 * UNIT);
+        assert_eq!(room(None, Direction::Inbound), 0);
+        assert_eq!(room(None, Direction::Outbound), 0);
+
+        // A fourth round trip does not fit: neither its deposit nor an exit of tUSD that is
+        // already on Bittensor.
+        assert_eq!(
+            refunded(SpokeAsset::Stable, UNIT, to_alice()),
+            Error::<Test>::RateLimited.into()
+        );
+        assert_noop!(exit(BOB, UNIT), Error::<Test>::RateLimited);
+
+        // A third of an hour later, a third of it is free again.
+        pass_blocks(LIMIT_PERIOD / 3 + 1);
+        let free = round_trips_left(Direction::Outbound);
+        assert!((1_000 * UNIT..1_100 * UNIT).contains(&free), "free {free}");
+
+        // A deposit for tUSD that is refunded counts in no window, gross or netted: an
+        // exit after it finds nothing to take back.
+        let mut order = order(SpokeAsset::Stable, 500 * UNIT, to_alice());
+        order.min_out = 501 * UNIT;
+        let nonce = order.nonce;
+        assert_ok!(execute(order));
+        assert!(matches!(
+            Receipts::<Test>::get(BASE, nonce).unwrap().outcome,
+            Outcome::Refunded { .. }
+        ));
+        assert_eq!(round_trips_left(Direction::Inbound), free);
+        assert_ok!(exit(BOB, 500 * UNIT));
+        assert_eq!(room(None, Direction::Outbound), 500 * UNIT);
+        assert_eq!(round_trips_left(Direction::Outbound), free - 500 * UNIT);
+        assert_invariants();
+    });
+}
+
+/// What a leg of a round trip may take back gives back what it holds as the chain's window
+/// does, also after the admin raised the rate: a deposit for tUSD takes back what exits of
+/// tUSD still hold of the way out, and never what a payment of canonical TAO used after
+/// the change.
+#[test]
+fn a_higher_rate_lets_no_leg_take_back_what_other_routes_used() {
+    new_test_ext().execute_with(|| {
+        set_limits(limits(1_000_000, 1_000, 1_000, 1_000_000));
+        settled(SpokeAsset::Stable, 800 * UNIT, to_alice());
+        pass_blocks(LIMIT_PERIOD);
+        flush();
+        // An exit with nothing to take back: 800 on the way out.
+        assert_ok!(Rails::bridge_out(
+            RuntimeOrigin::signed(ALICE),
+            BASE,
+            NativeAsset::Tusd,
+            800 * UNIT,
+            to_wallet(),
+            0,
+        ));
+        set_limits(limits(1_000_000, 1_000, 2_000, 1_000_000));
+        // A fifth of an hour at the slower rate gives back 200 of it.
+        pass_blocks(LIMIT_PERIOD / 5);
+        settled(
+            SpokeAsset::Stable,
+            300 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        assert_eq!(room(None, Direction::Outbound), (2_000 - 600 - 300) * UNIT);
+        // Another fifth at the new rate gives back 400 more, of what the exit left.
+        pass_blocks(LIMIT_PERIOD / 5);
+        assert_eq!(room(None, Direction::Outbound), (2_000 - 200 - 300) * UNIT);
+        // A deposit for tUSD takes back the 200 of the exit, and leaves the 300 of the
+        // payment of canonical TAO.
+        settled(SpokeAsset::Stable, 1_000 * UNIT, to_alice());
+        assert_eq!(room(None, Direction::Outbound), (2_000 - 300) * UNIT);
         assert_invariants();
     });
 }

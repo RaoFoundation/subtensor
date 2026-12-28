@@ -184,7 +184,7 @@ owner is a timelock and why the guardian exists.
 | A subnet's pool is pushed up before a credits order | Fewer credits for the buyer | Alpha counts at the lower of the slow price and the spot price. The buyer's minimum refunds the order |
 | The canonical pool is pushed before an order | A worse price for the payer | The order's minimum. The swap limits make a large push take many blocks |
 | A person sends many orders that must be refunded, or many small exits | The protocol pays for their messages: the gas of the relayers and the keeper, and the transport's charge from the message account of that bridge | A deposit is at least the least deposit of its chain, 5 dollars at the start, and costs its payer the gas of a transaction on the spoke. The order slots bound how many orders are on their way at one time. Each exit pays the reserve on the hub. The hub takes an order only if the account holds the reserve for its answer. Root raises the least deposit. No other bridge is touched |
-| More than two thirds of the bridge signers collude, or their keys are stolen | Forged orders on Bittensor and forged answers on the spoke | As the first two lines, and the limits of the chain: at the start 2,000 dollars a message, 5,000 dollars an hour for the chain, 50,000 dollars in escrow. The guardians pause |
+| More than two thirds of the bridge signers collude, or their keys are stolen | Forged orders on Bittensor and forged answers on the spoke | As the first two lines, and the limits of the chain: at the start 2,000 dollars a message, 5,000 dollars an hour for the chain in each direction, 50,000 dollars in escrow. A forged deposit for tUSD followed by a real exit of that tUSD nets in the chain's windows and leaves the escrow where it was, so such round trips are bounded by the chain's gross window instead: every message counts there in full and netting never lowers it, three times the hourly rate, 15,000 dollars an hour of the stablecoin paid out at the start. The bridge's tUSD mint window bounds the forged deposits too. The guardians pause |
 | Base reorganises deeper than the signers' buffer of 10 blocks | The hub has settled orders whose deposits are gone: tUSD without backing | The limits of the chain, as above. The guardian disables the bridge. A longer buffer costs every deposit that much time |
 | A relayer's or the keeper's key is stolen | The gas that the account holds | Those keys have no right on either chain |
 | The portal's coin for the transport runs out | A deposit or a sale reverts with `TransportNotFunded`, and the payer keeps the funds | Anyone sends the portal coin |
@@ -495,7 +495,19 @@ test `invariant_TheVaultCoversEveryDollarOwed`.
   An order counts on the way in, and also on the way out if the hub pays on the spoke
   for it. A payment from Bittensor counts on the way out. A refund counts as nothing,
   and an order that is refunded leaves every window as it was: the count is in the
-  storage layer of the route. Tests
+  storage layer of the route. A round trip through tUSD nets: a deposit of the
+  stablecoin for tUSD on Bittensor first takes back what exits of tUSD to the
+  stablecoin counted on the chain's way out, and such an exit what such deposits
+  counted on the way in, and each counts only the rest (`count_netted`,
+  `RoundTripWindows`). No leg takes back what another route used: a sale of a token
+  or a payment of one counts gross. Every message also counts in full in the chain's
+  gross window of its direction, `GROSS_HOURLY_FACTOR` (3) times the hourly rate,
+  which netting never lowers (`GrossWindows`); `bridge_limit_available` reports the
+  lesser of the two. Tests
+  `a_round_trip_through_tusd_nets_in_the_chain_windows`,
+  `a_netted_exit_does_not_take_back_what_a_token_sale_brought`,
+  `round_trips_pay_out_at_most_three_times_the_hourly_rate_in_an_hour`,
+  `a_higher_rate_lets_no_leg_take_back_what_other_routes_used`,
   `no_message_carries_more_than_the_limit_of_one_message`,
   `a_window_admits_its_rate_and_gives_it_back_over_an_hour`,
   `each_direction_has_its_own_window`,

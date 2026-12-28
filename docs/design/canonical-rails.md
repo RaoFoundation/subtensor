@@ -721,7 +721,7 @@ check protects the payer from a refund, and is not what bounds a loss.
 | --- | --- | --- |
 | `escrow_cap` | 50,000 dollars | The stablecoin that the chain's portals hold for the hub |
 | `per_message` | 2,000 dollars | One deposit, one sale, one payment from Bittensor |
-| `chain_hourly` | 5,000 dollars | All messages of the chain's bridges in one hour, for each direction |
+| `chain_hourly` | 5,000 dollars | All messages of the chain's bridges in one hour, for each direction. Round trips through tUSD net against each other, and every message counts in full against three times this rate |
 | `netuid_hourly` | 2,000 dollars | The messages that name one subnet in one hour, for each direction. Root can give one subnet its own rate |
 | `min_deposit` | 5 dollars | The least of one deposit. The protocol pays to carry it |
 | `basket_hourly` | 2,000 dollars | The messages that name one validator basket in one hour, for each direction |
@@ -737,14 +737,27 @@ check protects the payer from a refund, and is not what bounds a loss.
   counts as nothing: it returns what an order brought.
 - **A round trip through tUSD nets.** A deposit of the stablecoin for tUSD on
   Bittensor and an exit of tUSD to the stablecoin are the two legs of a round trip.
-  Each leg first takes back what the chain's window of the other direction holds, at
-  most its own dollars, and counts only the rest in its own window
-  (`Pallet::count_netted`). So only what the chain takes in or pays out net fills its
-  windows: one payer who deposits and exits the same dollars again and again cannot
-  shut the windows to everyone else (audit 2026-12-28, M-1). Netting never takes a
-  window below nothing, and the limit of one message holds for the whole leg. What a
-  deposit mints is bounded on its own by the bridge's tUSD mint window, which netting
-  does not touch. Every other route counts as above.
+  Each leg first takes back what legs of the other kind counted in the chain's window
+  of the other direction, at most its own dollars, and counts only the rest in its own
+  window (`Pallet::count_netted`, `Rails.RoundTripWindows`). So one payer who deposits
+  and exits the same dollars again and again cannot shut the windows to everyone else
+  (audit 2026-12-28, M-1). A leg nets only against the other leg: what a sale of
+  canonical TAO, an alpha token or a basket's token, or a payment of one, uses of a
+  window counts gross, and no leg takes it back (audit 2026-12-28 round 2, M-2).
+  Netting never takes a window below nothing, and the limit of one message holds for
+  the whole leg. What a deposit mints is bounded on its own by the bridge's tUSD mint
+  window, which netting does not touch. Every other route counts as above.
+- **The gross windows.** Every message also counts at its full amount, netted or not,
+  in the chain's gross window of its direction (`Rails.GrossWindows`), which admits
+  three times the chain's hourly rate (`limits::GROSS_HOURLY_FACTOR`; 15,000 dollars an
+  hour at the start) and which netting never lowers. So round trips that net to
+  nothing still move at most three times the hourly rate in an hour: also when the
+  deposits were forged by the bridge's signers, the chain pays out at most that much
+  of the stablecoin in an hour. A payer who goes round at the full hourly rate can do
+  it three times an hour without shutting out anyone. The factor is a constant of the
+  hub; the portals' copy of the limits (`ChainLimits`) does not carry it.
+  `RailsApi.bridge_limit_available` for the chain reports the lesser of what its
+  window and its gross window admit: what a message that does not net fits.
 - **The fee of a round trip.** Each leg of a round trip through tUSD pays the fee of
   its chain (`Rails.TusdFee`, 10 basis points by default, `Rails.set_tusd_fee`), rounded
   up, in tUSD to the treasury of the rails (`Pallet::treasury_account`, a keyless

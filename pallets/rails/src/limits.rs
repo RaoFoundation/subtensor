@@ -18,12 +18,20 @@
 //! A deposit is an order that pays with the stablecoin.
 //!
 //! A round trip through tUSD nets: a deposit of the stablecoin for tUSD on Bittensor, and
-//! an exit of tUSD to the stablecoin, first take back what the chain's window of the
-//! other direction holds, and count only the rest in their own ([`Pallet::count_netted`]).
-//! So only what the chain takes in or pays out net fills its windows: one payer who
+//! an exit of tUSD to the stablecoin, first take back what legs of round trips in the
+//! other direction counted in the chain's window of that direction, and count only the
+//! rest in their own ([`Pallet::count_netted`], [`RoundTripWindows`]). So one payer who
 //! deposits and exits the same dollars again and again shuts out nobody, and pays the fee
-//! of each leg ([`crate::TusdFee`]). Neither window ever holds less than nothing, and the
-//! tUSD that a deposit mints is bounded on its own by the bridge's mint window.
+//! of each leg ([`crate::TusdFee`]). A leg nets only against the other leg: what sales of
+//! tokens, payouts of tokens and every other route use of a window counts gross, and no
+//! leg takes it back. Neither window ever holds less than nothing, and the tUSD that a
+//! deposit mints is bounded on its own by the bridge's mint window.
+//!
+//! Every message also counts at its full amount in the chain's gross window of its
+//! direction, which admits [`GROSS_HOURLY_FACTOR`] times the chain's hourly rate and which
+//! netting never lowers ([`GrossWindows`]). So in one hour a chain pays out at most three
+//! times its hourly rate of the stablecoin through exits, whatever comes in, also when
+//! the orders that came in were forged.
 //!
 //! A window is a [`RateWindow`] over [`Config::LimitPeriod`] blocks. It is stored with the
 //! rate that it last ran under, and brought up to date when a message uses it. When the
@@ -43,12 +51,16 @@ use subtensor_runtime_common::{
 };
 
 use crate::{
-    BasketWindows, BridgeLimits, ChainPortals, ChainWindows, Config, Error, Event, LimitsVersion,
-    Message, NetuidLimits, NetuidWindows, Pallet,
+    BasketWindows, BridgeLimits, ChainPortals, ChainWindows, Config, Error, Event, GrossWindows,
+    LimitsVersion, Message, NetuidLimits, NetuidWindows, Pallet, RoundTripWindows,
 };
 
 /// The basis points of a whole amount.
 pub const BASIS_POINTS: u128 = 10_000;
+
+/// How many times the chain's hourly rate its gross window of each direction admits in an
+/// hour ([`GrossWindows`]): every message counts there in full, netted or not.
+pub const GROSS_HOURLY_FACTOR: u64 = 3;
 
 /// What the hub counts a message as against the limits of its chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,26 +94,47 @@ impl<T: Config> Pallet<T> {
     }
 
     /// What the hourly rate of `chain`, or with `netuid` that of the subnet on the chain,
-    /// admits in `direction` now, in dollars.
+    /// admits in `direction` now, in dollars. For the chain, the lesser of what its window
+    /// and its gross window admit: what a message that does not net fits. A leg of a round
+    /// trip through tUSD can fit more, by what it takes back.
     pub fn limit_available(
         chain: OriginChain,
         netuid: Option<NetUid>,
         direction: Direction,
     ) -> TusdBalance {
-        let (window, rate) = match netuid {
-            Some(netuid) => (
+        let now = Self::now();
+        let period = T::LimitPeriod::get();
+        let available = |window: RateWindow, rate: TusdBalance| {
+            window
+                .under_new_terms(now, rate.to_u64(), period)
+                .available_at(now)
+        };
+        match netuid {
+            Some(netuid) => available(
                 NetuidWindows::<T>::get((chain, netuid, direction)),
                 Self::netuid_limit(chain, netuid),
             ),
-            None => (
-                ChainWindows::<T>::get(chain, direction),
-                BridgeLimits::<T>::get(chain).chain_hourly,
-            ),
-        };
-        let now = Self::now();
-        window
-            .under_new_terms(now, rate.to_u64(), T::LimitPeriod::get())
-            .available_at(now)
+            None => {
+                let limits = BridgeLimits::<T>::get(chain);
+                available(
+                    ChainWindows::<T>::get(chain, direction),
+                    limits.chain_hourly,
+                )
+                .min(available(
+                    GrossWindows::<T>::get(chain, direction),
+                    Self::gross_hourly(&limits),
+                ))
+            }
+        }
+        .into()
+    }
+
+    /// The hourly rate of the gross windows of a chain with `limits`.
+    fn gross_hourly(limits: &ChainLimits) -> TusdBalance {
+        limits
+            .chain_hourly
+            .to_u64()
+            .saturating_mul(GROSS_HOURLY_FACTOR)
             .into()
     }
 
@@ -154,17 +187,19 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Counts `carried` against the limit of one message and against the windows of
-    /// `direction`: the chain's, and that of each subnet that the message names. Fails,
-    /// and so counts nothing, if the message does not fit one of them: the caller runs
-    /// this in a storage layer and discards it on failure.
+    /// `direction`: the chain's, its gross window, and that of each subnet and each basket
+    /// that the message names. Fails, and so counts nothing, if the message does not fit
+    /// one of them: the caller runs this in a storage layer and discards it on failure.
     pub(crate) fn count(carried: &Carried, direction: Direction) -> DispatchResult {
         Self::count_against(carried, direction, false)
     }
 
     /// Counts `carried`, a leg of a round trip through tUSD, as [`Pallet::count`] does,
-    /// but nets it in the chain's windows: it first takes back what the window of the
-    /// other direction holds, at most its own dollars, and counts only the rest in the
-    /// window of `direction`. The limit of one message holds for the whole of it.
+    /// but nets it in the chain's window of `direction`: it first takes back what legs of
+    /// round trips in the other direction counted in that direction's window
+    /// ([`RoundTripWindows`]), at most its own dollars, and counts only the rest. What
+    /// other routes used is never taken back. The limit of one message and the chain's
+    /// gross window ([`GrossWindows`]) hold for the whole of it.
     pub(crate) fn count_netted(carried: &Carried, direction: Direction) -> DispatchResult {
         Self::count_against(carried, direction, true)
     }
@@ -175,30 +210,51 @@ impl<T: Config> Pallet<T> {
             carried.dollars <= limits.per_message.to_u64(),
             Error::<T>::AboveMessageLimit
         );
+        // Every leg counts in full against the gross window, which netting never lowers.
+        GrossWindows::<T>::try_mutate(carried.chain, direction, |window| {
+            Self::admit(window, Self::gross_hourly(&limits), carried.dollars)
+        })?;
+        let now = Self::now();
+        let rate = limits.chain_hourly.to_u64();
+        let period = T::LimitPeriod::get();
         let mut counted = carried.dollars;
         if netted {
             let opposite = match direction {
                 Direction::Inbound => Direction::Outbound,
                 Direction::Outbound => Direction::Inbound,
             };
-            let now = Self::now();
-            let mut against = ChainWindows::<T>::get(carried.chain, opposite).under_new_terms(
-                now,
-                limits.chain_hourly.to_u64(),
-                T::LimitPeriod::get(),
-            );
-            let offset = against.used.min(counted);
+            let mut legs = RoundTripWindows::<T>::get(carried.chain, opposite)
+                .under_new_terms(now, rate, period);
+            let mut against =
+                ChainWindows::<T>::get(carried.chain, opposite).under_new_terms(now, rate, period);
+            // Only what legs of round trips counted there, and still there.
+            let offset = legs.used.min(against.used).min(counted);
             if offset != 0 {
+                legs.used = legs.used.saturating_sub(offset);
                 against.used = against.used.saturating_sub(offset);
+                RoundTripWindows::<T>::insert(carried.chain, opposite, legs);
                 ChainWindows::<T>::insert(carried.chain, opposite, against);
                 counted = counted.saturating_sub(offset);
             }
         }
         // A leg that the other direction took in full uses nothing of its own window.
         if counted != 0 {
-            ChainWindows::<T>::try_mutate(carried.chain, direction, |window| {
-                Self::admit(window, limits.chain_hourly, counted)
+            let used = ChainWindows::<T>::try_mutate(carried.chain, direction, |window| {
+                Self::admit(window, limits.chain_hourly, counted).map(|()| window.used)
             })?;
+            // What a leg of the other direction may take back: what legs of round trips
+            // added, never more than the chain's window holds. It is brought up to date
+            // whenever the chain's window is, at the same block and under the same rate,
+            // so both give back alike, and what other routes used stays in the chain's
+            // window out of its reach.
+            RoundTripWindows::<T>::mutate(carried.chain, direction, |window| {
+                let mut current = window.under_new_terms(now, rate, period);
+                if netted {
+                    current.used = current.used.saturating_add(counted);
+                }
+                current.used = current.used.min(used);
+                *window = current;
+            });
         }
         let [sold, bought] = carried.netuids;
         // A message that sells and buys on one subnet names it once.
