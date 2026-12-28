@@ -271,8 +271,7 @@ fn combine_sudo_modes(a: SudoOverrideMode, b: SudoOverrideMode) -> SudoOverrideM
 }
 
 fn is_direct_any_sudo_delegate(origin: &AccountId, sudo_key: &AccountId) -> bool {
-    use frame_support::traits::Contains;
-    HashedProxyPolicy::contains(&(sudo_key.clone(), origin.clone()))
+    compatible_authority(sudo_key, origin)
         && crate::pallet_proxy::Proxies::<Runtime>::get(sudo_key)
             .0
             .into_iter()
@@ -318,7 +317,7 @@ fn classify_sudo_call_inner(
     pq_outer_kind: PqOuterSignerKind,
     outer_signer: &AccountId,
 ) -> SudoOverrideMode {
-    use frame_support::traits::{Contains, InstanceFilter, ReservableCurrency};
+    use frame_support::traits::{InstanceFilter, ReservableCurrency};
     use sp_runtime::traits::Hash;
 
     if depth >= MAX_SUDO_WRAPPER_DEPTH {
@@ -357,7 +356,7 @@ fn classify_sudo_call_inner(
             let crate::Address::Id(real_id) = real else {
                 return SudoOverrideMode::None;
             };
-            if !HashedProxyPolicy::contains(&(real_id.clone(), origin.clone())) {
+            if !compatible_authority(real_id, origin) {
                 return SudoOverrideMode::None;
             }
             let Some(def) = crate::pallet_proxy::Proxies::<Runtime>::get(real_id)
@@ -397,7 +396,7 @@ fn classify_sudo_call_inner(
             if delegate_id != origin {
                 return SudoOverrideMode::None;
             }
-            if !HashedProxyPolicy::contains(&(real_id.clone(), delegate_id.clone()))
+            if !compatible_authority(real_id, delegate_id)
                 || !<HashedProxyPolicy as crate::pallet_proxy::ProxyAccountPolicy<AccountId>>::allows_announced_execution(real_id, delegate_id)
             {
                 return SudoOverrideMode::None;
@@ -2788,14 +2787,19 @@ fn authority_satisfies_scheme(_: subtensor_hashed::Scheme, authority: &AccountId
     )
 }
 
-/// Prevent weaker delegates from bypassing a protected account's policy.
+/// PQ accounts may grant and execute classical proxy delegates.
+/// Sudo-override classification and protected pure-proxy freeze recovery still
+/// use `compatible_authority`.
 pub struct HashedProxyPolicy;
 impl frame_support::traits::Contains<(AccountId, AccountId)> for HashedProxyPolicy {
-    fn contains((real, delegate): &(AccountId, AccountId)) -> bool {
-        compatible_authority(real, delegate)
+    fn contains((_real, _delegate): &(AccountId, AccountId)) -> bool {
+        true
     }
 }
 impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
+    fn allows_fee_sponsorship(real: &AccountId, delegate: &AccountId) -> bool {
+        compatible_authority(real, delegate)
+    }
     fn allows_announced_execution(real: &AccountId, delegate: &AccountId) -> bool {
         if !pallet_pq_keys::EcFrozen::<Runtime>::get() {
             return true;

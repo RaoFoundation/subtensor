@@ -593,15 +593,8 @@ fn every_metadata_call_has_explicit_envelope_and_dispatch_coverage() {
                                 Err(sp_runtime::DispatchError::Other("PqParentRequired")),
                                 Ok(()),
                             )),
-                            "Proxy.add_proxy" | "Proxy.create_pure" => Some((
+                            "Proxy.create_pure" => Some((
                                 Ok(()),
-                                Err(
-                                    crate::pallet_proxy::Error::<Runtime>::AccountPolicyViolation
-                                        .into(),
-                                ),
-                            )),
-                            "Proxy.set_real_pays_fee" => Some((
-                                Err(crate::pallet_proxy::Error::<Runtime>::NotProxy.into()),
                                 Err(
                                     crate::pallet_proxy::Error::<Runtime>::AccountPolicyViolation
                                         .into(),

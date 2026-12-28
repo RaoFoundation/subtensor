@@ -72,6 +72,14 @@ pub trait ProxyAccountPolicy<AccountId>:
         true
     }
 
+    /// Whether `real` may sponsor `delegate`'s proxy fees.
+    fn allows_fee_sponsorship(real: &AccountId, delegate: &AccountId) -> bool
+    where
+        AccountId: Clone,
+    {
+        Self::contains(&(real.clone(), delegate.clone()))
+    }
+
     fn requires_protection(_account: &AccountId) -> bool {
         false
     }
@@ -1469,6 +1477,6 @@ impl<T: Config> Pallet<T> {
     /// A real account sponsors its opted-in delegate while that delegate remains eligible.
     pub fn is_real_pays_fee(real: &T::AccountId, delegate: &T::AccountId) -> bool {
         RealPaysFee::<T>::contains_key(real, delegate)
-            && T::AccountPolicy::contains(&(real.clone(), delegate.clone()))
+            && T::AccountPolicy::allows_fee_sponsorship(real, delegate)
     }
 }

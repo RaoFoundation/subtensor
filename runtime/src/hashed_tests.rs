@@ -564,22 +564,10 @@ fn recipient_checks_preserve_restricted_proxy_permissions_and_atomicity() {
 }
 
 #[test]
-fn hashed_accounts_only_accept_hashed_proxy_delegates() {
+fn hashed_accounts_accept_classical_proxy_delegates() {
     ext().execute_with(|| {
         setup();
         let delegate = AccountId::from(pair(30).public());
-        frame_support::assert_noop!(
-            Proxy::add_proxy_delegate(&account(), delegate.clone(), ProxyType::Any, 0),
-            pallet_proxy::Error::<Runtime>::AccountPolicyViolation
-        );
-        pallet_hashed_accounts::Accounts::<Runtime>::insert(
-            &delegate,
-            pallet_hashed_accounts::AccountRecord {
-                descriptor: descriptor().into(),
-                generation: 0,
-                commitment: descriptor().initial_commitment,
-            },
-        );
         frame_support::assert_ok!(Proxy::add_proxy_delegate(
             &account(),
             delegate.clone(),
@@ -587,9 +575,6 @@ fn hashed_accounts_only_accept_hashed_proxy_delegates() {
             0,
         ));
         assert!(Proxy::find_proxy(&account(), &delegate, None).is_ok());
-        // Even a stale grant cannot authorize an unprotected delegate.
-        pallet_hashed_accounts::Accounts::<Runtime>::remove(&delegate);
-        assert!(Proxy::find_proxy(&account(), &delegate, None).is_err());
     });
 }
 
