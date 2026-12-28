@@ -125,7 +125,7 @@ jobs:
         run: |
           bash /tmp/ai-review-trusted/prefetch.sh
           mkdir -p /tmp/ai-review-result
-          cp /tmp/ai-review-context/pr-files.json /tmp/ai-review-result/
+          cp /tmp/ai-review-context/{pr-files,review-threads}.json /tmp/ai-review-result/
 
       - name: Decide what to review
         id: scope

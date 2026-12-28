@@ -218,6 +218,7 @@ for path in \
   ts-tests/configs/zombie_extended.json; do
   classify pallets/subtensor/src/lib.rs "$path"
   assert_value shield_12s true
+  assert_value shield_12s_reason "$path"
 done
 for path in \
   pallets/subtensor/src/staking/stake.rs \

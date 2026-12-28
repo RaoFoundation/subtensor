@@ -21,7 +21,10 @@ use sc_cli::Result;
 use serde_json::Value;
 use sp_storage::{well_known_keys::CODE, Storage};
 use sp_wasm_interface::HostFunctions;
-use std::{borrow::Cow, path::PathBuf};
+use std::{
+	borrow::Cow,
+	path::{Path, PathBuf},
+};
 
 /// When the runtime could not build the genesis storage.
 const ERROR_CANNOT_BUILD_GENESIS: &str = "The runtime returned \
@@ -59,6 +62,7 @@ impl GenesisStateHandler {
 	pub fn build_storage<HF: HostFunctions>(
 		&self,
 		json_patcher: Option<Box<dyn FnOnce(Value) -> Value + 'static>>,
+		wasm_cache: Option<&Path>,
 	) -> Result<Storage> {
 		match self {
 			GenesisStateHandler::ChainSpec(chain_spec, source) => match source {
@@ -68,7 +72,7 @@ impl GenesisStateHandler {
 						.top
 						.remove(CODE)
 						.ok_or("chain spec genesis does not contain code")?;
-					genesis_from_code::<HF>(code_bytes.as_slice(), preset, json_patcher)
+					genesis_from_code::<HF>(code_bytes.as_slice(), preset, json_patcher, wasm_cache)
 				},
 				SpecGenesisSource::SpecJson => chain_spec
 					.build_storage()
@@ -76,7 +80,7 @@ impl GenesisStateHandler {
 				SpecGenesisSource::None => Ok(Storage::default()),
 			},
 			GenesisStateHandler::Runtime(code_bytes, Some(preset)) =>
-				genesis_from_code::<HF>(code_bytes.as_slice(), preset, json_patcher),
+				genesis_from_code::<HF>(code_bytes.as_slice(), preset, json_patcher, wasm_cache),
 			GenesisStateHandler::Runtime(_, None) => Ok(Storage::default()),
 		}
 	}
@@ -111,12 +115,13 @@ fn genesis_from_code<EHF: HostFunctions>(
 	code: &[u8],
 	genesis_builder_preset: &String,
 	storage_patcher: Option<Box<dyn FnOnce(Value) -> Value>>,
+	wasm_cache: Option<&Path>,
 ) -> Result<Storage> {
 	let genesis_config_caller = GenesisConfigBuilderRuntimeCaller::<(
 		sp_io::SubstrateHostFunctions,
 		frame_benchmarking::benchmarking::HostFunctions,
 		EHF,
-	)>::new(code);
+	)>::with_cache_path(code, wasm_cache);
 
 	let mut preset_json = genesis_config_caller.get_named_preset(Some(genesis_builder_preset))?;
 	if let Some(patcher) = storage_patcher {

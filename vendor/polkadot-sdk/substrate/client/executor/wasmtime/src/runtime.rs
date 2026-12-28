@@ -219,7 +219,10 @@ directory = \"{cache_dir}\"
 ",
 		cache_dir = wasmtime_cache_root.display()
 	);
-	fs::write(&cache_config_path, config_content)
+	// Replace it at once: another process may read it just now.
+	let new_config_path = wasmtime_cache_root.join(format!("cache-config.{}", std::process::id()));
+	fs::write(&new_config_path, config_content)
+		.and_then(|()| fs::rename(&new_config_path, &cache_config_path))
 		.map_err(|err| format!("cannot write the cache config: {}", err))?;
 
 	config

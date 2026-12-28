@@ -25,6 +25,7 @@ The threads are the review's only memory:
 
 - **Fixed:** the next round answers "Fixed in `<commit>`" and closes the thread. It does the
   same with "Withdrawn" if an answer in the thread shows that the finding was wrong. If the
+  finding stays, it replies why, once per answer. If the
   problem comes back, it gets a new thread. If somebody reopens the thread, it counts again.
 - **Closed by somebody with write access:** that is a decision, with or without a reason.
   The problem is not reported again, unless it is `CRITICAL` or `HIGH`

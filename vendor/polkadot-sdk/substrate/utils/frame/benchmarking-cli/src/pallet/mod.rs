@@ -76,6 +76,9 @@ pub struct PalletCmd {
 	pub all: bool,
 
 	/// Select how many samples we should take across the variable components.
+	///
+	/// Storage accesses and the proof size are counted once per sample, so their slopes need at
+	/// least three.
 	#[arg(short, long, default_value_t = 50)]
 	pub steps: u32,
 
@@ -96,6 +99,14 @@ pub struct PalletCmd {
 	/// NOTE: Using this alone may give slower results, but will afford you maximum Wasm memory.
 	#[arg(long, default_value_t = 1)]
 	pub external_repeat: u32,
+
+	/// Stop repeating an input from the client once its repetitions took this long.
+	///
+	/// Together with a high `--external-repeat`, fast benchmarks get many samples and slow ones
+	/// few, without knowing in advance which are slow. The analyses in the printed summary expect
+	/// the same number of repetitions for every input.
+	#[arg(long, value_name = "MILLISECONDS", requires = "quiet")]
+	external_repeat_limit: Option<u64>,
 
 	/// Print the raw results in JSON format.
 	#[arg(long = "json")]
@@ -286,6 +297,25 @@ pub struct PalletCmd {
 	/// solo-chains) can disable proof recording to get more accurate results.
 	#[arg(long)]
 	disable_proof_recording: bool,
+
+	/// Write the results of the other benchmarks even if some fail.
+	///
+	/// The exit status is still an error. An output file then lacks the failed benchmarks, so do
+	/// not let it replace a `weights.rs` that is in use.
+	#[arg(long)]
+	partial_results: bool,
+
+	/// Keep the compiled runtime in this directory and reuse it from there.
+	///
+	/// Each process otherwise compiles the runtime again before it measures anything. The
+	/// directory holds native code: use one that nobody else can write to.
+	#[arg(long, value_name = "DIR")]
+	wasm_cache: Option<PathBuf>,
+
+	/// Share the selected benchmarks with all processes that are given the same empty directory:
+	/// each runs only those that no other one has taken yet.
+	#[arg(long, value_name = "DIR")]
+	shared_work: Option<PathBuf>,
 }
 
 /// How the genesis state for benchmarking should be built.
