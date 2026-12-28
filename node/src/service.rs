@@ -122,6 +122,8 @@ pub fn new_partial(
     >,
     ServiceError,
 > {
+    crate::purge_grandpa_rounds::ensure_not_interrupted(&config.database)?;
+
     let telemetry = config
         .telemetry_endpoints
         .clone()
