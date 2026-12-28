@@ -3756,6 +3756,13 @@ pub mod pallet {
     pub type PoolLiquidityTaxBps<T> =
         StorageValue<_, u16, ValueQuery, DefaultPoolLiquidityTaxBps<T>>;
 
+    /// TAO (in rao) at the bottom of every pool that the liquidity tax leaves alone
+    /// (default 0 = every pool pays the same fraction). The network total is unchanged: the
+    /// TAO above the exemption pays proportionally more. Root sets it via
+    /// `AdminUtils::sudo_set_pool_liquidity_tax_exemption`.
+    #[pallet::storage]
+    pub type PoolLiquidityTaxExemption<T> = StorageValue<_, u64, ValueQuery>;
+
     /// Accumulated per-block pool liquidity tax per subnet awaiting epoch or
     /// dissolution summary emission: `(start_block, tao_burned, alpha_recycled)`.
     #[pallet::storage]

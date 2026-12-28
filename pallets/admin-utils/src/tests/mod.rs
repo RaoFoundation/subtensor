@@ -6571,6 +6571,37 @@ fn sudo_set_flow_price_liquidity_k() {
 }
 
 #[test]
+fn sudo_set_pool_liquidity_tax_exemption() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(100);
+        assert_eq!(
+            pallet_subtensor::PoolLiquidityTaxExemption::<Test>::get(),
+            0
+        );
+        let value = 5_000_000_000_000u64;
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_set_pool_liquidity_tax_exemption(origin, value),
+                DispatchError::BadOrigin
+            );
+        }
+        for extreme in [0u64, u64::MAX, value] {
+            assert_ok!(AdminUtils::sudo_set_pool_liquidity_tax_exemption(
+                RuntimeOrigin::root(),
+                extreme
+            ));
+            assert_eq!(
+                pallet_subtensor::PoolLiquidityTaxExemption::<Test>::get(),
+                extreme
+            );
+        }
+        System::assert_last_event(RuntimeEvent::AdminUtils(
+            crate::Event::PoolLiquidityTaxExemptionSet { value },
+        ));
+    });
+}
+
+#[test]
 fn sudo_set_price_gate_enabled() {
     new_test_ext().execute_with(|| {
         System::set_block_number(100);

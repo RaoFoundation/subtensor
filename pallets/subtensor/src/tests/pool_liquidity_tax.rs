@@ -1,6 +1,6 @@
 //! Pool liquidity tax: per-block matched burn of SubnetTAO and SubnetAlphaIn.
 
-#![allow(clippy::arithmetic_side_effects)]
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 use frame_support::{assert_noop, assert_ok};
 use substrate_fixed::types::U64F64;
@@ -8,11 +8,12 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::mock::*;
 use crate::{
-    Error, Event, NetworksAdded, PendingPoolLiquidityTax, PoolLiquidityTaxBps, SubnetAlphaIn,
-    SubnetAlphaOut, SubnetMechanism, SubnetTAO, SubtokenEnabled, Tempo, TotalIssuance, TotalStake,
-    TotalTaoBurned,
+    Error, Event, NetworksAdded, PendingPoolLiquidityTax, PoolLiquidityTaxBps,
+    PoolLiquidityTaxExemption, SubnetAlphaIn, SubnetAlphaOut, SubnetMechanism, SubnetTAO,
+    SubtokenEnabled, Tempo, TotalIssuance, TotalStake, TotalTaoBurned,
     coinbase::pool_liquidity_tax::{
-        DEFAULT_POOL_LIQUIDITY_TAX_BPS, POOL_LIQUIDITY_TAX_FLOOR, matched_burns,
+        DEFAULT_POOL_LIQUIDITY_TAX_BPS, MAX_POOL_LIQUIDITY_TAX_BPS, POOL_LIQUIDITY_TAX_FLOOR,
+        effective_fraction_q64, marginal_fraction_q64, matched_burns,
     },
     staking::lending::BLOCKS_PER_YEAR,
 };
@@ -310,4 +311,151 @@ fn yearly_compound_is_near_eighteen_percent() {
             sp_core::U256::from(alpha0) * sp_core::U256::from(tao)
         );
     });
+}
+
+const TAO: u64 = 1_000_000_000;
+
+fn max_fraction() -> u128 {
+    SubtensorModule::pool_liquidity_tax_fraction_q64(MAX_POOL_LIQUIDITY_TAX_BPS)
+}
+
+/// TAO burned from each pool by one block of the tax, after funding pools 1.. with `taos`.
+fn burn_one_block(taos: &[u64], exemption: u64) -> Vec<u64> {
+    PoolLiquidityTaxExemption::<Test>::put(exemption * TAO);
+    let nets: Vec<NetUid> = (1u16..).map(NetUid::from).take(taos.len()).collect();
+    for (&net, &tao) in nets.iter().zip(taos) {
+        fund_pool(net, tao * TAO, tao * TAO * 50);
+    }
+    let prices: Vec<U64F64> = nets.iter().map(|&net| spot(net)).collect();
+    SubtensorModule::apply_pool_liquidity_tax();
+    for (&net, price) in nets.iter().zip(prices) {
+        assert_eq!(spot(net), price, "price moved in {net:?}");
+    }
+    nets.iter()
+        .zip(taos)
+        .map(|(&net, &tao)| tao * TAO - SubnetTAO::<Test>::get(net).to_u64())
+        .collect()
+}
+
+#[test]
+fn exemption_moves_the_burn_to_deep_pools_and_keeps_the_total() {
+    let pools = [400, 2_400, 6_000, 34_000, 195_000];
+    let run = |exemption| {
+        new_test_ext(1).execute_with(|| {
+            assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(TAX_MATH_BPS));
+            burn_one_block(&pools, exemption)
+        })
+    };
+    let flat = run(0);
+    let progressive = run(5_000);
+
+    // Same total, up to one rounded rao per pool and side.
+    let sum = |burns: &[u64]| burns.iter().sum::<u64>();
+    assert!(
+        sum(&flat).abs_diff(sum(&progressive)) <= 200,
+        "{flat:?} {progressive:?}"
+    );
+
+    // Pools inside the exemption keep everything; above it the rate rises with depth.
+    assert_eq!(&progressive[..2], &[0, 0]);
+    let rates: Vec<f64> = progressive
+        .iter()
+        .zip(pools)
+        .map(|(&burn, tao)| burn as f64 / (tao * TAO) as f64)
+        .collect();
+    assert!(rates[2] < rates[3] && rates[3] < rates[4]);
+    // m * (1 - exemption / tao) for a common m.
+    let marginal = |i: usize| rates[i] / (1.0 - 5_000.0 / pools[i] as f64);
+    assert!((marginal(2) / marginal(4) - 1.0).abs() < 1e-4);
+    assert!((marginal(3) / marginal(4) - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn zero_exemption_is_the_flat_tax_bit_for_bit() {
+    let f = SubtensorModule::pool_liquidity_tax_fraction_q64(TAX_MATH_BPS);
+    assert_eq!(effective_fraction_q64(f, 123 * TAO, 0), f);
+    let reserves = [400 * TAO, 195_000 * TAO];
+    assert_eq!(
+        marginal_fraction_q64(f, max_fraction(), 0, reserves.into_iter()),
+        f
+    );
+}
+
+#[test]
+fn rate_has_no_step_at_the_exemption() {
+    let f = SubtensorModule::pool_liquidity_tax_fraction_q64(TAX_MATH_BPS);
+    let exemption = 5_000 * TAO;
+    let burn = |tao: u64| {
+        let marginal = marginal_fraction_q64(
+            f,
+            max_fraction(),
+            exemption,
+            [tao, 195_000 * TAO, 34_000 * TAO].into_iter(),
+        );
+        matched_burns(
+            tao,
+            tao,
+            effective_fraction_q64(marginal, tao, exemption),
+            POOL_LIQUIDITY_TAX_FLOOR,
+        )
+        .0
+    };
+    assert_eq!(burn(exemption - 1), 0);
+    assert_eq!(burn(exemption), 0);
+    // One TAO over the line pays on that TAO only.
+    assert!(burn(exemption + TAO) <= 100);
+    let mut previous = 0;
+    for tao in (5_000..60_000).step_by(1_000) {
+        let now = burn(tao * TAO);
+        assert!(now >= previous);
+        previous = now;
+    }
+}
+
+#[test]
+fn marginal_rate_is_bounded_when_few_pools_exceed_the_exemption() {
+    let f = SubtensorModule::pool_liquidity_tax_fraction_q64(TAX_MATH_BPS);
+    let max = max_fraction();
+    let exemption = 5_000 * TAO;
+    // Barely anything is taxable, so matching the flat total would take an absurd rate.
+    let reserves = [5_001 * TAO, 4_000 * TAO, 4_000 * TAO];
+    let marginal = marginal_fraction_q64(f, max_fraction(), exemption, reserves.into_iter());
+    assert_eq!(marginal, max);
+    assert!(effective_fraction_q64(marginal, 5_001 * TAO, exemption) < max / 1_000);
+    // Nothing taxable, nothing burned; no overflow at the type limits.
+    assert_eq!(
+        marginal_fraction_q64(f, max_fraction(), u64::MAX, reserves.into_iter()),
+        0
+    );
+    assert_eq!(
+        marginal_fraction_q64(f, max_fraction(), exemption, core::iter::empty()),
+        0
+    );
+    let full = [u64::MAX; 160];
+    assert_eq!(
+        marginal_fraction_q64(max, max_fraction(), 0, full.into_iter()),
+        max
+    );
+    assert_eq!(effective_fraction_q64(max, u64::MAX, 1), max - 1);
+}
+
+#[test]
+fn exemption_leaves_every_pool_alone_when_none_exceeds_it() {
+    new_test_ext(1).execute_with(|| {
+        assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(TAX_MATH_BPS));
+        assert_eq!(burn_one_block(&[400, 4_999], 5_000), vec![0, 0]);
+    });
+}
+
+#[test]
+fn root_reserve_does_not_enter_the_progressive_total() {
+    let run = |root_tao: u64| {
+        new_test_ext(1).execute_with(|| {
+            assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(TAX_MATH_BPS));
+            NetworksAdded::<Test>::insert(NetUid::ROOT, true);
+            SubnetTAO::<Test>::insert(NetUid::ROOT, TaoBalance::from(root_tao * TAO));
+            burn_one_block(&[6_000, 195_000], 5_000)
+        })
+    };
+    assert_eq!(run(0), run(5_700_000));
 }

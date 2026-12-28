@@ -11,6 +11,14 @@
 //! Nothing is paid to anyone. Reserves never fall below [`POOL_LIQUIDITY_TAX_FLOOR`]
 //! (the production swap minimum).
 //!
+//! [`crate::PoolLiquidityTaxExemption`] (default 0) leaves the first part of every pool
+//! untaxed and spreads the same total burn over the TAO above it. Losing depth costs a
+//! shallow pool more than a deep one: the price impact of a trade of size `q` grows
+//! like `q / tao`, so burning one TAO adds about `q / tao^2` to it. A pool pays
+//! `m * (1 - exemption / tao)` a year, where `m` is the rate that keeps the network total
+//! equal to the flat tax. The effective rate rises smoothly with depth, with no step at
+//! the exemption, and price stays unchanged in every pool.
+//!
 //! Rounding: the per-block fraction is computed from
 //! `f = 1 - (1 - r)^(1/BLOCKS_PER_YEAR)` in Q64 and rounded **up** by one ULP so
 //! the year is not short of the target. Per-reserve burns round **down**, then
@@ -90,7 +98,23 @@ impl<T: Config> Pallet<T> {
         let floor = POOL_LIQUIDITY_TAX_FLOOR;
         let current_block = Self::get_current_block_as_u64();
         let netuids = Self::get_all_subnet_netuids();
-        weight.saturating_accrue(T::DbWeight::get().reads(1));
+        // The netuid list and the exemption.
+        weight.saturating_accrue(T::DbWeight::get().reads(2));
+        let exemption = PoolLiquidityTaxExemption::<T>::get();
+        let marginal_q64 = if exemption == 0 {
+            f_q64
+        } else {
+            weight.saturating_accrue(T::DbWeight::get().reads(netuids.len() as u64));
+            marginal_fraction_q64(
+                f_q64,
+                Self::pool_liquidity_tax_fraction_q64(MAX_POOL_LIQUIDITY_TAX_BPS),
+                exemption,
+                netuids
+                    .iter()
+                    .filter(|netuid| !netuid.is_root())
+                    .map(|&netuid| SubnetTAO::<T>::get(netuid).to_u64()),
+            )
+        };
         for netuid in netuids {
             // SubnetTAO + SubnetAlphaIn reads happen inside; count the mechanism/root skip
             // cheaply here.
@@ -98,7 +122,9 @@ impl<T: Config> Pallet<T> {
             if netuid.is_root() {
                 continue;
             }
-            if let Some((tao, alpha)) = Self::tax_subnet_pool(netuid, f_q64, floor) {
+            if let Some((tao, alpha)) =
+                Self::tax_subnet_pool(netuid, marginal_q64, exemption, floor)
+            {
                 // Account + reserves + issuance/stake + alpha-out/asset + pending accumulator.
                 weight.saturating_accrue(T::DbWeight::get().reads_writes(7, 7));
                 PendingPoolLiquidityTax::<T>::mutate(netuid, |slot| match slot {
@@ -134,10 +160,12 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Burns a matched fraction of the reserves of `netuid`. Returns amounts burned.
+    /// Burns a matched fraction of the reserves of `netuid`: `marginal_q64` of the TAO above
+    /// `exemption`, and the same share of the alpha. Returns amounts burned.
     fn tax_subnet_pool(
         netuid: NetUid,
-        f_q64: u128,
+        marginal_q64: u128,
+        exemption: u64,
         floor: u64,
     ) -> Option<(TaoBalance, AlphaBalance)> {
         let tao = SubnetTAO::<T>::get(netuid).to_u64();
@@ -145,6 +173,7 @@ impl<T: Config> Pallet<T> {
         if tao <= floor || alpha <= floor {
             return None;
         }
+        let f_q64 = effective_fraction_q64(marginal_q64, tao, exemption);
         let (mut burn_tao, mut burn_alpha) = matched_burns(tao, alpha, f_q64, floor);
         if burn_tao == 0 || burn_alpha == 0 {
             return None;
@@ -178,6 +207,43 @@ impl<T: Config> Pallet<T> {
 
         Some((tao_bal, alpha_bal))
     }
+}
+
+/// Per-block fraction of the TAO above `exemption` that burns as much in total as `f_q64`
+/// of every reserve: `f * sum(tao) / sum(tao - exemption)`.
+///
+/// At most `max_q64`. When so few pools exceed the exemption that this limit binds, less than the flat total is burned. Zero when no pool
+/// exceeds it.
+pub(crate) fn marginal_fraction_q64(
+    f_q64: u128,
+    max_q64: u128,
+    exemption: u64,
+    reserves: impl Iterator<Item = u64>,
+) -> u128 {
+    let (total, taxable) = reserves.fold((0u128, 0u128), |(total, taxable), tao| {
+        (
+            total.saturating_add(u128::from(tao)),
+            taxable.saturating_add(u128::from(tao.saturating_sub(exemption))),
+        )
+    });
+    U256::from(f_q64)
+        .saturating_mul(U256::from(total))
+        .checked_div(U256::from(taxable))
+        .unwrap_or_default()
+        .min(U256::from(max_q64))
+        .low_u128()
+}
+
+/// Fraction of the whole reserve that equals `marginal_q64` of the part above `exemption`.
+pub(crate) fn effective_fraction_q64(marginal_q64: u128, tao: u64, exemption: u64) -> u128 {
+    if exemption == 0 {
+        return marginal_q64;
+    }
+    U256::from(marginal_q64)
+        .saturating_mul(U256::from(tao.saturating_sub(exemption)))
+        .checked_div(U256::from(tao))
+        .unwrap_or_default()
+        .low_u128()
 }
 
 /// Burns of `tao` and `alpha` at fraction `f_q64`, each leaving at least `floor`,
