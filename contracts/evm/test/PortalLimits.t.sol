@@ -566,6 +566,74 @@ contract PortalLimitsTest is Fixture {
         assertEq(mostNow, 0);
     }
 
+    // ---------------------------------------------------------------- refunds after a rate cut
+
+    /// The hub's chain window, modelled with the same algorithm in seconds. The hub never
+    /// counts a deposit that it refunds, so the model holds only the deposits it settles.
+    RateLimit.Window internal hubModel;
+
+    function hubSettles(uint64 hourly, uint64 amount) internal {
+        RateLimit.consumeUnder(hubModel, hourly, 1 hours, amount);
+    }
+
+    /// The portal is never looser than the hub on the same deposits.
+    function assertNoLooserThanTheHub(uint64 hourly) internal view {
+        (, uint256 portalMost) = portal.depositBounds(toTao(bob));
+        uint256 hubMost = RateLimit.availableUnder(hubModel, hourly, 1 hours, block.timestamp);
+        if (hubMost > 2_000 * DOLLAR) hubMost = 2_000 * DOLLAR;
+        assertLe(portalMost, hubMost, "the portal admits what the hub refunds");
+    }
+
+    /// A deposit drained at 5,000 an hour; the rate fell to 1,000 before its refund
+    /// arrived. The refund frees no more than the window still counts of it.
+    function test_ARefundAfterALowerRateFreesNoMoreThanTheWindowCounts() public {
+        uint64 a = deposit(alice, 2_000 * USDC, toTao(alice));
+        skip(300);
+        deposit(bob, 2_000 * USDC, toTao(bob));
+        deposit(bob, 1_000 * USDC, toTao(bob));
+        hubSettles(5_000 * DOLLAR, 2_000 * DOLLAR);
+        hubSettles(5_000 * DOLLAR, 1_000 * DOLLAR);
+        setLimits(dollars(50_000, 2_000, 1_000, 2_000));
+        skip(300);
+        refundOrder(a, alice, 2_000 * DOLLAR);
+        assertNoLooserThanTheHub(1_000 * DOLLAR);
+        skip(6_900);
+        assertNoLooserThanTheHub(1_000 * DOLLAR);
+    }
+
+    /// As above, with a deposit after the cut and before the refund: the window no longer
+    /// holds the rate that it drained at when the refunded deposit was new.
+    function test_ARefundAfterALowerRateAndANewerDepositFreesNoMoreThanTheWindowCounts() public {
+        uint64 a = deposit(alice, 2_000 * USDC, toTao(alice));
+        skip(1_200);
+        deposit(bob, 1_000 * USDC, toTao(bob));
+        hubSettles(5_000 * DOLLAR, 1_000 * DOLLAR);
+        setLimits(dollars(50_000, 2_000, 2_000, 2_000));
+        skip(100);
+        deposit(bob, 500 * USDC, toTao(bob));
+        hubSettles(2_000 * DOLLAR, 500 * DOLLAR);
+        skip(100);
+        refundOrder(a, alice, 2_000 * DOLLAR);
+        assertNoLooserThanTheHub(2_000 * DOLLAR);
+        skip(1_800);
+        assertNoLooserThanTheHub(2_000 * DOLLAR);
+    }
+
+    /// A refund of a deposit made before the window last emptied frees nothing: the refill
+    /// gave all of it back already.
+    function test_ARefundOfADepositFromBeforeTheWindowEmptiedFreesNothing() public {
+        uint64 a = deposit(alice, 2_000 * USDC, toTao(alice));
+        skip(2 hours);
+        deposit(bob, 2_000 * USDC, toTao(bob));
+        hubSettles(5_000 * DOLLAR, 2_000 * DOLLAR);
+        // The rate fell so far that the refill since the old deposit seems small.
+        setLimits(dollars(50_000, 2_000, 500, 2_000));
+        refundOrder(a, alice, 2_000 * DOLLAR);
+        assertNoLooserThanTheHub(500 * DOLLAR);
+        skip(2 hours);
+        assertNoLooserThanTheHub(500 * DOLLAR);
+    }
+
     // ---------------------------------------------------------------- reserved
 
     function test_TheMessageOfWrappedGammaIsReservedAndRefused() public {

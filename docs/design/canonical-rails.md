@@ -580,7 +580,9 @@ Nothing of the rails runs in Bittensor's EVM. **On each spoke:**
   above what the portal owes is surplus: anyone sends it to the hub with
   `Vault.reportInterest()`, as an order of the portal itself to `TO_INTEREST`, less one
   dollar of margin and at most one message's limit. The portal then owes it to the hub,
-  so it is not sent twice; a refund makes it surplus again.
+  so it is not sent twice; a refund makes it surplus again. A report waits at least
+  `interestCooldown` (one hour; the owner sets it) after the last one, so a hub that
+  keeps refunding it costs the relayer one answer an hour at most.
 - `Portal` (UUPS, upgradeable). It holds no stablecoin and no tokens, and it takes no
   approvals. It numbers the orders, sends them, and carries out the hub's answers.
   Each answer is carried out one time. It takes an order only while it holds an order
@@ -731,7 +733,12 @@ check protects the payer from a refund, and is not what bounds a loss.
 - **A window.** An hourly rate is a window that refills linearly (`RateWindow`): what
   a message uses of it comes back evenly over one hour. When root changes a rate, a
   window keeps what it has admitted and gives it back at the slower of the two rates
-  until its next message. So a lower rate holds from the block that sets it.
+  until its next message. So a lower rate holds from the block that sets it. When the
+  hub refunds a deposit, the portal's copy gives back only what its window may still
+  count of it: the time since its last use refills at the slower rate, the time before
+  at the highest rate the window held since it was last empty, and a deposit from
+  before the window was last empty gives back nothing (`RateLimit.restoreUnder`). So
+  the portal is never looser than the hub, which never counted the deposit.
 - **What a message that does not fit does.** An order is refunded in full. A payment
   from Bittensor fails, and nothing moves.
 - **The portal's copy.** `set_bridge_limits` also queues a message for each portal of

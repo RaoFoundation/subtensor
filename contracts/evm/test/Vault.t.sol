@@ -152,6 +152,41 @@ contract VaultTest is Fixture {
         assertEq(vault.surplus(), 10 * UNIT);
     }
 
+    /// A refunded report is surplus again, but anyone may send it again only after the
+    /// cooldown: a hub that keeps refusing it costs the relayer one answer an hour at most.
+    function test_AReportOfInterestWaitsForTheCooldown() public {
+        deposit(alice, 1_000 * USDC, toTao(alice));
+        usds.mint(address(this), 10 * ONE_USDS);
+        usds.approve(address(psm), 10 * ONE_USDS);
+        psm.swapExactIn(address(usds), address(susds), 10 * ONE_USDS, 0, address(vault), 0);
+        assertEq(vault.interestCooldown(), 1 hours);
+        uint64 nonce = vault.reportInterest();
+        refundOrder(nonce, address(portal), 9 * UNIT);
+        uint256 at = block.timestamp + 1 hours;
+        vm.expectRevert(abi.encodeWithSelector(Vault.TooSoon.selector, at));
+        vm.prank(bob);
+        vault.reportInterest();
+        skip(1 hours - 1);
+        vm.expectRevert(abi.encodeWithSelector(Vault.TooSoon.selector, at));
+        vault.reportInterest();
+        skip(1);
+        nonce = vault.reportInterest();
+        assertEq(lastOrder().nonce, nonce);
+        assertEq(lastOrder().amount, 9 * UNIT);
+
+        // Only the owner moves the cooldown.
+        vm.expectRevert(Vault.OnlyOwner.selector);
+        vault.setInterestCooldown(0);
+        refundOrder(nonce, address(portal), 9 * UNIT);
+        timelocked(address(vault), abi.encodeCall(vault.setInterestCooldown, (3 days)));
+        assertEq(vault.interestCooldown(), 3 days);
+        // The timelock's two days passed since the last report: not three.
+        vm.expectPartialRevert(Vault.TooSoon.selector);
+        vault.reportInterest();
+        skip(1 days);
+        vault.reportInterest();
+    }
+
     function test_InterestBelowTheLeastDepositWaits() public {
         deposit(alice, 1_000 * USDC, toTao(alice));
         Wire.Limits memory limits = portal.limits();

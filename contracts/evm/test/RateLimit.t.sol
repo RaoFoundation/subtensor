@@ -130,7 +130,7 @@ contract RateLimitTest is Test {
         assertEq(limiter.availableUnder(5_000, 100), 4_300);
         limiter.consumeUnder(5_000, 100, 4_300);
         assertEq(limiter.availableUnder(5_000, 100), 0);
-        (uint128 limit, uint128 used,,) = limiter.window();
+        (uint128 limit, uint128 used,,,,) = limiter.window();
         assertEq(limit, 5_000);
         assertEq(used, 5_000);
     }
@@ -238,6 +238,36 @@ contract RateLimitTest is Test {
             uint256 over = limiter.available() + 1;
             vm.expectRevert(abi.encodeWithSelector(RateLimit.RateLimited.selector, over, over - 1));
             limiter.consume(over);
+        }
+    }
+
+    /// A window that counted a use and gives it back later, whatever the terms did in
+    /// between, never admits more than a window that never counted it: the hub's, which
+    /// never counts a deposit that it refunds.
+    function testFuzz_ARefundNeverFreesMoreThanTheUseStillHolds(
+        uint64 first,
+        uint64[8] memory limits,
+        uint256[8] memory amounts,
+        uint16[8] memory waits,
+        uint8 refundAt
+    ) public {
+        RateLimitHarness portal = new RateLimitHarness();
+        RateLimitHarness hub = new RateLimitHarness();
+        uint256 start = vm.getBlockTimestamp();
+        uint256 use = bound(first, 0, 1e18);
+        portal.consumeUnder(uint128(use), 100, use);
+        uint256 refund = bound(refundAt, 0, limits.length - 1);
+        for (uint256 i = 0; i < limits.length; ++i) {
+            uint128 limit = uint128(bound(limits[i], 0, 1e18));
+            skip(bound(waits[i], 0, 60));
+            uint256 room = portal.availableUnder(limit, 100);
+            uint256 hubRoom = hub.availableUnder(limit, 100);
+            if (hubRoom < room) room = hubRoom;
+            uint256 amount = bound(amounts[i], 0, room);
+            portal.consumeUnder(limit, 100, amount);
+            hub.consumeUnder(limit, 100, amount);
+            if (i == refund) portal.restoreUnder(limit, 100, use, start);
+            assertLe(portal.availableUnder(limit, 100), hub.availableUnder(limit, 100));
         }
     }
 }

@@ -165,6 +165,16 @@ cd contracts/evm
 forge script script/DeploySpoke.s.sol:DeploySpoke --rpc-url $RPC --broadcast
 ```
 
+Then, before the first deposit, seed the new vault with a little sUSDS: transfer about
+one dollar's worth of sUSDS to the vault's address. The PSM rounds each swap by a few
+wei, so without a seed the vault can hold a billionth of a dollar less than the portal
+owes right after the first deposit, and the last payment of it waits a few seconds for
+sUSDS to earn the difference. The seed stays in the vault: `reportInterest` leaves
+one dollar of the surplus, and an owner's `sweepSurplus` should keep as much.
+
+The vault reports interest at most once per `interestCooldown` (one hour). The owner
+can change it with `Vault.setInterestCooldown`.
+
 ## What to watch
 
 - The relayer's balance on Base.

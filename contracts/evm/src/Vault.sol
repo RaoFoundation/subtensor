@@ -68,6 +68,13 @@ contract Vault is ReentrancyGuard {
     address public defaultPayout;
     /// @notice The stablecoin that each recipient chose for its payments.
     mapping(address recipient => address token) public payoutToken;
+    /// @notice The least time between two reports of interest, in seconds. Anyone may
+    /// report, and a report that the hub refunds is surplus again: the cooldown bounds what
+    /// a hub that keeps refusing costs the relayer that delivers its answers. The owner
+    /// sets it.
+    uint64 public interestCooldown = 1 hours;
+    /// @notice When interest was last reported.
+    uint64 public lastInterestReport;
 
     event Deposited(address indexed payer, address token, uint256 amount, uint64 indexed nonce);
     event Released(address indexed to, address token, uint256 amount);
@@ -79,6 +86,7 @@ contract Vault is ReentrancyGuard {
     event PayoutTokenSet(address indexed recipient, address token);
     event SurplusSwept(address indexed to, address token, uint256 dollars);
     event InterestReported(uint256 dollars, uint64 indexed nonce);
+    event InterestCooldownSet(uint64 cooldown);
 
     error OnlyOwner();
     error OnlyPortal();
@@ -91,6 +99,9 @@ contract Vault is ReentrancyGuard {
     error NoSurplus();
     /// @notice `token` refuses to pay `to`, and `to` chose no other coin.
     error Refused(address token, address to);
+    /// @notice Interest was reported less than `interestCooldown` ago: the next report can
+    /// go at `at`.
+    error TooSoon(uint256 at);
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert OnlyOwner();
@@ -342,7 +353,8 @@ contract Vault is ReentrancyGuard {
     /// `TO_INTEREST`: the hub mints it as tUSD into the protocol's liquidity in its pool.
     /// The portal then owes it to the hub, so that no second call sends it again. If the
     /// hub refunds it, it is surplus again. Anyone may call this, once the surplus is at
-    /// least the chain's least deposit.
+    /// least the chain's least deposit, and no sooner than `interestCooldown` after the last
+    /// report.
     function reportInterest() external nonReentrant returns (uint64 nonce) {
         uint256 extra = surplus();
         if (extra <= INTEREST_MARGIN) revert NoSurplus();
@@ -352,6 +364,9 @@ contract Vault is ReentrancyGuard {
         // dust would take an order slot and the relayer's gas for next to nothing.
         if (dollars < limits.minDeposit) revert NoSurplus();
         if (dollars > limits.perMessage) dollars = limits.perMessage;
+        uint256 at = uint256(lastInterestReport) + interestCooldown;
+        if (block.timestamp < at) revert TooSoon(at);
+        lastInterestReport = SafeCast.toUint64(block.timestamp);
         nonce = portal.deposited(
             address(portal),
             0,
@@ -382,6 +397,12 @@ contract Vault is ReentrancyGuard {
     function setGuardian(address guardian_) external onlyOwner {
         guardian = guardian_;
         emit GuardianSet(guardian_);
+    }
+
+    /// @notice Sets `interestCooldown`. Only the owner.
+    function setInterestCooldown(uint64 cooldown) external onlyOwner {
+        interestCooldown = cooldown;
+        emit InterestCooldownSet(cooldown);
     }
 
     /// @notice Stops releases. The guardian or the owner.

@@ -8,11 +8,17 @@ import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 /// `period` seconds: an empty window is full again after `period`. The hub runs the same
 /// algorithm over blocks (`RateWindow` in the subtensor repository).
 library RateLimit {
+    /// @param peak For a window whose terms change (`consumeUnder`): the highest limit
+    /// that it held since `emptiedAt`, before the one it holds now. No part of that time
+    /// gave back faster than the higher of the two.
+    /// @param emptiedAt When `consumeUnder` or `restoreUnder` last found nothing in use.
     struct Window {
         uint128 limit;
         uint128 used;
         uint64 period;
         uint64 updatedAt;
+        uint64 peak;
+        uint64 emptiedAt;
     }
 
     error RateLimited(uint256 amount, uint256 available);
@@ -59,38 +65,59 @@ library RateLimit {
     /// two rates for the whole time since the last use. So the window never admits more
     /// than the old terms or the new ones allow, whenever the change was, and a lower
     /// limit holds from the moment it is set. The hub's windows do the same
-    /// (`RateWindow::under_new_terms`).
+    /// (`RateWindow::under_new_terms`). External, so that its code is not in each
+    /// contract that uses it.
     function consumeUnder(Window storage window, uint128 limit, uint64 period, uint256 amount)
-        internal
+        external
     {
         uint256 used = _usedUnder(window, limit, period, block.timestamp);
         uint256 available = limit > used ? limit - used : 0;
         if (amount > available) revert RateLimited(amount, available);
-        window.limit = limit;
-        window.period = period;
+        _setTerms(window, limit, period, used);
         window.used = SafeCast.toUint128(used + amount);
-        window.updatedAt = SafeCast.toUint64(block.timestamp);
     }
 
-    /// @notice Gives back `amount` that the window counted at time `since` and that did
+    /// @notice Gives back `amount` that `consumeUnder` counted at time `since` and that did
     /// not count after all, under `limit` and `period`, which may have changed since. Only
-    /// what of it the window still counts: the refill since `since`, at the slower of the
-    /// old and the new rates, has given some or all of it back already. So a late refund
-    /// does not free what newer use took, and the window never holds less than it should.
+    /// what of it the window may still count: the refill since `since` has given some or
+    /// all of it back already. Since the last use the window gave back at the slower of
+    /// its limit and `limit`. Before, from `since` on, no part of the time gave back faster
+    /// than the highest limit that the window held since it was last empty, and that rate
+    /// is taken. If the window was empty after `since`, nothing of it is left. So a late
+    /// refund does not free what newer use took, and the window never holds less than it
+    /// should. External, as `consumeUnder`.
     function restoreUnder(
         Window storage window,
         uint128 limit,
         uint64 period,
         uint256 amount,
         uint256 since
-    ) internal {
+    ) external {
+        uint256 back = 0;
+        if (since >= window.emptiedAt && period != 0) {
+            uint256 last = since > window.updatedAt ? since : window.updatedAt;
+            uint256 fastest = window.peak > window.limit ? window.peak : window.limit;
+            uint256 slower = limit < window.limit ? limit : window.limit;
+            uint256 refilled =
+                (fastest * (last - since) + slower * (block.timestamp - last)) / period;
+            back = amount > refilled ? amount - refilled : 0;
+        }
         uint256 used = _usedUnder(window, limit, period, block.timestamp);
-        uint256 rate = limit < window.limit ? limit : window.limit;
-        uint256 refilled = period == 0 ? amount : rate * (block.timestamp - since) / period;
-        uint256 back = amount > refilled ? amount - refilled : 0;
+        _setTerms(window, limit, period, used);
+        window.used = SafeCast.toUint128(used > back ? used - back : 0);
+    }
+
+    /// @dev Stores `limit` and `period` from now on, for a window that holds `used` now:
+    /// the limit that it held joins `peak`, and a window that holds nothing starts afresh.
+    function _setTerms(Window storage window, uint128 limit, uint64 period, uint256 used) private {
+        if (used == 0) {
+            window.peak = 0;
+            window.emptiedAt = SafeCast.toUint64(block.timestamp);
+        } else if (window.limit > window.peak) {
+            window.peak = SafeCast.toUint64(window.limit);
+        }
         window.limit = limit;
         window.period = period;
-        window.used = SafeCast.toUint128(used > back ? used - back : 0);
         window.updatedAt = SafeCast.toUint64(block.timestamp);
     }
 
