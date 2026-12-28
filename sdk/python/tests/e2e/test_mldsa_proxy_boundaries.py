@@ -376,9 +376,7 @@ async def test_ms_classical_delegation_matches_the_account_policy(code):
                 real=owner.ss58_address,
                 force_proxy_type="Any",
                 call=await client.compose(
-                    bt.calls.Balances.transfer_keep_alive(
-                        dest=recipient.ss58_address, value=10**9
-                    )
+                    bt.calls.Balances.transfer_keep_alive(dest=recipient.ss58_address, value=10**9)
                 ),
             ),
             delegate,

@@ -2761,7 +2761,7 @@ fn deposit_guarded_proxied_shield_enforces_era_cap_and_ciphertext_parse() {
     );
 }
 
-fn revoke_incompatible_proxies(account: &AccountId) {
+pub(crate) fn revoke_incompatible_proxies(account: &AccountId) {
     let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
     for def in proxies {
         if !compatible_authority(account, &def.delegate) {

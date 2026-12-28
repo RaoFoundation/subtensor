@@ -1324,12 +1324,14 @@ fn frozen_classical_proxy_of_pq_account_cannot_move_funds() {
             &classical_pair,
             classical_proxy_call(&real, transfer_call(&recipient)),
         );
-        assert!(Executive::validate_transaction(
-            TransactionSource::External,
-            transfer.clone(),
-            System::block_hash(0),
-        )
-        .is_err());
+        assert!(
+            Executive::validate_transaction(
+                TransactionSource::External,
+                transfer.clone(),
+                System::block_hash(0),
+            )
+            .is_err()
+        );
         assert!(Executive::apply_extrinsic(transfer).is_err());
         assert_eq!(Balances::free_balance(&real), before);
         assert_eq!(Balances::free_balance(&recipient), TaoBalance::new(0));
@@ -1690,5 +1692,37 @@ fn p384_algorithm_change_revokes_incompatible_proxies() {
         };
         assert_ok!(PqKeys::commit_p384_rotation(&account, next_ml));
         assert!(Proxy::proxies(account).0.is_empty());
+    });
+}
+
+#[test]
+fn upgrade_revokes_preexisting_incompatible_proxies_once() {
+    use frame_support::traits::OnRuntimeUpgrade;
+    with_profiles(|| {
+        let real = register(104);
+        let classical = AccountId::from(pair(105).public());
+        fund(&classical);
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(real.clone()),
+            classical.clone().into(),
+            ProxyType::Any,
+            0,
+        ));
+        assert_eq!(Proxy::proxies(real.clone()).0.len(), 1);
+
+        crate::pq_proxy_migration::RevokeIncompatiblePqProxies::on_runtime_upgrade();
+        assert!(Proxy::proxies(real.clone()).0.is_empty());
+        assert!(pallet_subtensor::HasMigrationRun::<Runtime>::get(
+            b"revoke_incompatible_pq_proxies_v1".to_vec()
+        ));
+
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(real.clone()),
+            classical.clone().into(),
+            ProxyType::Any,
+            0,
+        ));
+        crate::pq_proxy_migration::RevokeIncompatiblePqProxies::on_runtime_upgrade();
+        assert_eq!(Proxy::proxies(real).0.len(), 1);
     });
 }
