@@ -614,9 +614,6 @@ where
 			.verify(current_set_id, current_authorities, &self.hard_forks)
 			.map_err(Box::new)?;
 
-		if self.required_checkpoint.is_some() {
-			self.checkpoint_verified = !proof.is_finished;
-		}
 		if proof.is_finished && self.retain_verified_set {
 			crate::aux_schema::write_warp_sync_authority_set(
 				&*self.backend,
@@ -630,6 +627,9 @@ where
 				next_set_id,
 				next_authorities.clone(),
 			);
+		}
+		if self.required_checkpoint.is_some() {
+			self.checkpoint_verified = !proof.is_finished;
 		}
 
 		self.state = VerifierState {
@@ -729,7 +729,7 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use super::{Error, HardForks, NetworkProvider, WarpSyncProof};
 	use crate::{
 		find_scheduled_change, AuthoritySet, AuthoritySetChanges, AuthoritySetHardFork,
@@ -751,6 +751,30 @@ mod tests {
 	};
 
 	type BlockHash = <Block as BlockT>::Hash;
+
+	pub(crate) fn sign_for_set(
+		header: &substrate_test_runtime_client::runtime::Header,
+		set_id: SetId,
+		keyring: Ed25519Keyring,
+	) -> GrandpaJustification<Block> {
+		let precommit = finality_grandpa::Precommit::new(header.hash(), *header.number());
+		let msg = finality_grandpa::Message::Precommit(precommit.clone());
+		let payload = sp_consensus_grandpa::localized_payload(1, set_id, &msg);
+		sp_consensus_grandpa::GrandpaJustification {
+			round: 1,
+			commit: finality_grandpa::Commit {
+				target_hash: header.hash(),
+				target_number: *header.number(),
+				precommits: vec![finality_grandpa::SignedPrecommit {
+					precommit,
+					signature: keyring.sign(&payload).into(),
+					id: keyring.public().into(),
+				}],
+			},
+			votes_ancestries: Vec::new(),
+		}
+		.into()
+	}
 
 	struct TestCheckpoint {
 		set_id: SetId,
@@ -1522,25 +1546,6 @@ mod tests {
 
 		let alice = Ed25519Keyring::Alice;
 		let authorities: AuthorityList = vec![(alice.public().into(), 1)];
-		let sign_for_set = |header: &Header, set_id: SetId| -> GrandpaJustification<Block> {
-			let precommit = finality_grandpa::Precommit::new(header.hash(), *header.number());
-			let msg = finality_grandpa::Message::Precommit(precommit.clone());
-			let payload = sp_consensus_grandpa::localized_payload(1, set_id, &msg);
-			sp_consensus_grandpa::GrandpaJustification {
-				round: 1,
-				commit: finality_grandpa::Commit {
-					target_hash: header.hash(),
-					target_number: *header.number(),
-					precommits: vec![finality_grandpa::SignedPrecommit {
-						precommit,
-						signature: alice.sign(&payload).into(),
-						id: alice.public().into(),
-					}],
-				},
-				votes_ancestries: Vec::new(),
-			}
-			.into()
-		};
 
 		let header = Header::new(
 			1,
@@ -1578,7 +1583,7 @@ mod tests {
 		.verify(2, authorities.clone(), &hard_forks)
 		.is_err());
 
-		let signed_5 = sign_for_set(&header, 5);
+		let signed_5 = sign_for_set(&header, 5, alice);
 		let proof = |is_finished| WarpSyncProof::<Block> {
 			proofs: vec![WarpSyncFragment {
 				header: header.clone(),
@@ -1603,7 +1608,7 @@ mod tests {
 			header.hash(),
 			Default::default(),
 		);
-		let signed_6 = sign_for_set(&next, 6);
+		let signed_6 = sign_for_set(&next, 6, alice);
 		let hard_forks = HardForks::new_hard_forked_authorities(vec![
 			AuthoritySetHardFork {
 				set_id: 5,

@@ -439,7 +439,6 @@ evm-gasometer = { path = "vendor/evm-gasometer" }
 fips204 = { path = "vendor/fips204" }
 fips205 = { path = "vendor/fips205" }
 w3f-bls = { path = "vendor/w3f-bls" }
-zstd-sys = { git = "https://github.com/gztensor/zstd-sys" }
 # Backport the upstream bounded-allocation fix for RUSTSEC-2026-0491 to both
 # versions pinned by libp2p and litep2p; upstream 280c0e5c4e3002d73ba0762835ef82272d1d33a6.
 hickory-proto-0244 = { path = "vendor/hickory-dns/hickory-proto-0.24.4", package = "hickory-proto" }

@@ -1481,40 +1481,16 @@ async fn resumed_warp_sync_import_survives_restart_with_persisted_authority_set(
 	let target_hash = source.peer(0).push_blocks(1, false)[0];
 	let target_header = source_client.header(target_hash).unwrap().unwrap();
 
-	let sign_block = |header: &substrate_test_runtime_client::runtime::Header,
-	                  set_id: SetId,
-	                  keyring: Ed25519Keyring|
-	 -> GrandpaJustification<Block> {
-		let precommit =
-			finality_grandpa::Precommit::new(header.hash(), *header.number());
-		let msg = finality_grandpa::Message::Precommit(precommit.clone());
-		let encoded = sp_consensus_grandpa::localized_payload(1, set_id, &msg);
-		sp_consensus_grandpa::GrandpaJustification {
-			round: 1,
-			commit: finality_grandpa::Commit {
-				target_hash: header.hash(),
-				target_number: *header.number(),
-				precommits: vec![finality_grandpa::SignedPrecommit {
-					precommit,
-					signature: keyring.sign(&encoded).into(),
-					id: keyring.public().into(),
-				}],
-			},
-			votes_ancestries: vec![],
-		}
-		.into()
-	};
-
 	let encoded_proof = EncodedProof(
 		(
 			vec![
 				WarpSyncFragment::<Block> {
 					header: transition_header.clone(),
-					justification: sign_block(&transition_header, 0, Ed25519Keyring::Alice),
+					justification: crate::warp_proof::tests::sign_for_set(&transition_header, 0, Ed25519Keyring::Alice),
 				},
 				WarpSyncFragment::<Block> {
 					header: target_header.clone(),
-					justification: sign_block(&target_header, 1, Ed25519Keyring::Bob),
+					justification: crate::warp_proof::tests::sign_for_set(&target_header, 1, Ed25519Keyring::Bob),
 				},
 			],
 			true,

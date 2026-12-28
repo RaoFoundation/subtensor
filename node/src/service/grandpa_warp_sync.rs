@@ -74,8 +74,8 @@ impl Config {
             }
             // Preserve Finney's historical initial set ID for checkpoint-free warp proof
             // generation (`HardForks::new_initial_set_id(set_id)`) as well as verification
-            // via the outer `InitialSetIdProvider` (which maps 0 -> `set_id` once so the
-            // inner verifier does not reapply it).
+            // via `NetworkProvider::with_initial_set_id` (which seeds the initial verifier
+            // set ID once at warp-sync start without reapplying it to subsequent proofs).
             Self::OneTimeInitialSetId(set_id) => trusted_checkpoint.map_or_else(
                 || HardForks::new_initial_set_id(set_id),
                 |checkpoint| HardForks::new_hard_forked_authorities(vec![checkpoint]),

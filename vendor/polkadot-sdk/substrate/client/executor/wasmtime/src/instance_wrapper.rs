@@ -153,8 +153,13 @@ impl InstanceWrapper {
 		let memory = get_linear_memory(&instance, &mut store)?;
 
 		if let HeapAllocStrategy::Static { extra_pages } = heap_alloc_strategy {
-			memory.grow(&mut store, extra_pages as u64).map_err(|e| {
-				WasmError::Other(format!("failed to pre-grow memory by {extra_pages} pages: {e:#}"))
+			let current_pages = memory.size(&store);
+			let grow_pages = match memory_max_pages {
+				Some(max_pages) => (extra_pages as u64).min((max_pages as u64).saturating_sub(current_pages)),
+				None => extra_pages as u64,
+			};
+			memory.grow(&mut store, grow_pages).map_err(|e| {
+				WasmError::Other(format!("failed to pre-grow memory by {grow_pages} pages: {e:#}"))
 			})?;
 		}
 
@@ -168,20 +173,30 @@ impl InstanceWrapper {
 		heap_alloc_strategy: HeapAllocStrategy,
 	) -> (wasmtime::StoreLimits, Option<u32>) {
 		const WASM_PAGE_SIZE: usize = 65536;
+		// Wasm32 linear memory cannot exceed 65,536 pages (4 GiB). Doubling a large static
+		// heap budget on block import must clamp to this ceiling rather than failing memory.grow.
+		const MAX_WASM_PAGES: u32 = 65536;
 
-		let initial_pages = instance_pre
+		let (initial_pages, declared_max_pages) = instance_pre
 			.module()
 			.exports()
-			.find_map(|e| e.ty().memory().map(|m| m.minimum()))
-			.unwrap_or(0) as u32;
+			.find_map(|e| {
+				e.ty()
+					.memory()
+					.map(|m| (m.minimum() as u32, m.maximum().map(|x| x as u32)))
+			})
+			.unwrap_or((0, None));
+		let max_wasm_pages =
+			declared_max_pages.map_or(MAX_WASM_PAGES, |m| m.min(MAX_WASM_PAGES));
 
 		let (max_memory_bytes, max_pages) = match heap_alloc_strategy {
 			HeapAllocStrategy::Static { extra_pages } => {
-				let total_pages = initial_pages.saturating_add(extra_pages);
+				let total_pages = initial_pages.saturating_add(extra_pages).min(max_wasm_pages);
 				(Some((total_pages as usize).saturating_mul(WASM_PAGE_SIZE)), Some(total_pages))
 			},
 			HeapAllocStrategy::Dynamic { maximum_pages } => {
-				(maximum_pages.map(|m| (m as usize).saturating_mul(WASM_PAGE_SIZE)), maximum_pages)
+				let clamped = maximum_pages.map(|m| m.min(max_wasm_pages));
+				(clamped.map(|m| (m as usize).saturating_mul(WASM_PAGE_SIZE)), clamped)
 			},
 		};
 

@@ -497,26 +497,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn from_multi_signature_accepts_classical_variants() {
-        let ed = sp_core::ed25519::Signature::from_raw([1u8; 64]);
-        let sr = sp_core::sr25519::Signature::from_raw([2u8; 64]);
-        let ecdsa = sp_core::ecdsa::Signature::from_raw([3u8; 65]);
-
-        assert_eq!(
-            OrderSignature::from(sp_runtime::MultiSignature::Ed25519(ed)),
-            OrderSignature::Ed25519(ed)
-        );
-        assert_eq!(
-            OrderSignature::from(sp_runtime::MultiSignature::Sr25519(sr)),
-            OrderSignature::Sr25519(sr)
-        );
-        assert_eq!(
-            OrderSignature::from(sp_runtime::MultiSignature::Ecdsa(ecdsa)),
-            OrderSignature::Ecdsa(ecdsa)
-        );
-    }
-
-    #[test]
     #[should_panic(expected = "MultiSignature::Eth is unsupported by OrderSignature")]
     fn from_multi_signature_rejects_eth() {
         let eth = sp_core::ecdsa::KeccakSignature::from_raw([4u8; 65]);

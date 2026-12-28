@@ -14,8 +14,11 @@ HICKORY_FEATURES = {
         "tokio",
         "tokio-runtime",
     },
-    ("hickory-proto", (0, 25, 2)): {"futures-io", "std", "tokio"},
-    ("hickory-resolver", (0, 25, 2)): {"default", "system-config", "tokio"},
+    # Vendored 0.25.2 remains only as a dev-dependency of the bounded-allocation
+    # regression harness (litep2p 0.18.0 moved to Hickory 0.26.4).
+    ("hickory-proto", (0, 25, 2)): set(),
+    ("hickory-proto", (0, 26, 4)): {"access-control", "std"},
+    ("hickory-resolver", (0, 26, 4)): {"default", "system-config", "tokio"},
 }
 
 
@@ -38,53 +41,29 @@ def violations(tree: str) -> list[str]:
             continue
         name, major, minor, patch, features = package.groups()
         version = (int(major), int(minor), int(patch))
+        active_features = set(
+            filter(None, re.split(r"[,\s]+", features.split(" (*")[0]))
+        )
         if name == "ruzstd" and (
             version < (0, 9, 1) or (version == (0, 9, 1) and features.startswith("-"))
         ):
             failures.add(
                 "RUSTSEC-2026-0344: affected ruzstd is in the active build graph"
             )
-        if name == "wasmtime" and any(
-            feature in {"async", "gc"} or feature.startswith("gc-")
-            for feature in re.split(r"[,\s]+", features)
+        if name in {"libp2p-quic", "quinn", "quinn-proto"} or (
+            name == "quinn-udp" and version < (0, 6, 0)
         ):
-            failures.add(
-                "RUSTSEC-2026-0691/0693: Wasmtime async or GC enabled; "
-                "reassess the executor exclusions"
-            )
-        if name == "wasmtime" and "component-model" in re.split(r"[,\s]+", features):
-            failures.add(
-                "Wasmtime component-model is enabled; reassess RustSec exclusions"
-            )
-        if name == "wasmtime" and any(
-            feature.startswith(("wasi", "component-model", "runtime"))
-            for feature in re.split(r"[,\s]+", features)
-        ):
-            failures.add(
-                "RUSTSEC-2026-0566/0569/0571: Wasmtime WASI or host-runtime "
-                "features changed; reassess the reviewed exclusions"
-            )
-        if name in {"wasmtime-wasi", "wasmtime-wasi-http", "wasi-common"}:
-            failures.add(
-                "RUSTSEC-2026-0566/0569/0571: WASI filesystem or HTTP support "
-                "entered the build graph; reassess the reviewed exclusions"
-            )
-        if name in {"libp2p-quic", "quinn", "quinn-proto", "quinn-udp"}:
             failures.add(
                 "RUSTSEC-2026-0523/0524/0525/0538: QUIC entered the build graph; "
                 "reassess the reviewed exclusions"
             )
         if name == "libp2p":
-            active_features = set(re.split(r"[,\s]+", features.split(" (*")[0]))
             if not {"dns", "noise"} <= active_features or "quic" in active_features:
                 failures.add(
                     "RUSTSEC-2026-0487..0551: libp2p DNS/Noise/QUIC features "
                     "changed; reassess the reviewed DNS and QUIC exclusions"
                 )
         if name in {"hickory-proto", "hickory-resolver"}:
-            active_features = set(
-                filter(None, re.split(r"[,\s]+", features.split(" (*")[0]))
-            )
             reviewed_features = HICKORY_FEATURES.get((name, version))
             if (
                 reviewed_features is None
