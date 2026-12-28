@@ -44,7 +44,6 @@ use crate::{
 const VERSION_KEY: &[u8] = b"grandpa_schema_version";
 const SET_STATE_KEY: &[u8] = b"grandpa_completed_round";
 const LEGACY_SIGNED_ROUNDS_KEY: &[u8] = b"grandpa_legacy_signed_rounds";
-const CONCLUDED_ROUNDS: &[u8] = b"grandpa_concluded_rounds";
 const AUTHORITY_SET_KEY: &[u8] = b"grandpa_voters";
 const BEST_JUSTIFICATION: &[u8] = b"grandpa_best_justification";
 
@@ -731,34 +730,6 @@ pub(crate) fn write_voter_set_state<Block: BlockT, B: AuxStore>(
 	}
 }
 
-/// Atomically write a concluded round and the corresponding voter set state.
-pub(crate) fn write_concluded_round_and_voter_set_state<Block: BlockT, B: AuxStore>(
-	backend: &B,
-	round_data: &CompletedRound<Block>,
-	state: &VoterSetState<Block>,
-) -> ClientResult<()> {
-	let mut round_key = CONCLUDED_ROUNDS.to_vec();
-	round_data.number.using_encoded(|number| round_key.extend(number));
-	let encoded_round = round_data.encode_for_aux();
-	let (encoded_state, encoded_preserved) = encode_voter_set_state_for_aux(backend, state)?;
-
-	if let Some(preserved_bytes) = encoded_preserved {
-		backend.insert_aux(
-			&[
-				(&round_key[..], encoded_round.as_slice()),
-				(SET_STATE_KEY, encoded_state.as_slice()),
-				(LEGACY_SIGNED_ROUNDS_KEY, preserved_bytes.as_slice()),
-			],
-			&[],
-		)
-	} else {
-		backend.insert_aux(
-			&[(&round_key[..], encoded_round.as_slice()), (SET_STATE_KEY, encoded_state.as_slice())],
-			&[LEGACY_SIGNED_ROUNDS_KEY],
-		)
-	}
-}
-
 #[cfg(test)]
 pub(crate) fn load_authorities<B: AuxStore, H: Decode + PartialEq, N: Decode + Clone + Ord>(
 	backend: &B,
@@ -1091,40 +1062,6 @@ mod test {
 		let encoded_after_second_load =
 			load_voter_set_state::<Block, _>(&client).unwrap().unwrap().encode();
 		assert_eq!(encoded_after_first_load, encoded_after_second_load);
-	}
-
-	#[test]
-	fn writes_concluded_round_and_voter_set_state_together() {
-		let client = substrate_test_runtime_client::new();
-		let authority_set = AuthoritySet::<H256, u64>::new(
-			vec![(dummy_id(), 100)],
-			3,
-			ForkTree::new(),
-			Vec::new(),
-			AuthoritySetChanges::empty(),
-		)
-		.unwrap();
-		let voter_set_state = voter_set_state_with_stale_rounds(&authority_set);
-		let hash = H256::random();
-		let round_state = RoundState::genesis((hash, 0));
-		let completed_round = CompletedRound::<Block> {
-			number: 42,
-			state: round_state.clone(),
-			base: round_state.prevote_ghost.unwrap(),
-			votes: vec![],
-		};
-
-		write_concluded_round_and_voter_set_state(&client, &completed_round, &voter_set_state)
-			.unwrap();
-
-		let mut round_key = CONCLUDED_ROUNDS.to_vec();
-		completed_round.number.using_encoded(|number| round_key.extend(number));
-		let raw_round = client.get_aux(&round_key).unwrap().unwrap();
-		assert_eq!(
-			CompletedRound::<Block>::decode_with_legacy(&raw_round).unwrap(),
-			completed_round,
-		);
-		assert_eq!(load_voter_set_state::<Block, _>(&client).unwrap(), Some(voter_set_state),);
 	}
 }
 
