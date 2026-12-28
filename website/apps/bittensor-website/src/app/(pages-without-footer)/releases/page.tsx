@@ -23,12 +23,21 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
-    tag: 'v603',
+    tag: 'v605',
     date: 'Proposed',
     title: 'Stake-gated off-chain account messaging',
     summary:
       'Adds on-chain messaging space configuration, ProxyType::Messaging delegation, MessagingRuntimeApi, an opt-in node statement store with gossip and Negentropy sync, and Python/TypeScript SDK support. ' +
-      'Raises the runtime spec from 602 to 603 and pairs Python SDK 11.3.18 / bittensor-core 0.1.25.',
+      'Raises the runtime spec to 605 and pairs Python SDK 11.3.20 / bittensor-core 0.1.27.',
+    href: '/releases/v605-upgrade',
+  },
+  {
+    tag: 'v603',
+    date: 'Proposed',
+    title: 'Credited flow short cover and circular gamma fixes',
+    summary:
+      'Closing or defaulting a short restores credited flow immediately (pending covers stay out of reported U/R but still count toward the short open-interest cap; cover credit capped at 100% of remaining debit), and emission-funded gamma sales no longer cancel pending inflows so circular gamma cannot mint credited flow. ' +
+      'Raises the runtime spec from 602 to 603. Fixes issue #3564.',
     href: '/releases/v603-upgrade',
   },
   {

@@ -13,7 +13,7 @@ announcement is returned when the call is executed, removed, or rejected.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.announce`](/code/pallets/proxy/src/lib.rs#L487-L531) |
+| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.announce`](/code/pallets/proxy/src/lib.rs#L493-L537) |
 
 ## Parameters
 
@@ -65,7 +65,7 @@ result = sub.execute_tool("announce_proxy_call", {...}, wallet)
 
 ## On-chain implementation
 
-`Proxy.announce` — [`pallets/proxy/src/lib.rs#L489`](/code/pallets/proxy/src/lib.rs#L487-L531):
+`Proxy.announce` — [`pallets/proxy/src/lib.rs#L495`](/code/pallets/proxy/src/lib.rs#L493-L537):
 
 ```rust
 #[pallet::call_index(6)]

@@ -715,6 +715,11 @@ pub mod pallet {
             /// New setting.
             value: u64,
         },
+        /// Changed the pool-depth emission ramp half-credit constant K (in rao TAO).
+        FlowPriceLiquidityKSet {
+            /// Half-credit pool depth K in rao TAO (0 disables the ramp).
+            value: u64,
+        },
     }
 
     // Errors inform users that something went wrong.
@@ -3149,6 +3154,16 @@ pub mod pallet {
             ensure_root(origin)?;
             pallet_subtensor::FlowLockBonusBps::<T>::put(value);
             Self::deposit_event(Event::FlowLockBonusBpsSet { value });
+            Ok(())
+        }
+
+        /// Set the pool-depth emission ramp half-credit constant `K` in rao TAO (0 disables the ramp).
+        #[pallet::call_index(164)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_price_liquidity_k())]
+        pub fn sudo_set_flow_price_liquidity_k(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowPriceLiquidityK::<T>::put(value);
+            Self::deposit_event(Event::FlowPriceLiquidityKSet { value });
             Ok(())
         }
 

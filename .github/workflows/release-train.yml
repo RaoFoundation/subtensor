@@ -476,25 +476,14 @@ jobs:
 
       - name: Deploy
         if: steps.guard.outputs.should_deploy == 'true'
-        working-directory: .github/scripts/deploy
         env:
           # Mnemonic of the ML-DSA-44 PQ key bound to devnet's Sudo account,
           # stored in the devnet environment.
           DEPLOY_SEED: ${{ secrets.DEVNET_DEPLOY_SEED }}
-        run: |
-          # A finished upgrade is what counts, and the next step reads it from the
-          # chain. Waiting for the confirmation has hung for up to an hour before,
-          # so it is cut off after five minutes (a deploy normally takes one).
-          status=0
-          PYTHONUNBUFFERED=1 timeout --kill-after=10 300 "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" \
-            deploy-wasm-pq.py ${{ env.DEVNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm" || status=$?
-          [ "$status" -eq 0 ] || echo "::warning::the deploy script ended with status $status (124: cut off after five minutes); the next step decides from the chain."
-
-      - name: Verify the runtime on chain
-        if: steps.guard.outputs.should_deploy == 'true'
-        env:
           SPEC: ${{ needs.build.outputs.spec_version }}
-        run: .github/scripts/await-chain-runtime.sh https://dev.chain.opentensor.ai "$SPEC" wasm/subtensor.wasm
+        run: >-
+          .github/scripts/deploy/deploy-runtime.sh
+          "$DEVNET_WS" https://dev.chain.opentensor.ai "$SPEC" wasm/subtensor.wasm
 
       # Mirror: the devnet branch always points at the code now running on
       # devnet. Its push event publishes both regular and localnet :devnet
@@ -586,25 +575,14 @@ jobs:
 
       - name: Deploy
         if: steps.guard.outputs.should_deploy == 'true'
-        working-directory: .github/scripts/deploy
         env:
           # Classical sr25519 Sudo seed before PQ migration, or the bound PQ
           # mnemonic once migrated, stored in the testnet environment.
           DEPLOY_SEED: ${{ secrets.TESTNET_DEPLOY_SEED }}
-        run: |
-          # A finished upgrade is what counts, and the next step reads it from the
-          # chain. Waiting for the confirmation has hung for up to an hour before,
-          # so it is cut off after five minutes (a deploy normally takes one).
-          status=0
-          PYTHONUNBUFFERED=1 timeout --kill-after=10 300 "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" \
-            deploy-wasm-pq.py --js-output ${{ env.TESTNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm" || status=$?
-          [ "$status" -eq 0 ] || echo "::warning::the deploy script ended with status $status (124: cut off after five minutes); the next step decides from the chain."
-
-      - name: Verify the runtime on chain
-        if: steps.guard.outputs.should_deploy == 'true'
-        env:
           SPEC: ${{ needs.build.outputs.spec_version }}
-        run: .github/scripts/await-chain-runtime.sh https://test.finney.opentensor.ai "$SPEC" wasm/subtensor.wasm
+        run: >-
+          .github/scripts/deploy/deploy-runtime.sh
+          "$TESTNET_WS" https://test.finney.opentensor.ai "$SPEC" wasm/subtensor.wasm --js-output
 
       - name: Point testnet branch at deployed commit
         if: steps.guard.outputs.should_deploy == 'true' || steps.guard.outputs.move_mirror == 'true'

@@ -178,6 +178,7 @@ export const storage = Object.freeze({
     FlowGateTemperature: ["SubtensorModule", "FlowGateTemperature"] as const,
     PriceGateEnabled: ["SubtensorModule", "PriceGateEnabled"] as const,
     FlowPriceMaturityLambda: ["SubtensorModule", "FlowPriceMaturityLambda"] as const,
+    FlowPriceLiquidityK: ["SubtensorModule", "FlowPriceLiquidityK"] as const,
     SubnetInitialFunding: ["SubtensorModule", "SubnetInitialFunding"] as const,
     FlowMaturityRate: ["SubtensorModule", "FlowMaturityRate"] as const,
     FlowCoverCapBps: ["SubtensorModule", "FlowCoverCapBps"] as const,
@@ -1370,6 +1371,7 @@ export const calls = Object.freeze({
     sudo_set_flow_lock_bonus_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_lock_bonus_bps", { "value": value }] },
     sudo_set_flow_maturity_rate(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_maturity_rate", { "value": value }] },
     sudo_set_flow_pending_cover_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_pending_cover_bps", { "value": value }] },
+    sudo_set_flow_price_liquidity_k(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_price_liquidity_k", { "value": value }] },
     sudo_set_flow_price_maturity_lambda(value: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_flow_price_maturity_lambda", { "value": value }] },
     sudo_set_flow_short_min_hold(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_short_min_hold", { "value": value }] },
     sudo_set_gamma_enabled(enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_gamma_enabled", { "enabled": enabled }] },
@@ -3727,6 +3729,13 @@ export const callDescriptors = [
   {
     "pallet": "AdminUtils",
     "function": "sudo_set_flow_pending_cover_bps",
+    "args": [
+      "value"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_flow_price_liquidity_k",
     "args": [
       "value"
     ]

@@ -4,9 +4,9 @@ import {Suspense} from 'react';
 import styles from '../v436-upgrade/page.module.css';
 
 export const metadata: Metadata = {
-  title: 'The V603 Upgrade — Off-chain account messaging',
+  title: 'The V603 Upgrade — Credited flow short cover and circular gamma fixes',
   description:
-    'Adds on-chain messaging space authority, ProxyType::Messaging delegation, MessagingRuntimeApi, opt-in node statement store, and Python/TypeScript SDK messaging support.',
+    'Closing or defaulting a short restores credited flow immediately, and emission-funded gamma sales no longer cancel pending inflows. Pending covers stay out of reported U or R (still counting toward the short open-interest cap), cover credit is capped at 100% of the remaining opening debit, and circular gamma routing cannot mint credited flow from pending inflows.',
   alternates: {canonical: '/releases/v603-upgrade'},
 };
 
@@ -17,51 +17,81 @@ export default function Page() {
         <section className={styles.title_section}>
           <h1 className={styles.paper_title}>The V603 Upgrade</h1>
           <p className={styles.subtitle} style={{fontSize: '10px'}}>
-            Off-chain account messaging · Proposed
+            Credited flow short cover and circular gamma fixes · Proposed
           </p>
         </section>
         <section className={styles.section}>
           <h2 className={styles.subtitle}>Overview</h2>
           <p>
-            V603 advances the runtime from spec 602 to spec 603 and adds off-chain
-            account messaging for Bittensor accounts, subnets, and clients.
+            V603 advances the runtime from spec 602 to spec 603 while keeping transaction version 3.
+            It builds directly on the{' '}
+            <a className={styles.inline_link} href='/releases/v602-upgrade'>
+              V602 upgrade
+            </a>{' '}
+            and fixes credited-flow accounting for short closes and defaults (issue #3564) plus
+            emission-funded circular gamma routing: a finished short round trip no longer looks like
+            weeks of outflow, and two subnets cannot mint credited flow by spending emissions on each
+            other&apos;s gamma against pending inflows.
           </p>
         </section>
         <section className={styles.section}>
-          <h2 className={styles.subtitle}>On-chain authority</h2>
+          <h2 className={styles.subtitle}>Short covers restore credited flow</h2>
           <p>
-            <code>ProxyType::Messaging</code> lets an offline coldkey authorize a zero-delay
-            delegate to sign statements and receive encrypted DMs without granting spend or stake
-            permissions. <code>SubtensorModule::set_messaging_space</code> configures public space
-            channels, posting rules (<code>Staked</code>, <code>MinStake</code>,{' '}
-            <code>Neurons</code>, <code>Validators</code>, <code>Moderators</code>), and moderators
-            for subnet spaces and the root-owned general space.
+            Opening a short still debits <code>FlowNet</code> immediately, so credited flow{' '}
+            <code>R</code> falls while the short is open. Closing or defaulting it credits the cover
+            amount to <code>FlowNet</code> and restores <code>R</code> at once, matching cash-borrow
+            long repayment. Pending covers remain in storage and still count toward the short
+            open-interest cap, but they no longer enter reported unmatured <code>U</code> or subtract
+            from <code>R</code>.
           </p>
           <p>
-            <code>MessagingRuntimeApi</code> exposes <code>messaging_spaces</code>,{' '}
-            <code>messaging_can_sign</code> (enforcing <code>pallet_pq_keys::is_ec_allowed</code>),{' '}
-            <code>messaging_budget</code> (16 MiB for accounts with at least 0.1 TAO held or staked and
-            for registered neurons), and <code>messaging_can_post</code>.
-          </p>
-        </section>
-        <section className={styles.section}>
-          <h2 className={styles.subtitle}>Opt-in node statement store</h2>
-          <p>
-            <code>node-subtensor</code> adds an opt-in statement store enabled with{' '}
-            <code>--enable-statement-store</code> (disabled by default so non-participating nodes
-            are unaffected). Participating nodes gossip statements, reconcile gaps with Negentropy
-            over active statement peers, enforce account budgets and moderation uniformly, and expose{' '}
-            <code>statement_submit</code>, <code>statement_read</code>,{' '}
-            <code>statement_status</code>, and <code>statement_subscribe</code> over JSON-RPC.
+            Cover credit is clamped to at most 100% of the remaining opening debit for both{' '}
+            <code>flow_cover</code> and <code>flow_borrow_repay</code>, even if{' '}
+            <code>FlowCoverCapBps</code> is set above 10,000. No storage migration is required: at
+            upgrade, each subnet&apos;s credited flow rises by its current pending covers. The flow
+            gate stays off until root enables it.
           </p>
         </section>
         <section className={styles.section}>
-          <h2 className={styles.subtitle}>Python and TypeScript SDKs</h2>
+          <h2 className={styles.subtitle}>Circular gamma cannot mint credited flow</h2>
           <p>
-            Python SDK 11.3.18 / bittensor-core 0.1.25 and the TypeScript SDK expose public spaces,
-            encrypted DMs and private groups, replaceable private records, moderation, live
-            subscriptions (including multiplexed TypeScript feeds), <code>set_messaging_space</code>,
-            the <code>messaging_*</code> reads, and <code>btcli message</code>.
+            Emission-funded gamma conversion sells source alpha for TAO and burns target alpha. The
+            target still receives immediate credited flow via <code>flow_gamma</code>. The source
+            sale now debits <code>FlowNet</code> with <code>flow_borrow_out</code> — the same helper
+            lending mint/sell uses — so it lowers <code>R</code> without retiring pending{' '}
+            <code>U.withheld</code>. Two subnets that each hold pending inflows and spend emissions
+            on each other&apos;s gamma therefore net to about zero credited flow (fees may leave a
+            small negative), instead of both gaining the spent amount.
+          </p>
+        </section>
+        <section className={styles.section}>
+          <h2 className={styles.subtitle}>Pool-depth emission ramp</h2>
+          <p>
+            V603 adds a root-settable hyperparameter <code>FlowPriceLiquidityK</code> (
+            <code>u64</code> in rao TAO, defaulting to <code>0</code> so it is an exact no-op until
+            enabled via <code>AdminUtils.sudo_set_flow_price_liquidity_k</code> at{' '}
+            <code>call_index 164</code>). When <code>K &gt; 0</code>, Stage-1 effective price scales
+            by <code>SubnetTAO / (SubnetTAO + K)</code> alongside the maturity discount{' '}
+            <code>FlowPriceMaturityLambda</code>: for <code>lambda = 1</code>,{' '}
+            <code>p_eff = moving_price × (SubnetTAO − min(U, SubnetTAO)) / (SubnetTAO + K)</code>{' '}
+            (and <code>0</code> when <code>SubnetTAO = 0</code>), preserving flash-buy resistance
+            because adding equal amounts to <code>SubnetTAO</code> and unmatured <code>U</code>{' '}
+            cannot grow the numerator.
+          </p>
+        </section>
+        <section className={styles.section}>
+          <h2 className={styles.subtitle}>What to do</h2>
+          <p>
+            Wallets and indexers that read <code>getCreditedFlow</code> /{' '}
+            <code>getAllCreditedFlow</code> should treat reported <code>U</code> as unmatured liquid
+            stake (<code>withheld</code>) only. Pending short covers are still visible through
+            lending open-interest views. Sign with runtime spec 603 and transaction version 3.
+          </p>
+          <p>
+            The paired Python SDK release is <code>bittensor</code> <code>11.3.18</code> with{' '}
+            <code>bittensor-core</code> <code>0.1.25</code>, which adds generated bindings for{' '}
+            <code>AdminUtils.sudo_set_flow_price_liquidity_k</code> (<code>call_index 164</code>)
+            and <code>SubtensorModule.FlowPriceLiquidityK</code>.
           </p>
         </section>
       </FadeInWrapper>
