@@ -686,3 +686,107 @@ fn root_takes_the_protocols_liquidity_out_of_its_bins() {
         assert_ok!(Pallet::<Test>::do_try_state());
     });
 }
+
+/// One large provider bids next to the price, sells up to the window that its own bid
+/// raised in the next block, and withdraws. The window is then full at the smaller limit
+/// that is left, but it refills within one window, as after any swaps that fill it.
+#[test]
+fn a_window_used_under_a_larger_limit_refills_within_a_window() {
+    new_test_ext().execute_with(|| {
+        let active = open(3, 10 * UNIT);
+        assert_ok!(Pool::set_swap_caps(
+            RuntimeOrigin::root(),
+            crate::SwapCaps {
+                per_swap: Permill::from_percent(20),
+                per_window: Permill::from_percent(20),
+                window: 300,
+            }
+        ));
+        fund(BOB);
+        assert_ok!(Pool::add_liquidity(
+            RuntimeOrigin::signed(BOB),
+            deposits(&[(active - 1, 0, 4_000_000 * UNIT)]),
+            active,
+            0
+        ));
+        System::set_block_number(System::block_number() + 1);
+        assert_ok!(Pool::do_swap_tao_for_tusd(
+            &BOB,
+            (1_500 * UNIT).into(),
+            TusdBalance::from(0)
+        ));
+        let ids: Vec<(u32, u128)> = Positions::<Test>::iter_prefix(BOB).collect();
+        assert_ok!(Pool::remove_liquidity(
+            RuntimeOrigin::signed(BOB),
+            ids.try_into().unwrap(),
+            TaoBalance::from(0),
+            TusdBalance::from(0)
+        ));
+        // The window is full at the limit that is left: it admits only its refill.
+        System::set_block_number(System::block_number() + 1);
+        assert_noop!(
+            Pool::do_swap_tao_for_tusd(&ALICE, UNIT.into(), TusdBalance::from(0)),
+            Error::<Test>::SwapRateLimited
+        );
+        // A window later it is open again, and the other direction never closed.
+        System::set_block_number(System::block_number() + 300);
+        assert_ok!(Pool::do_swap_tao_for_tusd(
+            &ALICE,
+            UNIT.into(),
+            TusdBalance::from(0)
+        ));
+        assert_ok!(Pool::do_swap_tusd_for_tao(
+            &ALICE,
+            (400 * UNIT).into(),
+            TaoBalance::from(0)
+        ));
+        assert_ok!(Pallet::<Test>::do_try_state());
+    });
+}
+
+/// Without any attacker: the window was used while a large provider stood in the pool,
+/// and the provider leaves. The direction opens again within a window.
+#[test]
+fn a_large_provider_leaving_after_a_busy_window_closes_a_direction_for_one_window_at_most() {
+    new_test_ext().execute_with(|| {
+        let active = open(3, 10 * UNIT);
+        fund(BOB);
+        assert_ok!(Pool::add_liquidity(
+            RuntimeOrigin::signed(BOB),
+            deposits(&[(active + 1, 1_000 * UNIT, 0)]),
+            active,
+            0
+        ));
+        assert_ok!(Pool::set_swap_caps(
+            RuntimeOrigin::root(),
+            crate::SwapCaps {
+                per_swap: Permill::from_percent(2),
+                per_window: Permill::from_percent(20),
+                window: 300,
+            }
+        ));
+        System::set_block_number(System::block_number() + 1);
+        // 1,030 TAO above the price: the window of tUSD paid in is about 80,000 tUSD.
+        for _ in 0..10 {
+            assert_ok!(Pool::do_swap_tusd_for_tao(
+                &ALICE,
+                (6_000 * UNIT).into(),
+                TaoBalance::from(0)
+            ));
+        }
+        let held = Positions::<Test>::get(BOB, active + 1);
+        assert_ok!(Pool::remove_liquidity(
+            RuntimeOrigin::signed(BOB),
+            vec![(active + 1, held)].try_into().unwrap(),
+            TaoBalance::from(0),
+            TusdBalance::from(0)
+        ));
+        System::set_block_number(System::block_number() + 301);
+        assert_ok!(Pool::do_swap_tusd_for_tao(
+            &ALICE,
+            (100 * UNIT).into(),
+            TaoBalance::from(0)
+        ));
+        assert_ok!(Pallet::<Test>::do_try_state());
+    });
+}

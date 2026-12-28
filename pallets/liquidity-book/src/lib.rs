@@ -1377,8 +1377,12 @@ impl<T: Config> Pallet<T> {
                 Side::TaoIn => &mut flow.tao_in,
             };
             // Given back at the slower of the old and the new rate: a deposit that raises
-            // the limit does not refill what was used before it.
-            *window = window.under_new_terms(now, limit, caps.window);
+            // the limit does not refill what was used before it. What was used beyond a
+            // limit that fell with the reserves counts as a full window, not more: else a
+            // provider who leaves after a busy window, or who swaps against its own
+            // liquidity and withdraws it, would shut the direction for many windows.
+            let used = window.used.min(limit);
+            *window = RateWindow { used, ..*window }.under_new_terms(now, limit, caps.window);
             ensure!(
                 window.try_consume(now, amount_in),
                 Error::<T>::SwapRateLimited
