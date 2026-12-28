@@ -7,8 +7,8 @@ use substrate_fixed::types::I96F32;
 use subtensor_runtime_common::{
     AlphaBalance, NetUid, TaoBalance, Token,
     rails::{
-        BASKET_ACCOUNT_TAG, BASKET_MAX_STAKING_HOTKEYS, BridgedPayment, HUB_PALLET_ID, OriginChain,
-        Payer, RailsStaking, SubnetStatus,
+        BASKET_ACCOUNT_TAG, BASKET_MAX_STAKING_HOTKEYS, BridgedPayment, HUB_PALLET_ID,
+        LIQUIDITY_BOOK_PALLET_ID, OriginChain, Payer, RailsStaking, SubnetStatus, is_pool_account,
     },
 };
 
@@ -680,6 +680,94 @@ fn no_coldkey_is_swapped_into_an_account_of_the_hub() {
             &source,
             &U256::from(8_402)
         ));
+    });
+}
+
+/// The accounts of the tUSD/TAO pool have no key either. A swap of a coldkey moves the
+/// source's tUSD and pool shares to the destination, so a swap into the pool's account or
+/// into the account that owns the protocol's liquidity would leave them to nobody. No
+/// coldkey is swapped into them, by any of the three ways to swap.
+#[test]
+fn no_coldkey_is_swapped_into_an_account_of_the_pool() {
+    new_test_ext(1).execute_with(|| {
+        let reserves: U256 = LIQUIDITY_BOOK_PALLET_ID.into_account_truncating();
+        let protocol: U256 = LIQUIDITY_BOOK_PALLET_ID.into_sub_account_truncating(*b"prot");
+        let source = U256::from(8_600);
+        let cost = SubtensorModule::get_key_swap_cost();
+        add_balance_to_coldkey_account(&source, cost + ExistentialDeposit::get());
+
+        for pool in [reserves, protocol] {
+            assert!(is_pool_account(&pool));
+            // An announcement that named its destination in clear was refused at once.
+            assert_eq!(
+                SubtensorModule::seed_coldkey_swap_v2_announcement(&source, &pool),
+                Err(Error::<Test>::CannotUseSystemAccount)
+            );
+            // An announcement of the older kind names only a hash. The swap is refused
+            // when it is carried out.
+            let hash = <Test as frame_system::Config>::Hashing::hash_of(&pool);
+            ColdkeySwapAnnouncements::<Test>::insert(source, (System::block_number(), hash));
+            run_to_block(System::block_number() + ColdkeySwapAnnouncementDelay::<Test>::get() + 1);
+            crate::assert_noop_ignore_postinfo!(
+                SubtensorModule::swap_coldkey_announced(RuntimeOrigin::signed(source), pool),
+                Error::<Test>::CannotUseSystemAccount
+            );
+            ColdkeySwapAnnouncements::<Test>::remove(source);
+            // Root's own swap is refused too.
+            assert_err!(
+                SubtensorModule::do_swap_coldkey(&source, &pool),
+                Error::<Test>::CannotUseSystemAccount
+            );
+        }
+        // An account of another pallet is not the pool's.
+        let other: U256 = frame_support::PalletId(*b"bt/other").into_account_truncating();
+        assert!(!is_pool_account(&other));
+        assert!(!is_pool_account(&basket_account(7)));
+        assert!(!is_pool_account(&U256::from(8_601)));
+    });
+}
+
+/// A rise of the nominator minimum sweeps the nominations below it, but not the stake of
+/// an account of the hub. The hub books the stake of each basket and refuses every order
+/// of a basket whose validators hold less than it booked: a sweep would freeze it.
+#[test]
+fn a_rise_of_the_nominator_minimum_leaves_the_stake_of_the_hub() {
+    new_test_ext(1).execute_with(|| {
+        let validator = root_validator(8_001, 0);
+        let hub = basket_account(7);
+        let nominator = U256::from(8_700);
+        for account in [hub, nominator] {
+            add_balance_to_coldkey_account(
+                &account,
+                TaoBalance::from(existential_deposit() + 5 * TAO),
+            );
+            assert_ok!(<Staking as RailsStaking<U256>>::stake_root(
+                &account,
+                &validator,
+                (5 * TAO).into()
+            ));
+        }
+        let staked = |account: &U256| -> u64 {
+            <Staking as RailsStaking<U256>>::root_staked(account, &validator).into()
+        };
+        let hub_staked = staked(&hub);
+        assert!(hub_staked > 0);
+        assert!(staked(&nominator) > 0);
+
+        // What `sudo_set_nominator_min_required_stake` does when the minimum rises.
+        SubtensorModule::set_nominator_min_required_stake(10 * TAO);
+        SubtensorModule::clear_small_nominations();
+
+        assert_eq!(staked(&nominator), 0);
+        assert_eq!(staked(&hub), hub_staked);
+
+        // The hub's own unstake still takes what it leaves below the minimum with it.
+        assert_ok!(<Staking as RailsStaking<U256>>::unstake_root(
+            &hub,
+            &validator,
+            TAO.into()
+        ));
+        assert_eq!(staked(&hub), 0);
     });
 }
 

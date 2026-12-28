@@ -846,7 +846,10 @@ get them too cheap. The hub keeps what it left staked (`booked`). If the validat
 hold less, the basket takes no order, harvest or rebalance (`BasketImpaired`), and
 orders are refunded. The hub's walk of root's uids follows the swap: it finds the new
 hotkey at the validator's uid with the basket's stake at it, and the basket continues
-there. Then the basket trades again, and a share is worth what it was.
+there. Then the basket trades again, and a share is worth what it was. Nothing else
+outside the hub unstakes a basket: when root raises the smallest nomination, the
+staking pallet sweeps the nominations below it, but not those of an account of the hub
+(`clear_small_nominations`).
 
 The staking pallet keeps the stake at a validator in shares, so a position can read a
 few rao lower after other accounts staked or unstaked there. That must not stop a
@@ -900,7 +903,9 @@ the length of the list of a vault is a part of the weight of those calls.
   bytes (`is_hub_account`). It takes no transfer of stake to such an account at a
   hotkey that is not in the list. And it takes no swap of a coldkey into such an
   account: a swap would hand over hotkeys and subnets, and what those earn is staked
-  for their owner with no check. A gift at a hotkey where the vault stakes already
+  for their owner with no check. Nor into an account of the tUSD/TAO pool
+  (`is_pool_account`): a swap moves the source's tUSD and pool shares, and nobody could
+  take them out of the pool's own accounts. A gift at a hotkey where the vault stakes already
   adds no hotkey, and stays allowed.
 - **The weight counts the list as it is.** The benchmarks measure a vault that stakes
   only where the hub put its stake for them. The list can be longer. A validator that

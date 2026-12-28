@@ -11,7 +11,10 @@ use crate::weights::WeightInfo;
 use sp_core::Get;
 use sp_runtime::{Saturating, traits::Hash};
 use sp_std::collections::btree_set::BTreeSet;
-use subtensor_runtime_common::{TaoBalance, rails::is_hub_account};
+use subtensor_runtime_common::{
+    TaoBalance,
+    rails::{is_hub_account, is_pool_account},
+};
 
 #[derive(Clone, Copy, Decode, Default, Encode, MaxEncodedLen)]
 pub(crate) struct ColdkeySwapAnnouncementPolicy {
@@ -759,6 +762,13 @@ impl<T: Config> Pallet<T> {
         // (`account_rejects_staking_hotkey_growth`). The check of the list further down
         // sees only the hotkeys that the source stakes at, not those that it owns.
         if is_hub_account(new_coldkey) {
+            return Err((precheck(), Error::<T>::CannotUseSystemAccount));
+        }
+        // The accounts of the tUSD/TAO pool have no key either. The swap moves the source's
+        // tUSD and pool shares to the destination (`LendingInterface::on_coldkey_swap`):
+        // in the pool's own accounts nobody could ever take them out, and the bins that
+        // the shares hold would stay listed for good.
+        if is_pool_account(new_coldkey) {
             return Err((precheck(), Error::<T>::CannotUseSystemAccount));
         }
         // Reservation lookup (maps + TTL) charged on every admission path.

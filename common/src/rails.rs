@@ -122,9 +122,29 @@ pub fn is_basket_account<AccountId: Encode>(account: &AccountId) -> bool {
 /// What follows the pallet id in the bytes of an account of the hub. `None` for any
 /// other account.
 fn hub_sub_account(bytes: &[u8]) -> Option<&[u8]> {
+    pallet_sub_account(bytes, &HUB_PALLET_ID)
+}
+
+/// The pallet id of the tUSD/TAO pool (`pallet-liquidity-book`). Its accounts are the
+/// one that holds the reserves and the one that owns the protocol's liquidity. Neither
+/// has a key.
+///
+/// It is here, and not only in the pool's configuration, so that the staking pallet can
+/// tell an account of the pool from any other ([`is_pool_account`]).
+pub const LIQUIDITY_BOOK_PALLET_ID: PalletId = PalletId(*b"bt/lbook");
+
+/// Whether `account` is an account of the tUSD/TAO pool: derived from
+/// [`LIQUIDITY_BOOK_PALLET_ID`], as [`is_hub_account`] tells the hub's.
+pub fn is_pool_account<AccountId: Encode>(account: &AccountId) -> bool {
+    account.using_encoded(|bytes| pallet_sub_account(bytes, &LIQUIDITY_BOOK_PALLET_ID).is_some())
+}
+
+/// What follows `pallet` in the bytes of an account derived from it. `None` for any other
+/// account.
+fn pallet_sub_account<'a>(bytes: &'a [u8], pallet: &PalletId) -> Option<&'a [u8]> {
     bytes
         .strip_prefix(b"modl")
-        .and_then(|rest| rest.strip_prefix(&HUB_PALLET_ID.0))
+        .and_then(|rest| rest.strip_prefix(&pallet.0))
 }
 
 /// Identifies an approved bridge: one portal contract on one origin chain.

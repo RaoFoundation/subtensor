@@ -1302,3 +1302,71 @@ fn the_staking_fixtures_of_the_benchmarks_carry_every_route() {
         assert_ok!(Tusd::do_try_state());
     });
 }
+
+/// A rise of the nominator minimum (admin-utils `sudo_set_nominator_min_required_stake`)
+/// sweeps the nominations below it, but not a basket's stake at its validators: the hub
+/// booked that stake, and a basket that holds less than it booked takes no order.
+#[test]
+fn a_rise_of_the_nominator_minimum_leaves_a_small_basket_whole() {
+    rails_ext().execute_with(|| {
+        open_basket(&[root_validator(0xD0)]);
+        let to_basket = Destination::Basket {
+            basket: BASKET,
+            to: wallet(),
+        };
+        // 400 dollars: about one TAO staked at the validator.
+        let (status, shares, _) = deliver(&order(0, 400 * UNIT, to_basket));
+        assert_eq!(status, 1);
+        let staked = basket_staked();
+        assert!(staked > 0 && shares > 0, "{staked} {shares}");
+
+        assert_ok!(
+            pallet_admin_utils::Pallet::<Runtime>::sudo_set_nominator_min_required_stake(
+                RuntimeOrigin::root(),
+                staked * 2
+            )
+        );
+        assert_eq!(basket_staked(), staked);
+
+        // The basket still sells, harvests and rebalances.
+        let (status, ..) = deliver(&Order {
+            source: SpokeAsset::Basket(BASKET),
+            ..order(1, shares / 2, Destination::NativeTao { to: account(0xB0) })
+        });
+        assert_eq!(status, 1);
+        let period = <Runtime as pallet_rails::Config>::BasketPeriod::get();
+        System::set_block_number(System::block_number() + period);
+        assert_ok!(Rails::rebalance_basket(
+            RuntimeOrigin::signed(account(0xB1)),
+            BASKET
+        ));
+        assert_ok!(Rails::do_try_state());
+    });
+}
+
+/// The staking pallet tells the accounts of the tUSD/TAO pool from others by the pallet
+/// id in `subtensor_runtime_common`: it is the pool's, and no coldkey is swapped into
+/// either account, as the swap would move tUSD and pool shares there.
+#[test]
+fn no_coldkey_is_swapped_into_an_account_of_the_pool() {
+    rails_ext().execute_with(|| {
+        let source = account(0xE0);
+        let cost = SubtensorModule::get_key_swap_cost();
+        assert_ok!(Balances::force_set_balance(
+            RuntimeOrigin::root(),
+            source.clone().into(),
+            cost + TaoBalance::from(EXISTENTIAL_DEPOSIT)
+        ));
+        for pool in [
+            LiquidityBook::account_id(),
+            LiquidityBook::protocol_account(),
+        ] {
+            assert!(subtensor_runtime_common::rails::is_pool_account(&pool));
+            assert_noop!(
+                SubtensorModule::do_swap_coldkey(&source, &pool),
+                pallet_subtensor::Error::<Runtime>::CannotUseSystemAccount
+            );
+        }
+        assert!(!subtensor_runtime_common::rails::is_pool_account(&source));
+    });
+}

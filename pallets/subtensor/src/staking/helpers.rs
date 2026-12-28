@@ -302,9 +302,18 @@ impl<T: Config> Pallet<T> {
     ///
     /// WARN: This is an O(N) operation, where N is the number of staking accounts. It should be
     /// used with caution.
+    ///
+    /// The accounts of the hub of the rails are left alone. The hub books the stake of
+    /// each validator basket, and refuses every order, harvest and rebalance of a basket
+    /// whose validators hold less than it booked: nothing outside the hub may unstake it.
+    /// The hub's own unstakes still clear what they leave below the minimum
+    /// (`clear_small_nomination_if_required`), and it counts what they freed.
     pub fn clear_small_nominations() {
         // Loop through all staking accounts to identify and clear nominations below the minimum stake.
         for ((hotkey, coldkey, netuid), _) in Self::alpha_iter() {
+            if subtensor_runtime_common::rails::is_hub_account(&coldkey) {
+                continue;
+            }
             Self::clear_small_nomination_if_required(&hotkey, &coldkey, netuid);
         }
     }

@@ -2355,7 +2355,7 @@ impl pallet_limit_orders::Config for Runtime {
 parameter_types! {
     /// An account holds no tUSD or at least a cent.
     pub const TusdMinBalance: TusdBalance = TusdBalance::new(10_000_000);
-    pub const LiquidityBookPalletId: PalletId = PalletId(*b"bt/lbook");
+    pub const LiquidityBookPalletId: PalletId = subtensor_runtime_common::rails::LIQUIDITY_BOOK_PALLET_ID;
     /// Two bins differ in price by 0.2%: 0.3% of base fee covers a step and a half.
     pub const LiquidityBookBinStep: u16 = 20;
     /// One swap moves the price at most 64 bins, some 13.6%.
