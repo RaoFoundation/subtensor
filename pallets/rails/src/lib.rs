@@ -338,6 +338,13 @@ pub mod pallet {
         #[pallet::constant]
         type MinHarvest: Get<TaoBalance>;
 
+        /// The fee of a chain whose admin set none, in basis points: what the hub keeps, in
+        /// tUSD for the treasury ([`Pallet::treasury_account`]), of a deposit of the
+        /// stablecoin for tUSD on Bittensor and of an exit of tUSD to the stablecoin
+        /// ([`TusdFee`]).
+        #[pallet::constant]
+        type DefaultTusdFee: Get<u16>;
+
         /// Weights of this pallet's calls.
         type WeightInfo: WeightInfo;
     }
@@ -346,6 +353,12 @@ pub mod pallet {
     #[pallet::type_value]
     pub fn PhaseOneLimits() -> ChainLimits {
         ChainLimits::PHASE_ONE
+    }
+
+    /// The fee of a chain whose admin set none ([`Config::DefaultTusdFee`]).
+    #[pallet::type_value]
+    pub fn DefaultTusdFee<T: Config>() -> u16 {
+        T::DefaultTusdFee::get()
     }
 
     /// The order slots of a bridge whose admin set none: well below the places of the
@@ -576,7 +589,8 @@ pub mod pallet {
     pub type TotalsPolicyOf<T> = StorageValue<_, TotalsPolicy, ValueQuery>;
 
     /// MAP ( asset ) --> (block, rate) | When the hub last sent the totals of the token of
-    /// `asset`, and what one share was worth then, times `RATE_SCALE`.
+    /// `asset`, and what one share was worth then, times `RATE_SCALE`. A rate of
+    /// [`totals::UNDELIVERED_RATE`]: a spoke with the token missed them.
     #[pallet::storage]
     pub type ReportedTotals<T> =
         StorageMap<_, Blake2_128Concat, SpokeAsset, (u32, u128), OptionQuery>;
@@ -655,6 +669,14 @@ pub mod pallet {
         TusdBalance,
         OptionQuery,
     >;
+
+    /// MAP ( chain ) --> basis points | What the hub keeps, in tUSD for the treasury, of a
+    /// deposit of the chain's stablecoin for tUSD on Bittensor, and of an exit of tUSD to
+    /// the stablecoin on the chain: each leg of a round trip through tUSD pays it. A
+    /// chain that the admin has set none for has [`Config::DefaultTusdFee`].
+    #[pallet::storage]
+    pub type TusdFee<T: Config> =
+        StorageMap<_, Twox64Concat, OriginChain, u16, ValueQuery, DefaultTusdFee<T>>;
 
     /// MAP ( chain ) --> version | How often the admin changed the limits of the chain. A
     /// message that takes limits to a portal says this number, and a portal keeps the
@@ -1057,6 +1079,16 @@ pub mod pallet {
             heir: u32,
             messages: u32,
         },
+        /// The fee of a round trip through tUSD on `chain` was set, in basis points.
+        TusdFeeSet {
+            chain: OriginChain,
+            basis_points: u16,
+        },
+        /// The hub kept `tusd` for the treasury of a deposit for tUSD or of an exit of tUSD
+        /// at `bridge`.
+        TusdFeeTaken { bridge: BridgeId, tusd: TusdBalance },
+        /// The admin paid `tusd` of the treasury to `to`.
+        TreasuryPaid { to: T::AccountId, tusd: TusdBalance },
     }
 
     #[pallet::error]
@@ -1209,6 +1241,8 @@ pub mod pallet {
         /// Canonical TAO is registered on as many bridges as the hub reports its totals to
         /// ([`crate::types::MAX_TAO_BRIDGES`]).
         TooManyTaoBridges,
+        /// A fee is more than the whole amount: above 10,000 basis points.
+        InvalidFee,
     }
 
     #[pallet::hooks]
@@ -2311,6 +2345,47 @@ pub mod pallet {
             Self::deposit_event(Event::BasketTokenCodeSet { bridge, code });
             Ok(())
         }
+
+        /// Sets what the hub keeps for the treasury, in basis points, of a deposit of the
+        /// stablecoin of `chain` for tUSD on Bittensor and of an exit of tUSD to the
+        /// stablecoin on `chain` ([`TusdFee`]). Only the admin.
+        #[pallet::call_index(53)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_market_cap())]
+        pub fn set_tusd_fee(
+            origin: OriginFor<T>,
+            chain: OriginChain,
+            basis_points: u16,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            ensure!(
+                u128::from(basis_points) <= limits::BASIS_POINTS,
+                Error::<T>::InvalidFee
+            );
+            TusdFee::<T>::insert(chain, basis_points);
+            Self::deposit_event(Event::TusdFeeSet {
+                chain,
+                basis_points,
+            });
+            Ok(())
+        }
+
+        /// Pays `tusd` of what the treasury holds ([`Pallet::treasury_account`]) to `to`.
+        /// The treasury has no key: only the admin moves what it holds.
+        #[pallet::call_index(54)]
+        #[pallet::weight(
+            <T as Config>::WeightInfo::set_market_cap()
+                .saturating_add(T::DbWeight::get().reads_writes(2, 2))
+        )]
+        pub fn pay_treasury(
+            origin: OriginFor<T>,
+            to: T::AccountId,
+            tusd: TusdBalance,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            pallet_tusd::Pallet::<T>::do_transfer(&Self::treasury_account(), &to, tusd)?;
+            Self::deposit_event(Event::TreasuryPaid { to, tusd });
+            Ok(())
+        }
     }
 
     #[pallet::validate_unsigned]
@@ -2356,6 +2431,13 @@ impl<T: Config> Pallet<T> {
     /// The account in which an order's funds rest while it settles. Empty between orders.
     pub fn hub_account() -> T::AccountId {
         <T as Config>::PalletId::get().into_account_truncating()
+    }
+
+    /// The treasury of the rails: the account that keeps the fees of the round trips
+    /// through tUSD ([`TusdFee`]). No key signs for it: the admin pays out of it
+    /// ([`Pallet::pay_treasury`]).
+    pub fn treasury_account() -> T::AccountId {
+        <T as Config>::PalletId::get().into_sub_account_truncating(*b"fee/")
     }
 
     /// The account that holds the TAO behind all canonical TAO.

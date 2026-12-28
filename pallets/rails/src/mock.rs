@@ -166,6 +166,8 @@ parameter_types! {
     pub const LimitPeriod: u32 = LIMIT_PERIOD;
     pub const BasketPeriod: u32 = BASKET_PERIOD;
     pub const MinHarvest: TaoBalance = TaoBalance::new(MIN_HARVEST);
+    // The tests of a round trip set the fee: every other test counts what it moves whole.
+    pub const DefaultTusdFee: u16 = 0;
 }
 
 // The mock staking keeps its state in storage, as the subtensor pallet does: an order that
@@ -711,6 +713,7 @@ impl crate::Config for Test {
     type LimitPeriod = LimitPeriod;
     type BasketPeriod = BasketPeriod;
     type MinHarvest = MinHarvest;
+    type DefaultTusdFee = DefaultTusdFee;
     type WeightInfo = ();
 }
 

@@ -2385,6 +2385,10 @@ parameter_types! {
     /// claim of 0.02 TAO at one of the nine largest root validators left 6% to 22% of
     /// it in the validator's fund, and a claim of 0.1 TAO left 0.2% to 2.4%.
     pub const RailsMinHarvest: TaoBalance = TaoBalance::new(100_000_000);
+    /// Each leg of a round trip through tUSD, a deposit of the stablecoin for tUSD on
+    /// Bittensor and an exit of tUSD to the stablecoin, pays 10 basis points (0.1%) to the
+    /// treasury of the rails, until root sets another fee for the chain.
+    pub const RailsDefaultTusdFee: u16 = 10;
 }
 
 /// Root, or the guardian account that root named: may pause the rails and nothing else.
@@ -2433,6 +2437,7 @@ impl pallet_rails::Config for Runtime {
     type LimitPeriod = RailsLimitPeriod;
     type BasketPeriod = RailsBasketPeriod;
     type MinHarvest = RailsMinHarvest;
+    type DefaultTusdFee = RailsDefaultTusdFee;
     type WeightInfo = pallet_rails::weights::SubstrateWeight<Runtime>;
 }
 

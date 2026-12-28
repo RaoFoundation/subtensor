@@ -335,8 +335,11 @@ def deposit(
     the stablecoin, in a transaction of its own.
 
     The deposit costs nothing but the stablecoin and the gas of the
-    transaction: the protocol pays to carry the order and its answer. A deposit
-    must fit the limits of the chain (`btcli bridge limits`).
+    transaction: the protocol pays to carry the order and its answer. With
+    `--receive tusd` the hub keeps the chain's fee of the tUSD for the
+    treasury of the rails (10 basis points unless root set another), as it
+    does of an exit of tUSD to the stablecoin; the preview is net of it. A
+    deposit must fit the limits of the chain (`btcli bridge limits`).
 
     With `--receive basket`, the TAO is staked on root at the basket's validator,
     and the token of the basket is minted (`btcli bridge baskets`).

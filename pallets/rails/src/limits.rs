@@ -17,6 +17,14 @@
 //!
 //! A deposit is an order that pays with the stablecoin.
 //!
+//! A round trip through tUSD nets: a deposit of the stablecoin for tUSD on Bittensor, and
+//! an exit of tUSD to the stablecoin, first take back what the chain's window of the
+//! other direction holds, and count only the rest in their own ([`Pallet::count_netted`]).
+//! So only what the chain takes in or pays out net fills its windows: one payer who
+//! deposits and exits the same dollars again and again shuts out nobody, and pays the fee
+//! of each leg ([`crate::TusdFee`]). Neither window ever holds less than nothing, and the
+//! tUSD that a deposit mints is bounded on its own by the bridge's mint window.
+//!
 //! A window is a [`RateWindow`] over [`Config::LimitPeriod`] blocks. It is stored with the
 //! rate that it last ran under, and brought up to date when a message uses it. When the
 //! admin changes a rate, the window keeps what it has admitted, and gives it back at the
@@ -38,6 +46,9 @@ use crate::{
     BasketWindows, BridgeLimits, ChainPortals, ChainWindows, Config, Error, Event, LimitsVersion,
     Message, NetuidLimits, NetuidWindows, Pallet,
 };
+
+/// The basis points of a whole amount.
+pub const BASIS_POINTS: u128 = 10_000;
 
 /// What the hub counts a message as against the limits of its chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,14 +158,48 @@ impl<T: Config> Pallet<T> {
     /// and so counts nothing, if the message does not fit one of them: the caller runs
     /// this in a storage layer and discards it on failure.
     pub(crate) fn count(carried: &Carried, direction: Direction) -> DispatchResult {
+        Self::count_against(carried, direction, false)
+    }
+
+    /// Counts `carried`, a leg of a round trip through tUSD, as [`Pallet::count`] does,
+    /// but nets it in the chain's windows: it first takes back what the window of the
+    /// other direction holds, at most its own dollars, and counts only the rest in the
+    /// window of `direction`. The limit of one message holds for the whole of it.
+    pub(crate) fn count_netted(carried: &Carried, direction: Direction) -> DispatchResult {
+        Self::count_against(carried, direction, true)
+    }
+
+    fn count_against(carried: &Carried, direction: Direction, netted: bool) -> DispatchResult {
         let limits = BridgeLimits::<T>::get(carried.chain);
         ensure!(
             carried.dollars <= limits.per_message.to_u64(),
             Error::<T>::AboveMessageLimit
         );
-        ChainWindows::<T>::try_mutate(carried.chain, direction, |window| {
-            Self::admit(window, limits.chain_hourly, carried.dollars)
-        })?;
+        let mut counted = carried.dollars;
+        if netted {
+            let opposite = match direction {
+                Direction::Inbound => Direction::Outbound,
+                Direction::Outbound => Direction::Inbound,
+            };
+            let now = Self::now();
+            let mut against = ChainWindows::<T>::get(carried.chain, opposite).under_new_terms(
+                now,
+                limits.chain_hourly.to_u64(),
+                T::LimitPeriod::get(),
+            );
+            let offset = against.used.min(counted);
+            if offset != 0 {
+                against.used = against.used.saturating_sub(offset);
+                ChainWindows::<T>::insert(carried.chain, opposite, against);
+                counted = counted.saturating_sub(offset);
+            }
+        }
+        // A leg that the other direction took in full uses nothing of its own window.
+        if counted != 0 {
+            ChainWindows::<T>::try_mutate(carried.chain, direction, |window| {
+                Self::admit(window, limits.chain_hourly, counted)
+            })?;
+        }
         let [sold, bought] = carried.netuids;
         // A message that sells and buys on one subnet names it once.
         let bought = bought.filter(|netuid| Some(*netuid) != sold);

@@ -302,6 +302,7 @@ fn the_hub_keeps_its_funds_in_separate_accounts() {
     let accounts = [
         Rails::hub_account(),
         Rails::reserve_account(),
+        Rails::treasury_account(),
         Rails::alpha_vault(),
         Rails::hook_account(),
         Rails::tao_vault(),
@@ -312,6 +313,32 @@ fn the_hub_keeps_its_funds_in_separate_accounts() {
     for (position, account) in accounts.iter().enumerate() {
         assert!(!accounts[position + 1..].contains(account));
     }
+}
+
+/// The runtime's chains start with a fee of 10 basis points on each leg of a round trip
+/// through tUSD, and the hub keeps it for the treasury of the rails.
+#[test]
+fn a_deposit_for_tusd_pays_the_default_fee_to_the_treasury() {
+    rails_ext().execute_with(|| {
+        assert_eq!(pallet_rails::TusdFee::<Runtime>::get(BASE_CHAIN), 10);
+        assert!(subtensor_runtime_common::rails::is_hub_account(
+            &Rails::treasury_account()
+        ));
+        let alice = account(7);
+        let before = u64::from(Tusd::balance(&Rails::treasury_account()));
+        let deposit = order(
+            pallet_rails::NextOrder::<Runtime>::get(BASE),
+            1_000 * UNIT,
+            Destination::NativeTusd { to: alice.clone() },
+        );
+        let (status, amount_out, _) = deliver(&deposit);
+        assert_eq!((status, amount_out), (1, 999 * UNIT));
+        assert_eq!(u64::from(Tusd::balance(&alice)), 999 * UNIT);
+        assert_eq!(
+            u64::from(Tusd::balance(&Rails::treasury_account())),
+            before + UNIT
+        );
+    });
 }
 
 #[test]

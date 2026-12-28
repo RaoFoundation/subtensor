@@ -499,7 +499,8 @@ class BridgeOut(Intent):
 
     Pays ``amount`` of ``pay_with`` (``tusd`` or ``tao``) and has the bridge
     deliver ``receive`` to ``to_address`` on its chain: ``stable`` (the
-    stablecoin the bridge locked, one for one against tUSD), ``tao``
+    stablecoin the bridge locked, one for one against the tUSD left after the
+    chain's fee), ``tao``
     (sTAO, a share of the TAO vault that grows with its root yield: worth
     more than one TAO once the vault has earned), ``alpha`` (the
     alpha token of ``netuid``, a share of the stake the hub holds at the
@@ -512,9 +513,13 @@ class BridgeOut(Intent):
     the stablecoin it brought in. Fails rather than delivering less than the
     current quote less ``rate_tolerance``. With ``stable``, ``coin`` names the
     stablecoin by its place in the vault's list (1 is the first); 0 pays in the
-    coin that the recipient chose at the vault. The bridge takes no fee: the
-    protocol pays to deliver the hub's message. A plan's ``preview`` holds the
-    quote as ``receive`` and ``minimum``, in units of the delivered asset.
+    coin that the recipient chose at the vault. The protocol pays to deliver
+    the hub's message. tUSD paid for ``stable`` is a leg of a round trip
+    through tUSD: the hub keeps the chain's fee of it for the treasury of the
+    rails (``Rails.TusdFee``, 10 basis points unless root set another), as it
+    does of a deposit of the stablecoin for tUSD. No other route pays it. A
+    plan's ``preview`` holds the quote, which is net of the fee, as ``receive``
+    and ``minimum``, in units of the delivered asset.
     """
 
     op = "bridge_out"

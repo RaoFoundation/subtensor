@@ -377,7 +377,10 @@ baskets at the start of each walk. A token's totals are due once 361 blocks have
 since they were last sent and what a share is worth has changed, or at once when it
 changed by 1% or more; root sets both (`Rails.set_totals_policy`). The walk gathers what
 is due and sends it at its end, in one message to each spoke that has the tokens: up to
-64 tokens a message. Canonical TAO's totals change only at a harvest, and the harvest
+64 tokens a message. Totals that a spoke with the token misses, because its queue has no
+room, are not recorded as sent: they are due again once 361 blocks have passed, even if
+what a share is worth has not changed since, and go to every spoke that has the token
+again. Canonical TAO's totals change only at a harvest, and the harvest
 sends them. A token keeps the totals of the newest message by its nonce, so an older
 batch never overwrites a newer one. Totals are informational: every trade settles on the
 hub at the hub's values.
@@ -730,6 +733,25 @@ check protects the payer from a refund, and is not what bounds a loss.
   price. An order counts on the way in. If the hub pays on the spoke for it, it also
   counts on the way out. A payment from Bittensor counts on the way out. A refund
   counts as nothing: it returns what an order brought.
+- **A round trip through tUSD nets.** A deposit of the stablecoin for tUSD on
+  Bittensor and an exit of tUSD to the stablecoin are the two legs of a round trip.
+  Each leg first takes back what the chain's window of the other direction holds, at
+  most its own dollars, and counts only the rest in its own window
+  (`Pallet::count_netted`). So only what the chain takes in or pays out net fills its
+  windows: one payer who deposits and exits the same dollars again and again cannot
+  shut the windows to everyone else (audit 2026-12-28, M-1). Netting never takes a
+  window below nothing, and the limit of one message holds for the whole leg. What a
+  deposit mints is bounded on its own by the bridge's tUSD mint window, which netting
+  does not touch. Every other route counts as above.
+- **The fee of a round trip.** Each leg of a round trip through tUSD pays the fee of
+  its chain (`Rails.TusdFee`, 10 basis points by default, `Rails.set_tusd_fee`), rounded
+  up, in tUSD to the treasury of the rails (`Pallet::treasury_account`, a keyless
+  account of the hub; root pays out of it with `Rails.pay_treasury`). The windows count
+  what the leg brought; the recipient gets the rest, and the quotes (`RailsApi.
+  quote_order`, `quote_bridge_out`) say what is left. An empty treasury cannot hold less
+  than 0.01 tUSD, so a fee below that to an empty treasury is not taken. The fee stays
+  tUSD, which the portal's vault still backs. The portal's own copy of the deposit
+  window does not net: it counts deposits only, and exits do not give back to it.
 - **A window.** An hourly rate is a window that refills linearly (`RateWindow`): what
   a message uses of it comes back evenly over one hour. When root changes a rate, a
   window keeps what it has admitted and gives it back at the slower of the two rates
@@ -1104,6 +1126,7 @@ payer paid about as much gas to send the order.
 | Confirmations of a chain (hub) | set per chain; 10 blocks on Base | root |
 | When totals are sent (hub) | 361 blocks with a change, or a change of 1% | root (`set_totals_policy`) |
 | Liquidity Book fee (hub) | base 0.3%, variable as LFJ's, at most 10% | root (`set_fee_parameters`) |
+| Fee of a round trip through tUSD, each leg (hub, per chain) | 10 basis points, at most 10,000 | root (`set_tusd_fee`) |
 | Oracle guard of the pool (hub) | none | root (`set_oracle_guard`) |
 
 | Switch | Who turns it off | Who turns it on |

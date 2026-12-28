@@ -25,6 +25,12 @@ pub const TOTALS_NETUIDS_PER_BLOCK: u16 = 16;
 /// The baskets that the walk looks at, at its start.
 pub const TOTALS_BASKETS: usize = 16;
 
+/// The rate that [`ReportedTotals`] records for totals that a spoke which has the token
+/// missed: its queue had no room. No share is worth nothing ([`rate`] counts the virtual
+/// shares and alpha), so no rate is this. Such totals are due again after the policy's
+/// period, whatever the rate is then.
+pub const UNDELIVERED_RATE: u128 = 0;
+
 impl<T: Config> Pallet<T> {
     /// Looking at one token: its market or basket, the subnet, the stake, and when its
     /// totals were last sent.
@@ -177,6 +183,11 @@ impl<T: Config> Pallet<T> {
         let Some((at, last)) = ReportedTotals::<T>::get(asset) else {
             return true;
         };
+        // A spoke missed the last totals: they go again after the period, also to the
+        // spokes that have them, which keep the newest.
+        if last == UNDELIVERED_RATE {
+            return now.saturating_sub(at) >= policy.period;
+        }
         if rate == last {
             return false;
         }
@@ -190,12 +201,12 @@ impl<T: Config> Pallet<T> {
 
     /// Sends `entries` to each of `bridges` that has room, in one message with the tokens
     /// that it has, and records them as sent. A bridge whose queue is full misses them:
-    /// the next totals, or the next payment, tell it the rate.
+    /// totals that one of `bridges` with the token missed are recorded as not sent
+    /// everywhere ([`UNDELIVERED_RATE`]), and go again after the policy's period. Until
+    /// then the next payment tells the bridge the rate.
     pub(crate) fn send_totals(bridges: &[crate::BridgeId], entries: &[TotalsEntry], now: u32) {
+        let mut missed: alloc::vec::Vec<SpokeAsset> = alloc::vec::Vec::new();
         for bridge in bridges.iter().copied() {
-            if !Self::has_room(bridge) {
-                continue;
-            }
             let held: alloc::vec::Vec<TotalsEntry> = entries
                 .iter()
                 .filter(|entry| Tokens::<T>::contains_key(bridge, entry.asset))
@@ -204,13 +215,25 @@ impl<T: Config> Pallet<T> {
             if held.is_empty() {
                 continue;
             }
-            let entries = frame_support::BoundedVec::truncate_from(held);
-            let _ = with_storage_layer(|| Self::enqueue(bridge, Message::Totals { entries }));
+            let queued = Self::has_room(bridge) && {
+                let message = Message::Totals {
+                    entries: frame_support::BoundedVec::truncate_from(held.clone()),
+                };
+                with_storage_layer(|| Self::enqueue(bridge, message)).is_ok()
+            };
+            if !queued {
+                missed.extend(held.iter().map(|entry| entry.asset));
+            }
         }
         for entry in entries {
             let stake = u64::try_from(entry.stake).unwrap_or(u64::MAX);
             let shares = u64::try_from(entry.shares).unwrap_or(u64::MAX);
-            ReportedTotals::<T>::insert(entry.asset, (now, rate(stake, shares)));
+            let sent = if missed.contains(&entry.asset) {
+                UNDELIVERED_RATE
+            } else {
+                rate(stake, shares)
+            };
+            ReportedTotals::<T>::insert(entry.asset, (now, sent));
         }
         Self::deposit_event(Event::TotalsReported {
             count: u32::try_from(entries.len()).unwrap_or(u32::MAX),

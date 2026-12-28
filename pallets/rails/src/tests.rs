@@ -3245,6 +3245,59 @@ fn the_hub_sends_the_totals_of_many_tokens_in_one_message_when_they_are_due() {
     });
 }
 
+/// A spoke whose queue is full misses the totals of a walk. They are not recorded as sent
+/// to it: once its queue has room they reach it after the policy's period, although the
+/// rate of the token has not changed since.
+#[test]
+fn totals_that_a_full_queue_missed_are_sent_again_after_the_period() {
+    new_test_ext().execute_with(|| {
+        open_market(CHUTES, "Chutes");
+        settled(
+            SpokeAsset::Stable,
+            4_000 * UNIT,
+            Destination::Alpha {
+                netuid: netuid(CHUTES),
+                to: wallet(),
+            },
+        );
+        flush();
+        // Two passes: the first one finishes the walk that is under way.
+        let walk = || {
+            let steps = 2 * (NETUID_BOUND / crate::totals::TOTALS_NETUIDS_PER_BLOCK + 1);
+            for _ in 0..steps {
+                Rails::report_totals_on_idle(frame_support::weights::Weight::MAX);
+            }
+        };
+        let chutes_totals = |messages: Vec<Outbound>| {
+            messages.iter().any(|outbound| {
+                outbound.bridge == BASE
+                    && matches!(&outbound.message, Message::Totals { entries }
+                        if entries.iter().any(|entry| entry.asset == SpokeAsset::Alpha(netuid(CHUTES))))
+            })
+        };
+        // The queue of Base is full: the walk finds the totals due and Base misses them.
+        while Rails::has_room(BASE) {
+            assert_ok!(Rails::enqueue(BASE, Message::OrderLimit { limit: 0 }));
+        }
+        walk();
+        assert!(!chutes_totals(outbox()));
+        flush();
+
+        // Base has room again. Nothing changed, and within the period nothing is sent.
+        walk();
+        assert!(!chutes_totals(flush()));
+        let period = crate::TotalsPolicyOf::<Test>::get().period;
+        System::set_block_number(System::block_number() + u64::from(period));
+        walk();
+        assert!(chutes_totals(flush()));
+        // Now Base has them: an unchanged rate is not sent again.
+        System::set_block_number(System::block_number() + u64::from(period));
+        walk();
+        assert!(!chutes_totals(flush()));
+        assert_invariants();
+    });
+}
+
 /// What a harvest brings enters the rate of sTAO over a basket period, and the walk of
 /// the totals tells the spokes the rate that the lock released, with no other harvest.
 #[test]

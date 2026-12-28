@@ -596,7 +596,7 @@
   {
     "name": "bridge_out",
     "summary": "Pay TAO or tUSD on Bittensor for an asset delivered on another chain.",
-    "description": "Pay TAO or tUSD on Bittensor for an asset delivered on another chain.\n\nPays `amount` of `pay_with` (`tusd` or `tao`) and has the bridge\ndeliver `receive` to `to_address` on its chain: `stable` (the\nstablecoin the bridge locked, one for one against tUSD), `tao`\n(sTAO, a share of the TAO vault that grows with its root yield: worth\nmore than one TAO once the vault has earned), `alpha` (the\nalpha token of `netuid`, a share of the stake the hub holds at the\nsubnet's index hotkey) or `basket` (the token of the validator basket\n`basket`, a share of TAO staked on root at the basket's validators). TAO\nand tUSD trade through the canonical pool on\nthe way when the route needs it. The payment settles in this extrinsic or\nfails as a whole; the asset arrives on the other chain once the bridge has\nrelayed the hub's message, usually within a minute. A bridge releases only\nthe stablecoin it brought in. Fails rather than delivering less than the\ncurrent quote less `rate_tolerance`. With `stable`, `coin` names the\nstablecoin by its place in the vault's list (1 is the first); 0 pays in the\ncoin that the recipient chose at the vault. The bridge takes no fee: the\nprotocol pays to deliver the hub's message. A plan's `preview` holds the\nquote as `receive` and `minimum`, in units of the delivered asset.",
+    "description": "Pay TAO or tUSD on Bittensor for an asset delivered on another chain.\n\nPays `amount` of `pay_with` (`tusd` or `tao`) and has the bridge\ndeliver `receive` to `to_address` on its chain: `stable` (the\nstablecoin the bridge locked, one for one against the tUSD left after the\nchain's fee), `tao`\n(sTAO, a share of the TAO vault that grows with its root yield: worth\nmore than one TAO once the vault has earned), `alpha` (the\nalpha token of `netuid`, a share of the stake the hub holds at the\nsubnet's index hotkey) or `basket` (the token of the validator basket\n`basket`, a share of TAO staked on root at the basket's validators). TAO\nand tUSD trade through the canonical pool on\nthe way when the route needs it. The payment settles in this extrinsic or\nfails as a whole; the asset arrives on the other chain once the bridge has\nrelayed the hub's message, usually within a minute. A bridge releases only\nthe stablecoin it brought in. Fails rather than delivering less than the\ncurrent quote less `rate_tolerance`. With `stable`, `coin` names the\nstablecoin by its place in the vault's list (1 is the first); 0 pays in the\ncoin that the recipient chose at the vault. The protocol pays to deliver\nthe hub's message. tUSD paid for `stable` is a leg of a round trip\nthrough tUSD: the hub keeps the chain's fee of it for the treasury of the\nrails (`Rails.TusdFee`, 10 basis points unless root set another), as it\ndoes of a deposit of the stablecoin for tUSD. No other route pays it. A\nplan's `preview` holds the quote, which is net of the fee, as `receive`\nand `minimum`, in units of the delivered asset.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -673,9 +673,9 @@
         "pallet": "Rails",
         "call": "bridge_out",
         "path": "pallets/rails/src/lib.rs",
-        "line": 1293,
-        "end_line": 1315,
-        "url": "/code/pallets/rails/src/lib.rs#L1291-L1315",
+        "line": 1327,
+        "end_line": 1349,
+        "url": "/code/pallets/rails/src/lib.rs#L1325-L1349",
         "raw_url": "/code/raw/pallets/rails/src/lib.rs"
       }
     ]

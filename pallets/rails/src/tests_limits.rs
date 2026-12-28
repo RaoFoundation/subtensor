@@ -366,14 +366,16 @@ fn each_direction_has_its_own_window() {
         settled(SpokeAsset::Stable, 700 * UNIT, to_alice());
         assert_eq!(both(), (300 * UNIT, 1_000 * UNIT));
 
-        // A payment from Bittensor goes out, and nothing comes in for it.
+        // A payment of tUSD from Bittensor to the stablecoin goes out. It is the second
+        // leg of a round trip through tUSD: it takes back what came in, and uses the way
+        // out only for the rest, here nothing.
         assert_ok!(exit(600));
-        assert_eq!(both(), (300 * UNIT, 400 * UNIT));
+        assert_eq!(both(), (900 * UNIT, 1_000 * UNIT));
 
         // An order that the hub pays for on the spoke uses both: the way in for what it
         // brings, and the way out for its payment.
         settled(SpokeAsset::Stable, 300 * UNIT, canonical_tao.clone());
-        assert_eq!(both(), (0, 100 * UNIT));
+        assert_eq!(both(), (600 * UNIT, 700 * UNIT));
 
         // An hour later both are full. An exit uses the way out up, and an order that is
         // paid on the spoke is refunded for it, though the way in has room.
@@ -386,11 +388,23 @@ fn each_direction_has_its_own_window() {
             refunded(SpokeAsset::Stable, 200 * UNIT, canonical_tao),
             Error::<Test>::RateLimited.into()
         );
-        // The same dollars for an account on Bittensor need the way in only.
+        // The same dollars for tUSD on Bittensor go through: a deposit for tUSD takes back
+        // what the chain paid out, and uses the way in only for the rest.
         settled(SpokeAsset::Stable, 200 * UNIT, to_alice());
-        // And an exit of more than the way out admits fails as a whole.
-        assert_noop!(exit(101), Error::<Test>::RateLimited);
+        assert_eq!(both(), (200 * UNIT, 300 * UNIT));
+        // An exit takes back what came in first.
         assert_ok!(exit(100));
+        assert_eq!(both(), (300 * UNIT, 300 * UNIT));
+
+        // With nothing to take back, an exit uses the way out, and an exit of more than
+        // the way out admits fails as a whole.
+        settled(SpokeAsset::Stable, 1_000 * UNIT, to_alice());
+        pass_blocks(LIMIT_PERIOD);
+        assert_ok!(exit(600));
+        assert_eq!(both(), (1_000 * UNIT, 400 * UNIT));
+        assert_noop!(exit(401), Error::<Test>::RateLimited);
+        assert_ok!(exit(200));
+        assert_eq!(both(), (1_000 * UNIT, 200 * UNIT));
         assert_invariants();
     });
 }
@@ -498,12 +512,14 @@ fn each_subnet_has_its_own_window_on_a_chain() {
             refunded(SpokeAsset::Stable, UNIT, chutes_token()),
             Error::<Test>::RateLimited.into()
         );
-        // An order that names no subnet uses the chain's window only.
+        // An order that names no subnet uses the chain's window only. A deposit for tUSD
+        // first takes back what the chain paid out: the 300 of the token.
         settled(SpokeAsset::Stable, 1_000 * UNIT, to_alice());
         assert_eq!(
             room(None, Direction::Inbound),
-            (100_000 - 200 - 300 - 1_000) * UNIT
+            (100_000 - 200 - 300 - (1_000 - 300)) * UNIT
         );
+        assert_eq!(room(None, Direction::Outbound), 100_000 * UNIT);
         assert_invariants();
     });
 }
@@ -1401,6 +1417,245 @@ fn lock_and_mint_is_reserved_and_does_nothing() {
             BridgeEscrow::<Test>::get(NetUid::from(LIUM), BASE_CHAIN),
             GammaBalance::from(0)
         );
+        assert_invariants();
+    });
+}
+
+// ---------------------------------------------------------------- a round trip through tUSD
+
+/// What `who` holds of tUSD, in rao of a dollar.
+fn tusd_of(who: AccountId) -> u64 {
+    pallet_tusd::Pallet::<Test>::balance(&who).into()
+}
+
+/// What the exits in `sent` pay on the spoke.
+fn paid_out(sent: Vec<Outbound>) -> u64 {
+    sent.into_iter()
+        .filter_map(|outbound| match outbound.message {
+            Message::Credit {
+                amount,
+                refund: false,
+                ..
+            } => Some(amount),
+            _ => None,
+        })
+        .sum()
+}
+
+/// A deposit for tUSD and an exit of that tUSD to the stablecoin offset each other in the
+/// windows of their chain: one payer who goes round and round, at the full hourly rate,
+/// shuts out nobody, and only what the chain takes in or pays out net counts.
+#[test]
+fn a_round_trip_through_tusd_nets_in_the_chain_windows() {
+    new_test_ext().execute_with(|| {
+        set_limits(limits(1_000_000, 1_000, 1_000, 1_000_000));
+        // BOB, an honest user, has tUSD from an earlier hour.
+        settled(
+            SpokeAsset::Stable,
+            300 * UNIT,
+            Destination::NativeTusd { to: BOB },
+        );
+        pass_blocks(LIMIT_PERIOD);
+
+        for _ in 0..3 {
+            // ALICE deposits the whole hourly rate to herself on Bittensor: the way in is
+            // full...
+            settled(SpokeAsset::Stable, 1_000 * UNIT, to_alice());
+            assert_eq!(room(None, Direction::Inbound), 0);
+            assert_eq!(room(None, Direction::Outbound), 1_000 * UNIT);
+            // ...and exits all of it: the exit takes back what the deposit used, and
+            // uses nothing of the way out.
+            flush();
+            let held = tusd_of(ALICE);
+            assert_ok!(Rails::bridge_out(
+                RuntimeOrigin::signed(ALICE),
+                BASE,
+                NativeAsset::Tusd,
+                held,
+                to_wallet(),
+                0,
+            ));
+            assert_eq!(paid_out(flush()), held);
+            assert_eq!(room(None, Direction::Inbound), 1_000 * UNIT);
+            assert_eq!(room(None, Direction::Outbound), 1_000 * UNIT);
+        }
+
+        // Every other user's deposit and exit go through.
+        assert_eq!(
+            settled(
+                SpokeAsset::Stable,
+                5 * UNIT,
+                Destination::NativeTusd { to: BOB }
+            ),
+            5 * UNIT
+        );
+        assert_ok!(Rails::bridge_out(
+            RuntimeOrigin::signed(BOB),
+            BASE,
+            NativeAsset::Tusd,
+            100 * UNIT,
+            to_wallet(),
+            0,
+        ));
+        // An exit with nothing to take back uses the way out as before, and the deposit
+        // after it takes that back.
+        assert_eq!(room(None, Direction::Inbound), 1_000 * UNIT);
+        assert_eq!(room(None, Direction::Outbound), 905 * UNIT);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn only_the_admin_sets_the_tusd_fee() {
+    new_test_ext().execute_with(|| {
+        // The mock's chains start without a fee; the runtime's with 10 basis points.
+        assert_eq!(crate::TusdFee::<Test>::get(BASE_CHAIN), 0);
+        for origin in [
+            RuntimeOrigin::signed(ALICE),
+            RuntimeOrigin::signed(GUARDIAN),
+            RuntimeOrigin::none(),
+        ] {
+            assert_noop!(
+                Rails::set_tusd_fee(origin.clone(), BASE_CHAIN, 10),
+                DispatchError::BadOrigin
+            );
+            assert_noop!(
+                Rails::pay_treasury(origin, ALICE, UNIT.into()),
+                DispatchError::BadOrigin
+            );
+        }
+        // A fee of more than the whole amount is refused.
+        assert_noop!(
+            Rails::set_tusd_fee(RuntimeOrigin::root(), BASE_CHAIN, 10_001),
+            Error::<Test>::InvalidFee
+        );
+        assert_ok!(Rails::set_tusd_fee(RuntimeOrigin::root(), BASE_CHAIN, 10));
+        assert_eq!(crate::TusdFee::<Test>::get(BASE_CHAIN), 10);
+        // Each chain has its own.
+        assert_eq!(crate::TusdFee::<Test>::get(ETHEREUM_CHAIN), 0);
+        System::assert_has_event(
+            Event::TusdFeeSet {
+                chain: BASE_CHAIN,
+                basis_points: 10,
+            }
+            .into(),
+        );
+    });
+}
+
+/// Each leg of a round trip through tUSD keeps the fee of its chain for the treasury, in
+/// tUSD, and the quotes say what is left. No other route pays it.
+#[test]
+fn each_leg_of_a_round_trip_pays_the_fee_to_the_treasury() {
+    new_test_ext().execute_with(|| {
+        set_limits(limits(1_000_000, 1_000, 1_000, 1_000_000));
+        assert_ok!(Rails::set_tusd_fee(RuntimeOrigin::root(), BASE_CHAIN, 10));
+        let treasury = Rails::treasury_account();
+
+        // The deposit: 10 basis points of 1,000 dollars stay with the treasury.
+        assert_eq!(
+            Rails::quote_order(BASE, SpokeAsset::Stable, 1_000 * UNIT, to_alice()),
+            Ok(999 * UNIT)
+        );
+        assert_eq!(
+            settled(SpokeAsset::Stable, 1_000 * UNIT, to_alice()),
+            999 * UNIT
+        );
+        assert_eq!(tusd_of(ALICE), 999 * UNIT);
+        assert_eq!(tusd_of(treasury.clone()), UNIT);
+        System::assert_has_event(
+            Event::TusdFeeTaken {
+                bridge: BASE,
+                tusd: UNIT.into(),
+            }
+            .into(),
+        );
+        // The windows count what the leg brought.
+        assert_eq!(room(None, Direction::Inbound), 0);
+        flush();
+
+        // The exit: the fee is rounded up, and the spoke pays the rest. The exit takes
+        // back what it brings of the way in.
+        let fee = 999 * UNIT / 1_000;
+        assert_eq!(
+            Rails::quote_bridge_out(&ALICE, BASE, NativeAsset::Tusd, 999 * UNIT, to_wallet()),
+            Ok(999 * UNIT - fee)
+        );
+        assert_ok!(Rails::bridge_out(
+            RuntimeOrigin::signed(ALICE),
+            BASE,
+            NativeAsset::Tusd,
+            999 * UNIT,
+            to_wallet(),
+            999 * UNIT - fee,
+        ));
+        assert_eq!(paid_out(flush()), 999 * UNIT - fee);
+        assert_eq!(tusd_of(ALICE), 0);
+        assert_eq!(tusd_of(treasury.clone()), UNIT + fee);
+        assert_eq!(room(None, Direction::Inbound), 999 * UNIT);
+        assert_eq!(room(None, Direction::Outbound), 1_000 * UNIT);
+        // The fee is tUSD that the vault still backs.
+        assert_eq!(outstanding(BASE), UNIT + fee);
+
+        // A minimum above what is left after the fee fails as a whole.
+        settled(SpokeAsset::Stable, 100 * UNIT, to_alice());
+        assert_noop!(
+            Rails::bridge_out(
+                RuntimeOrigin::signed(ALICE),
+                BASE,
+                NativeAsset::Tusd,
+                99_900_000_000,
+                to_wallet(),
+                99_900_000_000,
+            ),
+            Error::<Test>::SlippageExceeded
+        );
+        let mut order = order(SpokeAsset::Stable, 100 * UNIT, to_alice());
+        order.min_out = 100 * UNIT;
+        let nonce = order.nonce;
+        assert_ok!(execute(order));
+        assert_eq!(
+            Receipts::<Test>::get(BASE, nonce).unwrap().outcome,
+            Outcome::Refunded {
+                error: Error::<Test>::SlippageExceeded.into()
+            }
+        );
+
+        // Other routes pay no such fee: a deposit for canonical TAO on the spoke.
+        let held = tusd_of(treasury.clone());
+        settled(
+            SpokeAsset::Stable,
+            100 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        assert_eq!(tusd_of(treasury.clone()), held);
+
+        // The admin pays out of the treasury.
+        assert_ok!(Rails::pay_treasury(RuntimeOrigin::root(), BOB, held.into()));
+        assert_eq!(tusd_of(treasury), 0);
+        assert_eq!(tusd_of(BOB), held);
+        assert_invariants();
+    });
+}
+
+/// An empty treasury cannot hold less than the least balance of tUSD: a leg whose fee is
+/// below it pays none, and goes through.
+#[test]
+fn an_empty_treasury_takes_no_fee_below_the_least_balance() {
+    new_test_ext().execute_with(|| {
+        assert_ok!(Rails::set_tusd_fee(RuntimeOrigin::root(), BASE_CHAIN, 10));
+        let treasury = Rails::treasury_account();
+        // 10 basis points of 5 dollars are half a cent.
+        assert_eq!(settled(SpokeAsset::Stable, 5 * UNIT, to_alice()), 5 * UNIT);
+        assert_eq!(tusd_of(treasury.clone()), 0);
+        // Once the treasury holds something, every fee counts.
+        settled(SpokeAsset::Stable, 10 * UNIT, to_alice());
+        assert_eq!(tusd_of(treasury.clone()), UNIT / 100);
+        assert_eq!(
+            settled(SpokeAsset::Stable, 5 * UNIT, to_alice()),
+            5 * UNIT - UNIT / 200
+        );
+        assert_eq!(tusd_of(treasury), UNIT / 100 + UNIT / 200);
         assert_invariants();
     });
 }

@@ -43,7 +43,7 @@ use frame_support::{
     traits::{UnixTime, fungible::Mutate, tokens::Preservation},
 };
 use sp_arithmetic::{Rounding, helpers_128bit::multiply_by_rational_with_rounding};
-use sp_core::H160;
+use sp_core::{Get, H160};
 use sp_runtime::{DispatchError, DispatchResult};
 use subtensor_runtime_common::{
     GammaBalance, NetUid, TaoBalance, Token, TusdBalance,
@@ -53,7 +53,8 @@ use subtensor_runtime_common::{
 use crate::{
     AlphaSupply, BasketSupply, BetaAllowlist, BetaAllowlistEnabled, BridgeLimits, Config,
     CurrencyOf, Destination, DissolvedPot, Error, Event, Markets, Message, NativeAsset, Order,
-    Pallet, Payer, RailsStaking, SpokeAsset, SubnetStatus, TaoSupply, Tokens, limits::Carried,
+    Pallet, Payer, RailsStaking, SpokeAsset, SubnetStatus, TaoSupply, Tokens, TusdFee,
+    limits::{BASIS_POINTS, Carried},
 };
 
 /// The virtual alpha and the virtual shares of every vault: a thousandth of a unit of each.
@@ -183,7 +184,15 @@ impl<T: Config> Pallet<T> {
             [sold, Self::subnet_of(&order.destination)],
             [sold_basket, Self::basket_of(&order.destination)],
         )?;
-        Self::count(&carried, Direction::Inbound)?;
+        // A deposit for tUSD on Bittensor is the first leg of a round trip through tUSD:
+        // it nets against what exits of tUSD paid out on the chain.
+        if order.source == SpokeAsset::Stable
+            && matches!(order.destination, Destination::NativeTusd { .. })
+        {
+            Self::count_netted(&carried, Direction::Inbound)?;
+        } else {
+            Self::count(&carried, Direction::Inbound)?;
+        }
         Self::deliver(
             bridge,
             funds,
@@ -327,6 +336,43 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
+    /// Moves the fee of a leg of a round trip through tUSD ([`TusdFee`]) out of `tusd` in
+    /// the hub account, to the treasury, and returns the rest. The fee is rounded up. An
+    /// empty treasury could not hold a fee below the least balance of tUSD, so it takes
+    /// none such: the first fees of a new treasury may be lost to it, never a leg.
+    fn take_tusd_fee(
+        bridge: BridgeId,
+        carried: &Carried,
+        tusd: TusdBalance,
+    ) -> Result<TusdBalance, DispatchError> {
+        let fee = multiply_by_rational_with_rounding(
+            u128::from(tusd.to_u64()),
+            u128::from(TusdFee::<T>::get(carried.chain)),
+            BASIS_POINTS,
+            Rounding::Up,
+        )
+        .and_then(|fee| u64::try_from(fee).ok())
+        .ok_or(Error::<T>::Overflow)?
+        .min(tusd.to_u64());
+        let treasury = Self::treasury_account();
+        let held = pallet_tusd::Pallet::<T>::balance(&treasury).to_u64();
+        let least = <T as pallet_tusd::Config>::MinBalance::get().to_u64();
+        if fee == 0 || held.saturating_add(fee) < least {
+            return Ok(tusd);
+        }
+        // The hub account holds the rest of the leg until the next step moves it out.
+        pallet_tusd::Pallet::<T>::do_transfer_from_reserve(
+            &Self::hub_account(),
+            &treasury,
+            fee.into(),
+        )?;
+        Self::deposit_event(Event::TusdFeeTaken {
+            bridge,
+            tusd: fee.into(),
+        });
+        Ok(tusd.to_u64().saturating_sub(fee).into())
+    }
+
     /// What the spoke of `bridge` can pay of `tusd`: the stablecoin has fewer decimals
     /// than the hub, and the spoke pays whole units of it.
     fn payable_stable(bridge: BridgeId, tusd: u64) -> Result<u64, DispatchError> {
@@ -393,9 +439,17 @@ impl<T: Config> Pallet<T> {
             order_limit: 0,
             coin: 0,
         };
+        // tUSD that leaves as the stablecoin, or the stablecoin that arrives as tUSD on
+        // Bittensor: a leg of a round trip through tUSD. It pays the fee of its chain and
+        // nets in the chain's windows. Funds that arrive as tUSD came from the stablecoin
+        // or from an account's tUSD on Bittensor.
+        let round_trip = matches!(funds, Funds::Tusd(_));
         let amount_out = match destination {
             Destination::Stable { to, coin } => {
-                let tusd = Self::as_tusd(funds)?;
+                let mut tusd = Self::as_tusd(funds)?;
+                if round_trip {
+                    tusd = Self::take_tusd_fee(bridge, carried, tusd)?;
+                }
                 // The minimum is for what the recipient gets: whole units of the
                 // stablecoin. The part of the tUSD below one unit is burned with the
                 // rest, and its stablecoin stays in the vault.
@@ -403,7 +457,11 @@ impl<T: Config> Pallet<T> {
                 ensure!(payout != 0, Error::<T>::AmountTooLow);
                 ensure!(payout >= min_out, Error::<T>::SlippageExceeded);
                 pallet_tusd::Pallet::<T>::burn(bridge, &hub, tusd)?;
-                Self::count(carried, Direction::Outbound)?;
+                if round_trip {
+                    Self::count_netted(carried, Direction::Outbound)?;
+                } else {
+                    Self::count(carried, Direction::Outbound)?;
+                }
                 let mut paid = credit(SpokeAsset::Stable, *to, payout, 0);
                 if let Message::Credit { coin: named, .. } = &mut paid {
                     *named = *coin;
@@ -412,7 +470,10 @@ impl<T: Config> Pallet<T> {
                 payout
             }
             Destination::NativeTusd { to } => {
-                let tusd = Self::as_tusd(funds)?;
+                let mut tusd = Self::as_tusd(funds)?;
+                if round_trip {
+                    tusd = Self::take_tusd_fee(bridge, carried, tusd)?;
+                }
                 ensure!(tusd.to_u64() >= min_out, Error::<T>::SlippageExceeded);
                 pallet_tusd::Pallet::<T>::do_transfer(&hub, to, tusd)?;
                 tusd.to_u64()
