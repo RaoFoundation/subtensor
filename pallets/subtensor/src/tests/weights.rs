@@ -6421,3 +6421,499 @@ fn test_crv3_yuma_timelocked_commit_limit_is_configurable_per_subnet() {
         );
     });
 }
+
+fn build_crv3_commit_for_round(
+    hotkey: &AccountId,
+    uids: Vec<u16>,
+    values: Vec<u16>,
+    version_key: u64,
+    identity_round: u64,
+    esk_seed: u8,
+) -> Vec<u8> {
+    let payload = WeightsTlockPayload {
+        hotkey: hotkey.encode(),
+        uids,
+        values,
+        version_key,
+    };
+    let serialized_payload = payload.encode();
+    let esk = [esk_seed; 32];
+    let rng = ChaCha20Rng::seed_from_u64(u64::from(esk_seed));
+    let pk_bytes = hex::decode(
+        "83cf0f2896adee7eb8b5f01fcad3912212c437e0073e911fb90022d3e760183c\
+         8c4b450b6a0a6c3ac6a5776a2d1064510d1fec758c921cc22b0e17e63aaf4bcb\
+         5ed66304de9cf809bd274ca73bab4af5a6e9c76a4bc09e76eae8991ef5ece45a",
+    )
+    .expect("pk hex");
+    let pub_key =
+        <TinyBLS381 as EngineBLS>::PublicKeyGroup::deserialize_compressed(&*pk_bytes).expect("pk");
+    let message = {
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(identity_round.to_be_bytes());
+        hasher.finalize().to_vec()
+    };
+    let identity = Identity::new(b"", vec![message]);
+    let ct = tle::<TinyBLS381, AESGCMStreamCipherProvider, ChaCha20Rng>(
+        pub_key,
+        esk,
+        &serialized_payload,
+        identity,
+        rng,
+    )
+    .expect("encrypt");
+    let mut commit_bytes = Vec::new();
+    ct.serialize_compressed(&mut commit_bytes)
+        .expect("serialize");
+    commit_bytes
+}
+
+#[test]
+fn test_reveal_crv3_early_period_skips_scan_and_preserves_multi_mechanism_state() {
+    new_test_ext(100).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let hotkey: AccountId = U256::from(1);
+        add_network(netuid, 50, 0);
+        MechanismCountCurrent::<Test>::insert(netuid, MechId::from(3u8));
+        SubtensorModule::set_commit_reveal_weights_enabled(netuid, true);
+        assert_ok!(SubtensorModule::set_reveal_period(netuid, 3));
+
+        // Ensure not due so cur_epoch == SubnetEpochIndex.
+        LastEpochBlock::<Test>::insert(netuid, SubtensorModule::get_current_block_as_u64());
+        PendingEpochAt::<Test>::insert(netuid, 0);
+
+        // Seed commits across mechanisms at epochs 0, 1, 2.
+        for mecid in 0..3u8 {
+            let idx = SubtensorModule::get_mechanism_storage_index(netuid, MechId::from(mecid));
+            for epoch in 0..3u64 {
+                TimelockedWeightCommits::<Test>::insert(
+                    idx,
+                    epoch,
+                    VecDeque::from([(
+                        hotkey,
+                        1u64,
+                        vec![mecid, epoch as u8].try_into().unwrap(),
+                        1000u64,
+                    )]),
+                );
+            }
+        }
+
+        // Case 1: base_epoch = 0, reveal_period = 3 -> base + 1 < reveal_period.
+        SubnetEpochIndex::<Test>::insert(netuid, 0);
+        System::reset_events();
+        assert_ok!(SubtensorModule::reveal_crv3_commits_for_subnet(netuid));
+        assert!(System::events().is_empty());
+
+        // Case 2: base_epoch = 2, reveal_period = 3, not due -> cur_epoch = 2 < 3.
+        SubnetEpochIndex::<Test>::insert(netuid, 2);
+        assert_ok!(SubtensorModule::reveal_crv3_commits_for_subnet(netuid));
+        assert!(System::events().is_empty());
+
+        // All seeded commits across all 3 mechanisms must remain untouched.
+        for mecid in 0..3u8 {
+            let idx = SubtensorModule::get_mechanism_storage_index(netuid, MechId::from(mecid));
+            for epoch in 0..3u64 {
+                assert_eq!(TimelockedWeightCommits::<Test>::get(idx, epoch).len(), 1);
+            }
+        }
+
+        // Case 3: MechanismCountCurrent == 0 should succeed cleanly both early and past period.
+        MechanismCountCurrent::<Test>::insert(netuid, MechId::from(0u8));
+        assert_ok!(SubtensorModule::reveal_crv3_commits_for_subnet(netuid));
+        SubnetEpochIndex::<Test>::insert(netuid, 5);
+        assert_ok!(SubtensorModule::reveal_crv3_commits_for_subnet(netuid));
+    });
+}
+
+#[test]
+fn test_reveal_crv3_reveal_period_zero_and_boundary_epoch_zero() {
+    new_test_ext(100).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let hotkey: AccountId = U256::from(1);
+        let coldkey: AccountId = U256::from(2);
+        let round: u64 = 1000;
+
+        add_network(netuid, 50, 0);
+        MechanismCountCurrent::<Test>::insert(netuid, MechId::from(2u8));
+        register_ok_neuron(netuid, hotkey, coldkey, 100_000);
+        SubtensorModule::set_stake_threshold(0);
+        SubtensorModule::set_weights_set_rate_limit(netuid, 0);
+        SubtensorModule::set_commit_reveal_weights_enabled(netuid, true);
+
+        let uid = SubtensorModule::get_uid_for_net_and_hotkey(netuid, &hotkey).unwrap();
+        SubtensorModule::set_validator_permit_for_uid(netuid, uid, true);
+        let version_key = SubtensorModule::get_weights_version_key(netuid);
+
+        let sig_bytes = hex::decode(
+            "b44679b9a59af2ec876b1a6b1ad52ea9b1615fc3982b19576350f93447cb1125\
+             e342b73a8dd2bacbe47e4b6b63ed5e39",
+        )
+        .unwrap();
+        pallet_drand::Pulses::<Test>::insert(
+            round,
+            Pulse {
+                round,
+                randomness: vec![0; 32].try_into().unwrap(),
+                signature: sig_bytes.try_into().unwrap(),
+            },
+        );
+
+        let commit_m0 =
+            build_crv3_commit_for_round(&hotkey, vec![uid], vec![10], version_key, round, 2);
+        let commit_m1 =
+            build_crv3_commit_for_round(&hotkey, vec![uid], vec![20], version_key, round, 3);
+
+        let idx0 = SubtensorModule::get_mechanism_storage_index(netuid, MechId::from(0u8));
+        let idx1 = SubtensorModule::get_mechanism_storage_index(netuid, MechId::from(1u8));
+
+        // Boundary cur_epoch == reveal_period == 1 -> reveal_epoch == 0 (skips prefix scan, reveals epoch 0).
+        RevealPeriodEpochs::<Test>::insert(netuid, 1);
+        SubnetEpochIndex::<Test>::insert(netuid, 1);
+        LastEpochBlock::<Test>::insert(netuid, SubtensorModule::get_current_block_as_u64());
+        PendingEpochAt::<Test>::insert(netuid, 0);
+
+        TimelockedWeightCommits::<Test>::insert(
+            idx0,
+            0u64,
+            VecDeque::from([(hotkey, 1u64, commit_m0.clone().try_into().unwrap(), round)]),
+        );
+        TimelockedWeightCommits::<Test>::insert(
+            idx1,
+            0u64,
+            VecDeque::from([(hotkey, 1u64, commit_m1.clone().try_into().unwrap(), round)]),
+        );
+        // Epoch 1 commit is for future reveal and must remain untouched.
+        TimelockedWeightCommits::<Test>::insert(
+            idx0,
+            1u64,
+            VecDeque::from([(hotkey, 2u64, commit_m0.clone().try_into().unwrap(), round)]),
+        );
+
+        assert_ok!(SubtensorModule::reveal_crv3_commits_for_subnet(netuid));
+        assert!(!TimelockedWeightCommits::<Test>::contains_key(idx0, 0u64));
+        assert!(!TimelockedWeightCommits::<Test>::contains_key(idx1, 0u64));
+        assert_eq!(TimelockedWeightCommits::<Test>::get(idx0, 1u64).len(), 1);
+        assert!(!SubtensorModule::get_weights_sparse(idx0)[uid as usize].is_empty());
+        assert!(!SubtensorModule::get_weights_sparse(idx1)[uid as usize].is_empty());
+
+        // reveal_period == 0 directly at epoch 0 and epoch 2 (with expired epochs 0 & 1 cleaned).
+        Weights::<Test>::remove(idx0, uid);
+        Weights::<Test>::remove(idx1, uid);
+        RevealPeriodEpochs::<Test>::insert(netuid, 0);
+        SubnetEpochIndex::<Test>::insert(netuid, 0);
+        TimelockedWeightCommits::<Test>::insert(
+            idx0,
+            0u64,
+            VecDeque::from([(hotkey, 3u64, commit_m0.clone().try_into().unwrap(), round)]),
+        );
+        assert_ok!(SubtensorModule::reveal_crv3_commits_for_subnet(netuid));
+        assert!(!TimelockedWeightCommits::<Test>::contains_key(idx0, 0u64));
+        assert!(!SubtensorModule::get_weights_sparse(idx0)[uid as usize].is_empty());
+
+        Weights::<Test>::remove(idx0, uid);
+        SubnetEpochIndex::<Test>::insert(netuid, 2);
+        TimelockedWeightCommits::<Test>::insert(
+            idx0,
+            0u64,
+            VecDeque::from([(hotkey, 4u64, vec![1u8].try_into().unwrap(), round)]),
+        );
+        TimelockedWeightCommits::<Test>::insert(
+            idx0,
+            1u64,
+            VecDeque::from([(hotkey, 5u64, vec![2u8].try_into().unwrap(), round)]),
+        );
+        TimelockedWeightCommits::<Test>::insert(
+            idx0,
+            2u64,
+            VecDeque::from([(hotkey, 6u64, commit_m0.try_into().unwrap(), round)]),
+        );
+        assert_ok!(SubtensorModule::reveal_crv3_commits_for_subnet(netuid));
+        assert!(!TimelockedWeightCommits::<Test>::contains_key(idx0, 0u64));
+        assert!(!TimelockedWeightCommits::<Test>::contains_key(idx0, 1u64));
+        assert!(!TimelockedWeightCommits::<Test>::contains_key(idx0, 2u64));
+        assert!(!SubtensorModule::get_weights_sparse(idx0)[uid as usize].is_empty());
+    });
+}
+
+#[test]
+fn test_reveal_crv3_shared_drand_round_missing_and_malformed_across_subnets() {
+    new_test_ext(100).execute_with(|| {
+        let sn1 = NetUid::from(1);
+        let sn2 = NetUid::from(2);
+        let hk1: AccountId = U256::from(11);
+        let hk2: AccountId = U256::from(12);
+        let hk3: AccountId = U256::from(13);
+        let ck: AccountId = U256::from(100);
+
+        for sn in [sn1, sn2] {
+            add_network(sn, 50, 0);
+            MechanismCountCurrent::<Test>::insert(sn, MechId::from(2u8));
+            for hk in [hk1, hk2, hk3] {
+                register_ok_neuron(sn, hk, ck, 100_000);
+                let uid = SubtensorModule::get_uid_for_net_and_hotkey(sn, &hk).unwrap();
+                SubtensorModule::set_validator_permit_for_uid(sn, uid, true);
+            }
+            SubtensorModule::set_stake_threshold(0);
+            SubtensorModule::set_weights_set_rate_limit(sn, 0);
+            SubtensorModule::set_commit_reveal_weights_enabled(sn, true);
+            assert_ok!(SubtensorModule::set_reveal_period(sn, 2));
+            SubnetEpochIndex::<Test>::insert(sn, 5);
+            LastEpochBlock::<Test>::insert(sn, SubtensorModule::get_current_block_as_u64());
+            PendingEpochAt::<Test>::insert(sn, 0);
+        }
+
+        let valid_round_a: u64 = 1000;
+        let valid_round_b: u64 = 2000;
+        let missing_round: u64 = 3000;
+        let bad_sig_round: u64 = 4000;
+
+        let sig_bytes = hex::decode(
+            "b44679b9a59af2ec876b1a6b1ad52ea9b1615fc3982b19576350f93447cb1125\
+             e342b73a8dd2bacbe47e4b6b63ed5e39",
+        )
+        .unwrap();
+        for r in [valid_round_a, valid_round_b] {
+            pallet_drand::Pulses::<Test>::insert(
+                r,
+                Pulse {
+                    round: r,
+                    randomness: vec![0; 32].try_into().unwrap(),
+                    signature: sig_bytes.clone().try_into().unwrap(),
+                },
+            );
+        }
+        pallet_drand::Pulses::<Test>::insert(
+            bad_sig_round,
+            Pulse {
+                round: bad_sig_round,
+                randomness: vec![0; 32].try_into().unwrap(),
+                signature: vec![0xde, 0xad, 0xbe, 0xef].try_into().unwrap(),
+            },
+        );
+
+        let uid1 = SubtensorModule::get_uid_for_net_and_hotkey(sn1, &hk1).unwrap();
+        let uid2 = SubtensorModule::get_uid_for_net_and_hotkey(sn1, &hk2).unwrap();
+        let uid3 = SubtensorModule::get_uid_for_net_and_hotkey(sn1, &hk3).unwrap();
+        let vk1 = SubtensorModule::get_weights_version_key(sn1);
+        let vk2 = SubtensorModule::get_weights_version_key(sn2);
+
+        let ct_sn1_hk1 = build_crv3_commit_for_round(
+            &hk1,
+            vec![uid1, uid2],
+            vec![10, 20],
+            vk1,
+            valid_round_a,
+            2,
+        );
+        let ct_sn1_hk2 = build_crv3_commit_for_round(
+            &hk2,
+            vec![uid1, uid3],
+            vec![30, 40],
+            vk1,
+            valid_round_a,
+            4,
+        );
+        let ct_sn1_hk3_b = build_crv3_commit_for_round(
+            &hk3,
+            vec![uid2, uid3],
+            vec![50, 60],
+            vk1,
+            valid_round_a,
+            5,
+        );
+        let ct_sn2_hk1 = build_crv3_commit_for_round(
+            &hk1,
+            vec![uid1, uid2],
+            vec![15, 25],
+            vk2,
+            valid_round_a,
+            6,
+        );
+
+        let sn1_m0 = SubtensorModule::get_mechanism_storage_index(sn1, MechId::from(0u8));
+        let sn1_m1 = SubtensorModule::get_mechanism_storage_index(sn1, MechId::from(1u8));
+        let sn2_m0 = SubtensorModule::get_mechanism_storage_index(sn2, MechId::from(0u8));
+        let sn2_m1 = SubtensorModule::get_mechanism_storage_index(sn2, MechId::from(1u8));
+
+        // Expired epochs < 3 must be cleaned across all mechanisms.
+        TimelockedWeightCommits::<Test>::insert(
+            sn1_m0,
+            1u64,
+            VecDeque::from([(hk1, 1u64, vec![1u8].try_into().unwrap(), missing_round)]),
+        );
+        TimelockedWeightCommits::<Test>::insert(
+            sn2_m1,
+            2u64,
+            VecDeque::from([(hk1, 2u64, vec![2u8].try_into().unwrap(), missing_round)]),
+        );
+
+        // Reveal epoch = 3 on sn1_m0: mix of missing round (x2), bad ciphertext, bad signature,
+        // valid round_a, valid round_b, and return to round_a.
+        TimelockedWeightCommits::<Test>::insert(
+            sn1_m0,
+            3u64,
+            VecDeque::from([
+                (
+                    hk1,
+                    10u64,
+                    vec![0xff, 0x00].try_into().unwrap(),
+                    missing_round,
+                ),
+                (
+                    hk1,
+                    11u64,
+                    ct_sn1_hk1.clone().try_into().unwrap(),
+                    valid_round_a,
+                ),
+                (
+                    hk2,
+                    12u64,
+                    vec![0x01, 0x02, 0x03].try_into().unwrap(),
+                    valid_round_a,
+                ),
+                (
+                    hk2,
+                    13u64,
+                    ct_sn1_hk2.clone().try_into().unwrap(),
+                    bad_sig_round,
+                ),
+                (
+                    hk2,
+                    14u64,
+                    vec![0x04, 0x05].try_into().unwrap(),
+                    bad_sig_round,
+                ),
+                (hk2, 15u64, ct_sn1_hk2.try_into().unwrap(), valid_round_b),
+                (hk3, 16u64, vec![0xaa].try_into().unwrap(), missing_round),
+                (
+                    hk3,
+                    17u64,
+                    ct_sn1_hk3_b.clone().try_into().unwrap(),
+                    valid_round_a,
+                ),
+            ]),
+        );
+
+        // Reveal epoch = 3 on sn1_m1: shares valid_round_a with sn1_m0.
+        TimelockedWeightCommits::<Test>::insert(
+            sn1_m1,
+            3u64,
+            VecDeque::from([(hk1, 18u64, ct_sn1_hk1.try_into().unwrap(), valid_round_a)]),
+        );
+
+        // Reveal epoch = 3 on sn2_m0: shares valid_round_a across subnets.
+        // sn2_m1 has NO reveal_epoch=3 entry (only expired epoch 2 above + future epoch 5).
+        TimelockedWeightCommits::<Test>::insert(
+            sn2_m0,
+            3u64,
+            VecDeque::from([(
+                hk1,
+                19u64,
+                ct_sn2_hk1.clone().try_into().unwrap(),
+                valid_round_a,
+            )]),
+        );
+        TimelockedWeightCommits::<Test>::insert(
+            sn2_m1,
+            5u64,
+            VecDeque::from([(hk1, 20u64, ct_sn2_hk1.try_into().unwrap(), valid_round_a)]),
+        );
+
+        System::reset_events();
+        SubtensorModule::reveal_crv3_commits();
+
+        // Expired epochs removed, future epoch preserved.
+        assert!(!TimelockedWeightCommits::<Test>::contains_key(sn1_m0, 1u64));
+        assert!(!TimelockedWeightCommits::<Test>::contains_key(sn2_m1, 2u64));
+        assert_eq!(TimelockedWeightCommits::<Test>::get(sn2_m1, 5u64).len(), 1);
+
+        // Missing-round commits preserved in exact FIFO retry order; bad commits dropped.
+        let retried = TimelockedWeightCommits::<Test>::get(sn1_m0, 3u64);
+        assert_eq!(retried.len(), 2);
+        assert_eq!(
+            (retried[0].0, retried[0].1, retried[0].3),
+            (hk1, 10u64, missing_round)
+        );
+        assert_eq!(
+            (retried[1].0, retried[1].1, retried[1].3),
+            (hk3, 16u64, missing_round)
+        );
+        assert!(!TimelockedWeightCommits::<Test>::contains_key(sn1_m1, 3u64));
+        assert!(!TimelockedWeightCommits::<Test>::contains_key(sn2_m0, 3u64));
+
+        // Weights set for all 5 valid reveals across sn1_m0, sn1_m1, sn2_m0.
+        assert!(!SubtensorModule::get_weights_sparse(sn1_m0)[uid1 as usize].is_empty());
+        assert!(!SubtensorModule::get_weights_sparse(sn1_m0)[uid2 as usize].is_empty());
+        assert!(!SubtensorModule::get_weights_sparse(sn1_m0)[uid3 as usize].is_empty());
+        assert!(!SubtensorModule::get_weights_sparse(sn1_m1)[uid1 as usize].is_empty());
+        assert!(!SubtensorModule::get_weights_sparse(sn2_m0)[uid1 as usize].is_empty());
+
+        // Exact TimelockedWeightsRevealed event sequence.
+        let revealed: Vec<(NetUidStorageIndex, AccountId)> = System::events()
+            .into_iter()
+            .filter_map(|rec| match rec.event {
+                RuntimeEvent::SubtensorModule(Event::TimelockedWeightsRevealed(idx, who)) => {
+                    Some((idx, who))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            revealed,
+            vec![
+                (sn1_m0, hk1),
+                (sn1_m0, hk2),
+                (sn1_m0, hk3),
+                (sn1_m1, hk1),
+                (sn2_m0, hk1),
+            ]
+        );
+    });
+}
+
+#[test]
+fn test_reveal_crv3_deferral_and_due_epoch_lookahead_consistency() {
+    new_test_ext(100).execute_with(|| {
+        let cap = SubtensorModule::get_max_epochs_per_block() as usize;
+        let n = cap + 2;
+        let mec0 = MechId::from(0u8);
+
+        for i in 0..n {
+            let netuid = NetUid::from((i + 1) as u16);
+            add_network(netuid, 100, 0);
+            assert_ok!(SubtensorModule::set_reveal_period(netuid, 1));
+            let idx = SubtensorModule::get_mechanism_storage_index(netuid, mec0);
+
+            if i == n - 1 {
+                // Due subnet beyond cap, still at base_epoch = 0 -> cur_epoch with lookahead = 1 == reveal_period.
+                // Must stay deferred (epoch 0 commit NOT removed).
+                PendingEpochAt::<Test>::insert(netuid, 1);
+                SubnetEpochIndex::<Test>::insert(netuid, 0);
+                TimelockedWeightCommits::<Test>::insert(
+                    idx,
+                    0u64,
+                    VecDeque::from([(U256::from(1u64), 0u64, Default::default(), 0u64)]),
+                );
+            } else {
+                // Due subnets, cur_epoch with lookahead = 10 -> expired epoch 0 should be cleaned unless deferred.
+                PendingEpochAt::<Test>::insert(netuid, 1);
+                SubnetEpochIndex::<Test>::insert(netuid, 9);
+                TimelockedWeightCommits::<Test>::insert(
+                    idx,
+                    0u64,
+                    VecDeque::from([(U256::from(1u64), 0u64, Default::default(), 0u64)]),
+                );
+            }
+        }
+
+        SubtensorModule::reveal_crv3_commits();
+
+        // First `cap` subnets ran (expired epoch 0 cleaned); last 2 were deferred (epoch 0 kept).
+        for i in 0..n {
+            let netuid = NetUid::from((i + 1) as u16);
+            let idx = SubtensorModule::get_mechanism_storage_index(netuid, mec0);
+            let kept = TimelockedWeightCommits::<Test>::contains_key(idx, 0u64);
+            assert_eq!(kept, i >= cap, "subnet {netuid} deferral mismatch");
+        }
+    });
+}
