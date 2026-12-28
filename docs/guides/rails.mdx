@@ -150,7 +150,9 @@ Choose **Sell** on the swap page, or call `sell` on the token contract. The toke
 and the hub pays you the stablecoin. A basket can also be sold for TAO or tUSD.
 
 You choose the stablecoin that you are paid in, USDC or USDS. An address can also set
-the coin for every payment to it, with `Vault.setPayoutToken`.
+the coin for every payment to it, with `Vault.setPayoutToken`. If the issuer of the
+named coin blocks your address, the payment waits until you choose another coin there;
+then `Portal.claim` pays it in that coin.
 
 The vault releases a limited amount of stablecoin in a period of time. A large payment
 can arrive in parts: the first part at once, and the rest later. The swap page shows

@@ -20,7 +20,6 @@ import {MockStable} from "../src/mocks/MockStable.sol";
 import {MockUsds} from "../src/mocks/MockUsds.sol";
 import {IWardMintable, UsdsFaucet} from "../src/mocks/UsdsFaucet.sol";
 import {AlphaToken} from "../src/tokens/AlphaToken.sol";
-import {BasketToken} from "../src/tokens/BasketToken.sol";
 
 interface IWards {
     function rely(address usr) external;
@@ -29,6 +28,7 @@ interface IWards {
 /// OpenZeppelin's `TimelockController`, as far as the deployment checks it.
 interface ITimelock {
     function getMinDelay() external view returns (uint256);
+    function hasRole(bytes32 role, address account) external view returns (bool);
 }
 
 /// @notice Deploys a spoke: the vault, the security module of the hub's bridge validators
@@ -47,7 +47,9 @@ interface ITimelock {
 ///   in their order, how many must sign, and their epoch.
 /// - `OWNER`: owns the portal and the vault: a timelock on a public network. On Base and
 ///   Ethereum the script refuses an owner that is not a `TimelockController` with a delay
-///   of at least `MIN_OWNER_DELAY`.
+///   of at least `MIN_OWNER_DELAY`, that does not administer itself, or that the deployer
+///   or the guardian administers. It cannot prove that the contract is a genuine
+///   `TimelockController`: verify its code and its roles before the deployment.
 /// - `GUARDIAN`: may pause. On Base and Ethereum it must not be the owner.
 /// - `USDC`, `USDS`, `SUSDS`, `PSM`: the stablecoins, sUSDS and Spark's PSM3. On a test
 ///   network leave `PSM` unset: mocks are deployed for what is unset. A USDS that is set
@@ -63,7 +65,9 @@ interface ITimelock {
 /// - `USDS_FAUCET`: on a test network, `true` deploys a faucet of 1,000 USDS an hour per
 ///   address and makes it a ward of USDS. The deployer must be a ward.
 /// - `OUTPUT`: where to write the addresses, under `deployments/`. It also holds
-///   `alphaTokenCode`, the hash that the hub's `set_alpha_token_code` takes.
+///   `alphaTokenCode`, the hash that the hub's `set_alpha_token_code` takes, and
+///   `basketTokenCode`, the address (`Portal.basketCode`) that `set_basket_token_code`
+///   takes.
 /// - `PRIVATE_KEY`: the deployer's key, optional: else Foundry's own signer options.
 contract DeploySpoke is Script {
     struct Assets {
@@ -81,12 +85,12 @@ contract DeploySpoke is Script {
     function run() external {
         // Base, Ethereum, and any network that the operator calls public.
         _mainnet = block.chainid == 8453 || block.chainid == 1 || vm.envOr("PUBLIC_NETWORK", false);
-        if (_mainnet) _checkOwner();
         // `PRIVATE_KEY` signs, if it is set: a key never needs to be on a command line.
         uint256 key = vm.envOr("PRIVATE_KEY", uint256(0));
         if (key == 0) vm.startBroadcast();
         else vm.startBroadcast(key);
         (, address deployer,) = vm.readCallers();
+        if (_mainnet) _checkOwner(deployer);
         Assets memory assets = _assets();
         IAmlOracle[] memory oracles = _oracles();
 
@@ -110,7 +114,9 @@ contract DeploySpoke is Script {
         string memory json = "spoke";
         if (faucet != address(0)) vm.serializeAddress(json, "usdsFaucet", faucet);
         vm.serializeBytes32(json, "alphaTokenCode", keccak256(type(AlphaToken).creationCode));
-        vm.serializeBytes32(json, "basketTokenCode", keccak256(type(BasketToken).creationCode));
+        // Not a hash: the hub's `set_basket_token_code` takes the address of the code that
+        // the portal clones for each basket.
+        vm.serializeAddress(json, "basketTokenCode", address(portal.basketCode()));
         vm.serializeAddress(json, "usdc", assets.usdc);
         vm.serializeAddress(json, "usds", assets.usds);
         vm.serializeAddress(json, "susds", assets.susds);
@@ -149,16 +155,33 @@ contract DeploySpoke is Script {
     }
 
     /// @dev On a public network the owner upgrades the portal and moves the vault's
-    /// limits: it must be a timelock, and the guardian someone else.
-    function _checkOwner() private view {
+    /// limits: it must be a timelock, and the guardian someone else. A `TimelockController`
+    /// administers itself; an admin beside it could grant itself the roles and skip the
+    /// delay, so neither the deployer nor the guardian may be one. A contract that only
+    /// answers a delay, or that answers every question the same, is refused.
+    function _checkOwner(address deployer) private view {
         address owner = vm.envAddress("OWNER");
+        address guardian = vm.envAddress("GUARDIAN");
         require(owner.code.length != 0, "the owner is not a contract: use a timelock");
         (bool ok, bytes memory delay) = owner.staticcall(abi.encodeCall(ITimelock.getMinDelay, ()));
         require(
-            ok && delay.length == 32 && abi.decode(delay, (uint256)) >= MIN_OWNER_DELAY,
+            ok && delay.length == 32 && abi.decode(delay, (uint256)) >= MIN_OWNER_DELAY
+                && _isAdmin(owner, owner) && !_isAdmin(owner, deployer)
+                && !_isAdmin(owner, guardian),
             "the owner is not a timelock with the least delay"
         );
-        require(vm.envAddress("GUARDIAN") != owner, "the guardian is the owner");
+        require(guardian != owner, "the guardian is the owner");
+    }
+
+    /// @dev Whether `timelock` answers that `account` holds its admin role. Any answer
+    /// other than a plain true counts as true for a stranger, as no for the timelock.
+    function _isAdmin(address timelock, address account) private view returns (bool) {
+        (bool ok, bytes memory answer) =
+            timelock.staticcall(abi.encodeCall(ITimelock.hasRole, (bytes32(0), account)));
+        if (!ok || answer.length != 32) return account != timelock;
+        uint256 word = abi.decode(answer, (uint256));
+        if (word > 1) return account != timelock;
+        return word == 1;
     }
 
     /// @dev On a test network with `USDS_FAUCET`: a faucet of USDS, made a ward of it.

@@ -573,7 +573,9 @@ Nothing of the rails runs in Bittensor's EVM. **On each spoke:**
   portal can do one thing at the vault: release dollars, inside a rate limit that only
   the owner changes. A payment leaves in the coin that the order named; an order that
   named none (coin 0) pays in the coin that its recipient chose (`setPayoutToken`), else
-  in the first. If the PSM cannot pay that coin, the payment leaves in USDS. On a chain
+  in the first. If the PSM cannot pay that coin, the payment leaves in USDS. If the coin
+  refuses the recipient (its issuer blocked it), the payment leaves in the coin that the
+  recipient chose with `setPayoutToken`, and waits until it chooses one. On a chain
   without PSM3 (Ethereum mainnet) the vault needs an adapter. What the savings earn
   above what the portal owes is surplus: anyone sends it to the hub with
   `Vault.reportInterest()`, as an order of the portal itself to `TO_INTEREST`, less one

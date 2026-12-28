@@ -95,4 +95,48 @@ contract PayoutCoinTest is Fixture {
         assertEq(usds.balanceOf(bob), 30e18);
         assertEq(portal.owed(bob), 0);
     }
+
+    /// Alice deposits 100 USDC, the issuer blocks her, and the hub refunds the order in the
+    /// coin she paid with, as the hub encodes every refund of a deposit.
+    function refundToABlockedPayer() internal {
+        uint64 order = deposit(alice, 100 * USDC, toTao(alice));
+        stable.setBlocked(alice, true);
+        mailbox.deliver(
+            portal,
+            HUB_DOMAIN,
+            GATEWAY,
+            creditBody(
+                hubNonce++, Wire.ASSET_STABLE, USDC_COIN, alice, 100 * UNIT, true, order, true, 0
+            )
+        );
+        assertEq(portal.owedIn(alice, USDC_COIN), 100 * UNIT);
+    }
+
+    function test_ACoinThatRefusesTheRecipientPaysInTheRecipientsChoice() public {
+        refundToABlockedPayer();
+        vm.prank(alice);
+        vault.setPayoutToken(address(usds));
+        vm.expectEmit(address(vault));
+        emit Vault.Released(alice, address(usds), 100e18);
+        assertEq(portal.claim(alice, USDC_COIN), 100 * UNIT);
+        assertEq(usds.balanceOf(alice), 100e18);
+        assertEq(stable.balanceOf(alice), 0);
+        assertEq(portal.owedIn(alice, USDC_COIN), 0);
+        assertEq(portal.totalOwed(), 0);
+        assertEq(stable.balanceOf(address(vault)), 0);
+        assertGe(vault.holdings(), portal.liabilities());
+    }
+
+    function test_ACoinThatRefusesARecipientWithoutAChoiceWaits() public {
+        refundToABlockedPayer();
+        // Alice chose nothing, or the coin that refuses her: the debt waits for her choice.
+        assertEq(portal.claim(alice, USDC_COIN), 0);
+        vm.prank(alice);
+        vault.setPayoutToken(address(stable));
+        assertEq(portal.claim(alice, USDC_COIN), 0);
+        assertEq(portal.owedIn(alice, USDC_COIN), 100 * UNIT);
+        assertEq(usds.balanceOf(alice), 0);
+        assertEq(vault.releasable(), 1_000_000 * UNIT);
+        assertGe(vault.holdings(), portal.liabilities());
+    }
 }

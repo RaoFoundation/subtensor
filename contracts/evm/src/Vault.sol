@@ -26,7 +26,9 @@ import {IPsm3} from "./interfaces/IPsm3.sol";
 /// order named; an order that named none pays in the one that its recipient chose
 /// (`setPayoutToken`), else in the vault's default one. The vault turns sUSDS back into it
 /// through the PSM. If the PSM cannot pay that coin, because its liquidity of the coin ran
-/// out, the payment leaves in USDS, which the PSM always pays.
+/// out, the payment leaves in USDS, which the PSM always pays. If the coin refuses the
+/// recipient (its issuer blocked it), the payment leaves in the coin that the recipient
+/// chose, if it chose another; until it does, the payment waits.
 ///
 /// sUSDS earns. What the vault holds beyond what the portal owes is surplus, and the
 /// owner takes it (`sweepSurplus`). The portal's debt never depends on the rate.
@@ -42,6 +44,11 @@ contract Vault is ReentrancyGuard {
     IERC20 public immutable usds;
     /// @notice The portal: the only caller of `release`.
     IPortal public immutable portal;
+
+    /// @dev The outcomes of `_tryPayOut`.
+    uint8 private constant PAID = 0;
+    uint8 private constant DRY = 1;
+    uint8 private constant REFUSED = 2;
 
     /// @notice What `reportInterest` leaves of the surplus: one dollar, with 9 decimals.
     uint256 public constant INTEREST_MARGIN = 1e9;
@@ -82,6 +89,8 @@ contract Vault is ReentrancyGuard {
     error NotAccepted(address token);
     error TooSmall();
     error NoSurplus();
+    /// @notice `token` refuses to pay `to`, and `to` chose no other coin.
+    error Refused(address token, address to);
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert OnlyOwner();
@@ -240,32 +249,49 @@ contract Vault is ReentrancyGuard {
         if (paused) revert Paused();
         releases.consume(dollars);
         address token = payoutIn(to, coin);
-        if (token != address(usds) && !_tryPayOut(token, fromDollars(token, dollars), to)) {
+        uint8 outcome = _tryPayOut(token, dollars, to);
+        if (outcome == REFUSED) {
+            // The coin refuses `to`: the coin that `to` chose pays instead, if it chose
+            // another. Else the whole call reverts, and the debt waits for its choice.
+            address chosen = payoutToken[to];
+            if (chosen == address(0) || chosen == token) revert Refused(token, to);
+            token = chosen;
+            outcome = _tryPayOut(token, dollars, to);
+            if (outcome == REFUSED) revert Refused(token, to);
+        }
+        if (outcome == DRY) {
             emit PaidInUsds(to, token, dollars);
             token = address(usds);
         }
         // USDS has 18 decimals, whether or not the vault takes it from payers.
         uint256 amount = token == address(usds) ? dollars * 1e9 : fromDollars(token, dollars);
-        if (token == address(usds)) _payOut(token, amount, to);
+        if (outcome == DRY) _payOut(token, amount, to);
         emit Released(to, token, amount);
     }
 
-    /// @dev As `_payOut`, but reports a PSM that cannot pay `token` instead of reverting.
-    /// The PSM pays the vault, and the vault pays `to` after: a coin that refuses to pay
-    /// `to` still reverts the whole call, as `_payOut` does. Only a PSM without the coin
-    /// sends the payment to USDS.
-    function _tryPayOut(address token, uint256 amount, address to) private returns (bool) {
-        if (amount == 0) return true;
+    /// @dev Pays `dollars` to `to` in `token`: `PAID`; or reports a PSM that cannot pay
+    /// `token` (`DRY`), or a coin that refuses to pay `to` (`REFUSED`), and pays nothing.
+    /// USDS, which the PSM always pays, goes to `to` directly. Another coin goes from the
+    /// PSM to the vault and then to `to`; what the coin refused goes back into sUSDS.
+    function _tryPayOut(address token, uint256 dollars, address to) private returns (uint8) {
+        if (token == address(usds)) {
+            _payOut(token, dollars * 1e9, to);
+            return PAID;
+        }
+        uint256 amount = fromDollars(token, dollars);
+        if (amount == 0) return PAID;
         uint256 shares = savings.balanceOf(address(this));
         savings.forceApprove(address(psm), shares);
         try psm.swapExactOut(address(savings), token, amount, shares, address(this), 0) returns (
             uint256
         ) {
-            IERC20(token).safeTransfer(to, amount);
-            return true;
+            if (IERC20(token).trySafeTransfer(to, amount)) return PAID;
+            IERC20(token).forceApprove(address(psm), amount);
+            psm.swapExactIn(token, address(savings), amount, 0, address(this), 0);
+            return REFUSED;
         } catch {
             savings.forceApprove(address(psm), 0);
-            return false;
+            return DRY;
         }
     }
 

@@ -52,8 +52,10 @@ Root's calls, in order. The test deployments do them with `ops/hub.mjs`.
    `Rails.set_bridge_threshold`.
 3. `Rails.set_chain_confirmations` (10 blocks on Base) and `Rails.set_bridge_mailbox`.
 4. `Rails.set_bridge_limits` for the chain: see [limits](/docs/guides/rails#limits).
-5. `Rails.set_alpha_token_code` and `Rails.set_basket_token_code`: the creation code of
-   the portal's tokens, so that the hub knows each token's address before it exists.
+5. `Rails.set_alpha_token_code` and `Rails.set_basket_token_code`, so that the hub knows
+   each token's address before it exists: the hash of the alpha token's creation code
+   (`alphaTokenCode` in the deployment file), and the address of the code that the portal
+   clones for each basket (`basketTokenCode`, the portal's `basketCode()`).
 6. `Rails.register_token` for canonical TAO, `Rails.set_tao_cap`.
 7. `Tusd.set_bridge_enabled`, `Rails.start`, `Rails.set_max_order_slots`, and
    `Rails.grant_slots` to give the portal its first slots.
