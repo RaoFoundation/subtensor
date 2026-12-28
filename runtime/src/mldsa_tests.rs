@@ -1697,7 +1697,7 @@ fn p384_algorithm_change_revokes_incompatible_proxies() {
 
 #[test]
 fn upgrade_revokes_preexisting_incompatible_proxies_once() {
-    use frame_support::traits::OnRuntimeUpgrade;
+    use frame_support::traits::{GetStorageVersion, OnRuntimeUpgrade, StorageVersion};
     with_profiles(|| {
         let real = register(104);
         let classical = AccountId::from(pair(105).public());
@@ -1710,12 +1710,36 @@ fn upgrade_revokes_preexisting_incompatible_proxies_once() {
         ));
         assert_eq!(Proxy::proxies(real.clone()).0.len(), 1);
 
+        // Test genesis writes proxy storage version 1. Clear it to simulate an
+        // upgrade from the pre-migration runtime.
+        StorageVersion::new(0).put::<Proxy>();
         crate::pq_proxy_migration::RevokeIncompatiblePqProxies::on_runtime_upgrade();
         assert!(Proxy::proxies(real.clone()).0.is_empty());
-        assert!(pallet_subtensor::HasMigrationRun::<Runtime>::get(
-            b"revoke_incompatible_pq_proxies_v1".to_vec()
-        ));
+        assert_eq!(Proxy::on_chain_storage_version(), StorageVersion::new(1));
 
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(real.clone()),
+            classical.clone().into(),
+            ProxyType::Any,
+            0,
+        ));
+        crate::pq_proxy_migration::RevokeIncompatiblePqProxies::on_runtime_upgrade();
+        assert_eq!(Proxy::proxies(real).0.len(), 1);
+    });
+}
+
+#[test]
+fn genesis_proxy_storage_version_skips_incompatible_proxy_cleanup() {
+    use frame_support::traits::{GetStorageVersion, OnRuntimeUpgrade, StorageVersion};
+    let mut ext: sp_io::TestExternalities = RuntimeGenesisConfig::default()
+        .build_storage()
+        .unwrap()
+        .into();
+    ext.execute_with(|| {
+        let real = register(106);
+        let classical = AccountId::from(pair(107).public());
+        fund(&classical);
+        assert_eq!(Proxy::on_chain_storage_version(), StorageVersion::new(1));
         assert_ok!(Proxy::add_proxy(
             RuntimeOrigin::signed(real.clone()),
             classical.clone().into(),

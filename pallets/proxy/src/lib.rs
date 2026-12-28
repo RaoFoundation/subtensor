@@ -45,7 +45,9 @@ use frame::{
     prelude::*,
     traits::{Currency, InstanceFilter, ReservableCurrency},
 };
+const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
 use frame_support::dispatch::extract_actual_weight;
+use frame_support::traits::StorageVersion;
 use frame_system::pallet_prelude::BlockNumberFor as SystemBlockNumberFor;
 pub use pallet::*;
 use subtensor_macros::freeze_struct;
@@ -207,6 +209,7 @@ pub mod pallet {
     use super::*;
 
     #[pallet::pallet]
+    #[pallet::storage_version(STORAGE_VERSION)]
     pub struct Pallet<T>(_);
 
     /// Configuration trait.
