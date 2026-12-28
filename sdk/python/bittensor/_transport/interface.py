@@ -21,6 +21,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional, TypeVar
 
 from .._policy import evaluate_policy
 from ..mldsa import supports_fixed_profile
+from ..shielding import _proxy_account_policy_allows
 from ..sp_core import (
     CRYPTO_ECDSA,
     ECDSA_SIGNATURE_LEN,
@@ -1044,6 +1045,10 @@ class SubstrateConnection:
     async def _is_direct_any_sudo_delegate(
         self, origin: str, sudo_key: str, block_hash: str
     ) -> bool:
+        if not await _proxy_account_policy_allows(
+            self, real=sudo_key, delegate=origin, block_hash=block_hash
+        ):
+            return False
         proxies_val = await self.query("Proxy", "Proxies", [sudo_key], block_hash=block_hash)
         grants = (proxies_val or ([], 0))[0] or []
         return any(
@@ -1390,6 +1395,16 @@ class SubstrateConnection:
         if module == "Proxy" and func in ("proxy", "proxy_announced"):
             real = self._ss58_from_arg(args.get("real"))
             if not real:
+                return "none"
+            delegate_for_policy = origin
+            if func == "proxy_announced":
+                delegate_for_policy = self._ss58_from_arg(args.get("delegate")) or origin
+            if not await _proxy_account_policy_allows(
+                self,
+                real=real,
+                delegate=delegate_for_policy,
+                block_hash=block_hash,
+            ):
                 return "none"
             if func == "proxy_announced":
                 delegate_arg = self._ss58_from_arg(args.get("delegate"))

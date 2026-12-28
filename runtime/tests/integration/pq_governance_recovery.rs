@@ -4,7 +4,7 @@
 
 use codec::Encode;
 use fp_self_contained::SelfContainedCall;
-use frame_support::{assert_noop, traits::Currency};
+use frame_support::{assert_noop, assert_ok, traits::Currency};
 use node_subtensor_runtime::{
     Address, Balances, BuildStorage, Executive, HashedAccounts, PqKeys, Proxy, Runtime,
     RuntimeCall, RuntimeGenesisConfig, RuntimeOrigin, System, TxExtension, UncheckedExtrinsic,
@@ -670,21 +670,19 @@ fn governance_recover_restores_evm_alias_and_hashed_accounts_via_h160_and_native
             H256::from(expected_alias1)
         );
 
-        // SecurityFloor upgrade: recovered HashedV1 meets PqRequired and refuses weaker classical delegates.
+        // SecurityFloor upgrade: recovered HashedV1 meets PqRequired and may still grant a classical proxy.
         assert!(HashedAccounts::authority_meets(
             &owner1,
             pallet_hashed_accounts::SecurityFloor::PqRequired
         ));
         let weak_delegate = AccountId::new([0xfe; 32]);
-        assert_noop!(
-            Proxy::add_proxy(
-                RuntimeOrigin::signed(owner1.clone()),
-                Address::Id(weak_delegate),
-                ProxyType::Any,
-                0,
-            ),
-            pallet_subtensor_proxy::Error::<Runtime>::AccountPolicyViolation
-        );
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(owner1.clone()),
+            Address::Id(weak_delegate.clone()),
+            ProxyType::Any,
+            0,
+        ));
+        assert_ok!(Proxy::find_proxy(&owner1, &weak_delegate, None));
 
         // 2. Recover EvmAlias #2 via RecoveryTarget::Native(owner2).
         let pq_seed2 = [0x52; 32];

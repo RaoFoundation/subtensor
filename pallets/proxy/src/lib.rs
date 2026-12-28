@@ -45,7 +45,9 @@ use frame::{
     prelude::*,
     traits::{Currency, InstanceFilter, ReservableCurrency},
 };
+const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
 use frame_support::dispatch::extract_actual_weight;
+use frame_support::traits::StorageVersion;
 use frame_system::pallet_prelude::BlockNumberFor as SystemBlockNumberFor;
 pub use pallet::*;
 use subtensor_macros::freeze_struct;
@@ -70,6 +72,23 @@ pub trait ProxyAccountPolicy<AccountId>:
     /// Whether an already-announced proxy call for `real` via `delegate` may execute now.
     fn allows_announced_execution(_real: &AccountId, _delegate: &AccountId) -> bool {
         true
+    }
+
+    /// Whether a proxied dispatch may proceed for this real/delegate pair.
+    fn allows_proxied_call<C: 'static>(
+        _real: &AccountId,
+        _delegate: &AccountId,
+        _call: &C,
+    ) -> bool {
+        true
+    }
+
+    /// Whether `real` may sponsor `delegate`'s proxy fees.
+    fn allows_fee_sponsorship(real: &AccountId, delegate: &AccountId) -> bool
+    where
+        AccountId: Clone,
+    {
+        Self::contains(&(real.clone(), delegate.clone()))
     }
 
     fn requires_protection(_account: &AccountId) -> bool {
@@ -190,6 +209,7 @@ pub mod pallet {
     use super::*;
 
     #[pallet::pallet]
+    #[pallet::storage_version(STORAGE_VERSION)]
     pub struct Pallet<T>(_);
 
     /// Configuration trait.
@@ -770,6 +790,10 @@ pub mod pallet {
             Self::find_proxy(&real, &delegate, None)?;
 
             if pays_fee {
+                ensure!(
+                    T::AccountPolicy::allows_fee_sponsorship(&real, &delegate),
+                    Error::<T>::AccountPolicyViolation
+                );
                 RealPaysFee::<T>::insert(&real, &delegate, ());
             } else {
                 RealPaysFee::<T>::remove(&real, &delegate);
@@ -1385,8 +1409,12 @@ impl<T: Config> Pallet<T> {
         // Authenticate the next real account without discarding restrictions inherited from an
         // outer proxy. Every nested effect must pass all filters in the proxy chain.
         let mut origin: T::RuntimeOrigin = frame_system::RawOrigin::Signed(real.clone()).into();
+        let filter_real = real.clone();
         origin.add_filter(move |c: &<T as frame_system::Config>::RuntimeCall| {
             if !inherited_origin.filter_call(c) {
+                return false;
+            }
+            if !T::AccountPolicy::allows_proxied_call(&filter_real, &def.delegate, c) {
                 return false;
             }
 
@@ -1469,6 +1497,6 @@ impl<T: Config> Pallet<T> {
     /// A real account sponsors its opted-in delegate while that delegate remains eligible.
     pub fn is_real_pays_fee(real: &T::AccountId, delegate: &T::AccountId) -> bool {
         RealPaysFee::<T>::contains_key(real, delegate)
-            && T::AccountPolicy::contains(&(real.clone(), delegate.clone()))
+            && T::AccountPolicy::allows_fee_sponsorship(real, delegate)
     }
 }

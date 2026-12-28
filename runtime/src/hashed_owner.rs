@@ -191,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn ownership_swaps_and_proxies_share_the_scheme_compatibility_matrix() {
+    fn ownership_swaps_keep_the_scheme_compatibility_matrix() {
         use frame_support::traits::Contains;
         use subtensor_hashed::Scheme;
         sp_io::TestExternalities::default().execute_with(|| {
@@ -229,13 +229,11 @@ mod tests {
                         HashedHotkeyOwnerPolicy::allows_coldkey_swap(real, authority),
                         expected
                     );
-                    assert_eq!(
-                        crate::hashed_auth::HashedProxyPolicy::contains(&(
-                            real.clone(),
-                            authority.clone()
-                        )),
-                        expected
-                    );
+                    // Proxy grants no longer require matching authority strength.
+                    assert!(crate::hashed_auth::HashedProxyPolicy::contains(&(
+                        real.clone(),
+                        authority.clone()
+                    )));
                 }
             }
         });
@@ -305,7 +303,7 @@ mod tests {
                     },
                 );
             }
-            // Ownership may cross schemes; coldkey swaps and proxies may not.
+            // Ownership may cross schemes; coldkey swaps still require matching strength.
             assert!(HashedHotkeyOwnerPolicy::allows_owner(
                 &classical, &protected
             ));

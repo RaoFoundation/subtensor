@@ -369,26 +369,20 @@ async def test_ms_classical_delegation_matches_the_account_policy(code):
             "grant classical delegate under the account policy",
             bt.calls.Proxy.add_proxy(delegate=delegate.ss58_address, proxy_type="Any", delay=0),
             owner,
-            success=not requires_registration(owner),
-            error=None if not requires_registration(owner) else "AccountPolicyViolation",
         )
-        if not requires_registration(owner):
-            await run.submit(
-                "classical delegate spends from an ordinary fixed MS account",
-                bt.calls.Proxy.proxy(
-                    real=owner.ss58_address,
-                    force_proxy_type="Any",
-                    call=await client.compose(
-                        bt.calls.Balances.transfer_keep_alive(
-                            dest=recipient.ss58_address, value=10**9
-                        )
-                    ),
+        await run.submit(
+            "classical delegate spends through the granted proxy",
+            bt.calls.Proxy.proxy(
+                real=owner.ss58_address,
+                force_proxy_type="Any",
+                call=await client.compose(
+                    bt.calls.Balances.transfer_keep_alive(dest=recipient.ss58_address, value=10**9)
                 ),
-                delegate,
-            )
-            assert (await run.query("System", "Account", recipient))["data"]["free"] == 10**9
+            ),
+            delegate,
+        )
+        assert (await run.query("System", "Account", recipient))["data"]["free"] == 10**9
+        if not requires_registration(owner):
             assert await run.query("HashedAccounts", "MlDsaAccounts", owner) is None
-        else:
-            assert not (await run.query("Proxy", "Proxies", owner))[0]
         run.report["successful"] = True
         run.save()

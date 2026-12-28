@@ -24,6 +24,7 @@ mod hashed_owner;
 mod hashed_tests;
 #[cfg(test)]
 mod mldsa_test_weights;
+mod pq_proxy_migration;
 mod proxy_filters;
 pub use subtensor_runtime_common::small_order;
 pub mod staking_fee;
@@ -2496,6 +2497,8 @@ pub type TxExtension<const AUTHORIZED: bool = false> = (
 
 type Migrations = (
     authority_codec_migration::MigrateAuthorityCodec,
+    // One-shot: drop proxy grants that an earlier authority change left stored but inert.
+    pq_proxy_migration::RevokeIncompatiblePqProxies,
     // Schedule bounded conversion; transitional staking getters read both formats.
     pallet_subtensor::migrations::migrate_alpha_v2::Migration<Runtime>,
     // Rebuild historically missing associations in bounded idle batches, after

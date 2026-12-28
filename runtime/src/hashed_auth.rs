@@ -271,8 +271,7 @@ fn combine_sudo_modes(a: SudoOverrideMode, b: SudoOverrideMode) -> SudoOverrideM
 }
 
 fn is_direct_any_sudo_delegate(origin: &AccountId, sudo_key: &AccountId) -> bool {
-    use frame_support::traits::Contains;
-    HashedProxyPolicy::contains(&(sudo_key.clone(), origin.clone()))
+    compatible_authority(sudo_key, origin)
         && crate::pallet_proxy::Proxies::<Runtime>::get(sudo_key)
             .0
             .into_iter()
@@ -318,7 +317,7 @@ fn classify_sudo_call_inner(
     pq_outer_kind: PqOuterSignerKind,
     outer_signer: &AccountId,
 ) -> SudoOverrideMode {
-    use frame_support::traits::{Contains, InstanceFilter, ReservableCurrency};
+    use frame_support::traits::{InstanceFilter, ReservableCurrency};
     use sp_runtime::traits::Hash;
 
     if depth >= MAX_SUDO_WRAPPER_DEPTH {
@@ -357,7 +356,7 @@ fn classify_sudo_call_inner(
             let crate::Address::Id(real_id) = real else {
                 return SudoOverrideMode::None;
             };
-            if !HashedProxyPolicy::contains(&(real_id.clone(), origin.clone())) {
+            if !compatible_authority(real_id, origin) {
                 return SudoOverrideMode::None;
             }
             let Some(def) = crate::pallet_proxy::Proxies::<Runtime>::get(real_id)
@@ -397,7 +396,7 @@ fn classify_sudo_call_inner(
             if delegate_id != origin {
                 return SudoOverrideMode::None;
             }
-            if !HashedProxyPolicy::contains(&(real_id.clone(), delegate_id.clone()))
+            if !compatible_authority(real_id, delegate_id)
                 || !<HashedProxyPolicy as crate::pallet_proxy::ProxyAccountPolicy<AccountId>>::allows_announced_execution(real_id, delegate_id)
             {
                 return SudoOverrideMode::None;
@@ -1326,11 +1325,16 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
         Ok(())
     }
 
+    fn on_governance_recovery(account: &AccountId) {
+        revoke_all_proxies(account);
+    }
+
     fn sudo_account() -> Option<AccountId> {
         pallet_sudo::Key::<Runtime>::get()
     }
 
     fn on_authority_changed(account: &AccountId) {
+        revoke_incompatible_proxies(account);
         crate::LimitOrders::revoke_live_approvals(account);
         subtensor_precompiles::StakingPrecompileV2::<Runtime>::revoke_allowances(account);
 
@@ -1990,19 +1994,16 @@ pub struct OnHashedRegistered;
 /// coldkey swaps keep matching-strength checks via `allows_coldkey_swap`.
 fn check_pq_authority_ready_inner(
     account: &AccountId,
-    allow_self_proxy: bool,
     check_alias: bool,
+    check_proxy_floor: bool,
 ) -> DispatchResult {
     use pallet_hashed_accounts::SecurityFloor;
     let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
     ensure!(
-        proxies.iter().all(|proxy| {
-            (allow_self_proxy && proxy.delegate == *account)
-                || crate::HashedAccounts::authority_meets(
-                    &proxy.delegate,
-                    SecurityFloor::PqRequired,
-                )
-        }),
+        !check_proxy_floor
+            || proxies.iter().all(|proxy| {
+                crate::HashedAccounts::authority_meets(&proxy.delegate, SecurityFloor::PqRequired)
+            }),
         DispatchError::Other("MlDsaRequiresPqDelegates")
     );
     ensure!(
@@ -2052,11 +2053,11 @@ fn check_pq_authority_ready_inner(
 }
 
 fn check_pq_authority_preconditions(account: &AccountId) -> DispatchResult {
-    check_pq_authority_ready_inner(account, false, false)
+    check_pq_authority_ready_inner(account, false, true)
 }
 
 fn check_pq_authority_ready(account: &AccountId) -> DispatchResult {
-    check_pq_authority_ready_inner(account, false, true)
+    check_pq_authority_ready_inner(account, true, true)
 }
 
 /// Reject, rather than silently erase, alternate control routes when installing
@@ -2288,7 +2289,7 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
             subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()),
             DispatchError::Other("OnCurveStatelessPqRequiresRegistration")
         );
-        check_pq_authority_ready_inner(account, true, false)
+        check_pq_authority_ready_inner(account, false, false)
     }
 
     fn on_sponsored_deposit(
@@ -2760,6 +2761,33 @@ fn deposit_guarded_proxied_shield_enforces_era_cap_and_ciphertext_parse() {
     );
 }
 
+pub(crate) fn revoke_incompatible_proxies(account: &AccountId) {
+    let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
+    for def in proxies {
+        if !compatible_authority(account, &def.delegate) {
+            if crate::Proxy::remove_proxy_delegate(
+                account,
+                def.delegate.clone(),
+                def.proxy_type,
+                def.delay,
+            )
+            .is_err()
+            {
+                crate::Proxy::remove_all_proxy_delegates(account);
+            }
+            crate::Proxy::invalidate_announcements(account, &def.delegate);
+        }
+    }
+}
+
+fn revoke_all_proxies(account: &AccountId) {
+    let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
+    for def in proxies {
+        crate::Proxy::invalidate_announcements(account, &def.delegate);
+    }
+    crate::Proxy::remove_all_proxy_delegates(account);
+}
+
 /// Alternative authorities must also use committed, rotating keys.
 /// Ordinary accounts retain their existing ownership and proxy behavior.
 pub(crate) fn compatible_authority(account: &AccountId, authority: &AccountId) -> bool {
@@ -2788,19 +2816,43 @@ fn authority_satisfies_scheme(_: subtensor_hashed::Scheme, authority: &AccountId
     )
 }
 
-/// Prevent weaker delegates from bypassing a protected account's policy.
+/// PQ accounts may grant and execute classical proxy delegates.
+/// Sudo dispatch, sudo-override classification, fee sponsorship, and freeze
+/// checks for incompatible delegates still use `compatible_authority`.
 pub struct HashedProxyPolicy;
 impl frame_support::traits::Contains<(AccountId, AccountId)> for HashedProxyPolicy {
     fn contains((real, delegate): &(AccountId, AccountId)) -> bool {
-        compatible_authority(real, delegate)
+        pallet_sudo::Key::<Runtime>::get().as_ref() != Some(real)
+            || compatible_authority(real, delegate)
     }
 }
 impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
+    fn allows_proxied_call<C: 'static>(real: &AccountId, delegate: &AccountId, call: &C) -> bool {
+        let Some(call) = (call as &dyn core::any::Any).downcast_ref::<RuntimeCall>() else {
+            return true;
+        };
+        if compatible_authority(real, delegate) {
+            return true;
+        }
+        if pallet_pq_keys::EcFrozen::<Runtime>::get()
+            && !<crate::proxy_filters::FrozenEcAllowedCalls as frame_support::traits::Contains<
+                RuntimeCall,
+            >>::contains(call)
+        {
+            return false;
+        }
+        true
+    }
+    fn allows_fee_sponsorship(real: &AccountId, delegate: &AccountId) -> bool {
+        compatible_authority(real, delegate)
+    }
     fn allows_announced_execution(real: &AccountId, delegate: &AccountId) -> bool {
         if !pallet_pq_keys::EcFrozen::<Runtime>::get() {
             return true;
         }
-        account_active_during_freeze(real) && account_active_during_freeze(delegate)
+        compatible_authority(real, delegate)
+            && account_active_during_freeze(real)
+            && account_active_during_freeze(delegate)
     }
     fn requires_protection(account: &AccountId) -> bool {
         crate::HashedAccounts::requires_pq_derived_protection(account)
