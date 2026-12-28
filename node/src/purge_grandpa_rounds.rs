@@ -200,15 +200,23 @@ fn purge_parity_db(path: &Path, dry_run: bool) -> Result<()> {
         drop(parity_db::Db::open(&options).map_err(db_error)?);
         let db = parity_db::Db::open(&options).map_err(db_error)?;
         let kept = records_to_keep(|key| db.get(AUX_COLUMN, key).map_err(db_error))?;
-        let stored = count_records(&db, path)?;
-        let expected = stored
-            .checked_sub(kept.len() as u64)
-            .ok_or_else(|| input("the aux column holds fewer records than were read from it"))?;
-        let found = count_rounds(&db, expected)?;
-        if found != expected {
+        let kept_count = kept.len() as u64;
+        let mut stored = match count_index_keys(path)? {
+            Some(stored) => stored,
+            None => count_records(&db)?,
+        };
+        let found = count_rounds(&db, stored.saturating_sub(kept_count))?;
+        let known = found.saturating_add(kept_count);
+        if known < stored {
+            // Every round was looked up, so `known` is exact. The index can still list records
+            // that are gone.
+            println!("The index does not match. Reading every record, this takes longer.");
+            stored = count_records(&db)?;
+        }
+        if known < stored {
             return Err(input(format!(
                 "{} records in the aux column belong to no known key. Nothing was changed.",
-                expected.saturating_sub(found)
+                stored.saturating_sub(known)
             )));
         }
         println!(
@@ -284,40 +292,62 @@ fn records_to_keep(get: impl Fn(&[u8]) -> Result<Option<Vec<u8>>>) -> Result<Vec
     Ok(kept)
 }
 
-/// Count the records in the aux column.
+/// Count the keys in the index file of the aux column.
 ///
-/// ParityDB can only count by reading every value, 4 KB at a time, which takes most of an hour
-/// for a mainnet node. Its index file has one non-zero entry per record, so count those. An
-/// index can hold the same entry twice, always in the same chunk; that is one record. If the
-/// format ever changed, the count would not match the known records and the purge would refuse.
-fn count_records(db: &parity_db::Db, path: &Path) -> Result<u64> {
+/// This is much faster than [`count_records`]. An entry is the part of the key that its chunk
+/// does not imply, followed by the address of the record. Rewriting a record while ParityDB
+/// resizes the index can leave its old entry behind, so entries with the same key in a chunk
+/// count once. Two records can share these key bits too, at odds of about one in ten for a whole
+/// mainnet database. The count is then one too low, which matters only if there is an unknown
+/// record as well.
+///
+/// `None` while the index is being resized: the records are spread over two files.
+fn count_index_keys(path: &Path) -> Result<Option<u64>> {
     const INDEX_HEADER: u64 = 16 * 1024;
     const INDEX_CHUNK: usize = 512;
+    /// 64 entries per chunk and 256 value tables.
+    const ADDRESS_BITS_BESIDES_INDEX: u32 = 6 + 8;
 
     let prefix = format!("index_{AUX_COLUMN:02}_");
     let mut index_files = Vec::new();
     for entry in fs::read_dir(path)? {
         let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
-            index_files.push(entry.path());
+        if let Some(bits) = entry.file_name().to_string_lossy().strip_prefix(&prefix) {
+            let bits: u32 = bits
+                .parse()
+                .map_err(|_| input("unexpected name of the aux column index"))?;
+            index_files.push((bits, entry.path()));
         }
     }
+    let [(index_bits, index)] = index_files.as_slice() else {
+        return Ok(None);
+    };
+    let address_bits = index_bits.saturating_add(ADDRESS_BITS_BESIDES_INDEX);
+
     let mut count = 0u64;
-    if let [index] = index_files.as_slice() {
-        let mut index = BufReader::with_capacity(1024 * 1024, File::open(index)?);
-        io::copy(&mut index.by_ref().take(INDEX_HEADER), &mut io::sink())?;
-        let mut chunk = [0u8; INDEX_CHUNK];
-        while !index.fill_buf()?.is_empty() {
-            index.read_exact(&mut chunk)?;
-            let (entries, _) = chunk.as_chunks::<8>();
-            let mut entries: Vec<_> = entries.iter().filter(|entry| **entry != [0; 8]).collect();
-            entries.sort_unstable();
-            entries.dedup();
-            count = count.saturating_add(entries.len() as u64);
-        }
-        return Ok(count);
+    let mut index = BufReader::with_capacity(1024 * 1024, File::open(index)?);
+    io::copy(&mut index.by_ref().take(INDEX_HEADER), &mut io::sink())?;
+    let mut chunk = [0u8; INDEX_CHUNK];
+    while !index.fill_buf()?.is_empty() {
+        index.read_exact(&mut chunk)?;
+        let (entries, _) = chunk.as_chunks::<8>();
+        let mut keys: Vec<u64> = entries
+            .iter()
+            .map(|entry| u64::from_le_bytes(*entry))
+            .filter(|entry| *entry != 0)
+            .map(|entry| entry.checked_shr(address_bits).unwrap_or_default())
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        count = count.saturating_add(keys.len() as u64);
     }
-    // The index is being resized and records may be in either file.
+    Ok(Some(count))
+}
+
+/// Count the records in the aux column by reading every value, 4 KB at a time. Exact, but takes
+/// most of an hour for a mainnet node.
+fn count_records(db: &parity_db::Db) -> Result<u64> {
+    let mut count = 0u64;
     db.iter_column_while(AUX_COLUMN, |_| {
         count = count.saturating_add(1);
         true
