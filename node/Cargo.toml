@@ -28,6 +28,8 @@ futures = { workspace = true, features = ["thread-pool"] }
 serde = { workspace = true, features = ["derive"] }
 hex.workspace = true
 hex-literal.workspace = true
+bip39 = { package = "parity-bip39", version = "2.0.1", default-features = false }
+substrate-bip39.workspace = true
 tokio = { workspace = true, features = ["time", "rt", "net"] }
 zeroize = "1"
 

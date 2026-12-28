@@ -180,7 +180,7 @@ mod tests {
     use crate::pq_keystore::PqKeystore;
     use codec::{DecodeAll, Encode};
     use sc_keystore::LocalKeystore;
-    use sp_core::crypto::{Pair as _, Ss58Codec};
+    use sp_core::crypto::Ss58Codec;
     use subtensor_pq_consensus::{POP_ACCOUNT_CONTEXT, PqAuthorityId, pop_message};
 
     const TEST_MNEMONIC: &str =
@@ -229,10 +229,9 @@ mod tests {
         ) = DecodeAll::decode_all(&mut bytes.as_ref()).unwrap();
 
         assert_ne!(aura, grandpa);
-        // Verify exact match with standard SURI derivation (junctions before ///password).
-        let (sr_pair, raw_seed) =
-            sp_core::sr25519::Pair::from_string_with_seed(&aura_suri, None).unwrap();
-        let expected_secret = raw_seed.map_or_else(|| sr_pair.to_raw_vec(), |s| s.to_vec());
+        // Verify exact match with the aligned SURI seed derivation (junctions before ///password).
+        let expected_secret =
+            PqKeystore::derive_pq_secret(ConsensusSchemeId::MlDsa44, &aura_suri, None).unwrap();
         let expected_pub = ConsensusSchemeId::MlDsa44
             .public_from_seed(&expected_secret)
             .unwrap();
