@@ -75,8 +75,9 @@ pub struct NetworkParams {
 	/// By default:
 	/// If `--validator` is passed: `/ip4/0.0.0.0/tcp/<port>` and `/ip6/[::]/tcp/<port>`.
 	/// Otherwise: `/ip4/0.0.0.0/tcp/<port>/ws` and `/ip6/[::]/tcp/<port>/ws`.
-	/// In both cases, on the litep2p network backend and unless `--disable-webrtc` is passed,
-	/// also `/ip4/0.0.0.0/udp/<port>/webrtc-direct` and `/ip6/[::]/udp/<port>/webrtc-direct`.
+	///
+	/// The default listen set does not include `webrtc-direct` addresses. To listen for
+	/// WebRTC, pass an explicit `--listen-addr` with a `webrtc-direct` address.
 	///
 	/// WebRTC addresses (`/ip4/<ip>/udp/<port>/webrtc-direct` and
 	/// `/ip6/<ip>/udp/<port>/webrtc-direct`) only work on the litep2p network backend.
@@ -89,8 +90,9 @@ pub struct NetworkParams {
 
 	/// Disable WebRTC.
 	///
-	/// By default, the node also listens on `webrtc-direct` addresses (see `--listen-addr`).
-	/// This flag removes them.
+	/// Accepted for compatibility. The default listen set does not include
+	/// `webrtc-direct` addresses, so this flag does not change it. To listen for
+	/// WebRTC, pass an explicit `--listen-addr` with a `webrtc-direct` address.
 	///
 	/// On a collator, the flag applies to the parachain side if passed before `--`, and to the
 	/// relay chain side if passed after it.
@@ -264,7 +266,7 @@ impl NetworkParams {
 		let port = self.port.unwrap_or(default_listen_port);
 
 		let listen_addresses = if self.listen_addr.is_empty() {
-			let mut listen_addresses = if is_validator || is_dev {
+			if is_validator || is_dev {
 				vec![
 					Multiaddr::empty()
 						.with(Protocol::Ip6([0, 0, 0, 0, 0, 0, 0, 0].into()))
@@ -284,22 +286,7 @@ impl NetworkParams {
 						.with(Protocol::Tcp(port))
 						.with(Protocol::Ws(Cow::Borrowed("/"))),
 				]
-			};
-
-			if matches!(self.network_backend, NetworkBackendType::Litep2p) && !self.disable_webrtc {
-				listen_addresses.extend([
-					Multiaddr::empty()
-						.with(Protocol::Ip6([0, 0, 0, 0, 0, 0, 0, 0].into()))
-						.with(Protocol::Udp(port))
-						.with(Protocol::WebRTCDirect),
-					Multiaddr::empty()
-						.with(Protocol::Ip4([0, 0, 0, 0].into()))
-						.with(Protocol::Udp(port))
-						.with(Protocol::WebRTCDirect),
-				]);
 			}
-
-			listen_addresses
 		} else {
 			self.listen_addr.clone()
 		};
