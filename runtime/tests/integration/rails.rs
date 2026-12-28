@@ -905,6 +905,23 @@ fn canonical_tao_is_staked_on_root_at_a_hotkey_registered_nowhere() {
             pallet_rails::TaoShares::<Runtime>::get(),
             shares - shares / 2
         );
+
+        // The last shares take all that the vault holds, and nothing stays staked.
+        let (staked, idle) = Rails::tao_holdings();
+        let last = account(0xB2);
+        let (status, paid, _) = deliver(&Order {
+            source: SpokeAsset::Tao,
+            ..order(
+                2,
+                shares - shares / 2,
+                Destination::NativeTao { to: last.clone() },
+            )
+        });
+        assert_eq!(status, 1);
+        assert_eq!(paid, staked + idle);
+        assert_eq!(u64::from(Balances::free_balance(&last)), paid);
+        assert_eq!(pallet_rails::TaoShares::<Runtime>::get(), 0);
+        assert_eq!(Rails::tao_holdings(), (0, 0));
     });
 }
 

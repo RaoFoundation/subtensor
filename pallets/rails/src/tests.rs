@@ -1181,9 +1181,14 @@ fn a_sale_of_canonical_tao_pays_from_what_is_idle_then_unstakes() {
         assert!(paid >= small);
         assert_eq!(Rails::tao_holdings().0, staked);
 
-        // The rest unstakes, and every share is paid what it is worth.
+        // The rest unstakes. They are the last shares: they are paid all that the vault
+        // holds, at least what they are worth.
         let rest = bought - small;
-        let worth = alpha_for_shares(rest, Rails::tao_index(), TaoShares::<Test>::get()).unwrap();
+        let (staked, idle) = Rails::tao_holdings();
+        let worth = staked + idle;
+        assert!(
+            worth >= alpha_for_shares(rest, Rails::tao_index(), TaoShares::<Test>::get()).unwrap()
+        );
         let before = Balances::free_balance(BOB);
         assert_eq!(
             settled(SpokeAsset::Tao, rest, Destination::NativeTao { to: BOB }),
@@ -1197,6 +1202,83 @@ fn a_sale_of_canonical_tao_pays_from_what_is_idle_then_unstakes() {
         assert_eq!(TaoSupply::<Test>::get(BASE), TaoBalance::from(0));
         let left: u64 = MockStaking::root_staked(&vault, &hotkey).into();
         assert!(left < MIN_ROOT_STAKE);
+        assert_invariants();
+    });
+}
+
+/// The sale of the last shares of canonical TAO takes all that the vault holds: what the
+/// virtual shares would divide and what a harvest still locks. Nothing is left behind for
+/// the next buyer, who buys into an empty vault at one TAO a share.
+#[test]
+fn the_last_sale_of_canonical_tao_takes_all_the_vault_holds() {
+    new_test_ext().execute_with(|| {
+        let alice = settled(
+            SpokeAsset::Stable,
+            4_000 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        let bob = settled(
+            SpokeAsset::Stable,
+            1_000 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        flush();
+        let vault = Rails::tao_vault();
+        let hotkey = Rails::tao_hotkey();
+        // Root dividends, and the TAO behind them.
+        RootEarned::insert((vault.clone(), hotkey.clone()), 3 * MIN_ROOT_STAKE);
+        fund_tao(ROOT_POOL, 3 * MIN_ROOT_STAKE);
+        System::set_block_number(System::block_number() + crate::MIN_TAO_HARVEST_GAP as u64);
+        assert_ok!(Rails::harvest_tao(RuntimeOrigin::signed(ALICE)));
+        System::set_block_number(System::block_number() + 1);
+        assert!(Rails::tao_locked() > 0);
+
+        // A sale that leaves shares behind is paid its part of the index, and no part of
+        // what the harvest still locks.
+        let worth = alpha_for_shares(alice, Rails::tao_index(), TaoShares::<Test>::get()).unwrap();
+        assert_eq!(
+            settled(SpokeAsset::Tao, alice, Destination::NativeTao { to: BOB }),
+            worth
+        );
+        assert!(Rails::tao_locked() > 0);
+
+        // The last sale takes the rest, the locked part with it.
+        let (staked, idle) = Rails::tao_holdings();
+        let all = staked + idle;
+        assert!(all > alpha_for_shares(bob, Rails::tao_index(), bob).unwrap() + MIN_ROOT_STAKE);
+        let before = Balances::free_balance(account(3));
+        assert_eq!(
+            settled(
+                SpokeAsset::Tao,
+                bob,
+                Destination::NativeTao { to: account(3) }
+            ),
+            all
+        );
+        assert_eq!(
+            Balances::free_balance(account(3)),
+            before + TaoBalance::from(all)
+        );
+        assert_eq!(TaoShares::<Test>::get(), 0);
+        assert_eq!(Rails::tao_holdings(), (0, 0));
+        assert_eq!(Rails::tao_locked(), 0);
+        assert_eq!(Rails::tao_index(), 0);
+        assert_invariants();
+
+        // The next buyer buys at one TAO a share and finds nothing to share in.
+        let tao_before = Rails::tao_holdings();
+        let shares = settled(
+            SpokeAsset::Stable,
+            1_000 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        let (staked, idle) = Rails::tao_holdings();
+        assert_eq!(tao_before, (0, 0));
+        assert_eq!(shares, staked + idle);
+        assert_eq!(Rails::tao_index(), shares);
+        assert_eq!(Rails::tao_rate(), RATE_SCALE);
+        System::set_block_number(System::block_number() + u64::from(BasketPeriod::get()));
+        assert_eq!(Rails::tao_rate(), RATE_SCALE);
         assert_invariants();
     });
 }

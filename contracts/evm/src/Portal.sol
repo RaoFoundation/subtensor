@@ -187,10 +187,10 @@ contract Portal is
     uint256 public escrowed;
     /// @dev What deposits have used of the chain's hourly rate, in dollars.
     RateLimit.Window private _deposits;
-    /// @dev What deposits that name a subnet have used of its hourly rate, in dollars.
+    /// @dev What deposits for a subnet's token have used of its hourly rate, in dollars.
     mapping(uint16 netuid => RateLimit.Window) private _subnetDeposits;
     /// @dev For each deposit, by the order's nonce: when it was made, above bit 32, and for
-    /// one that names a subnet, the netuid plus one, below. If the hub refunds the order,
+    /// one for a subnet's token, the netuid plus one, below. If the hub refunds the order,
     /// the deposit gives back what the rates still count of it.
     mapping(uint64 order => uint256) private _depositSubnetPlusOne;
 
@@ -460,7 +460,9 @@ contract Portal is
         if (escrow > current.escrowCap) revert EscrowCapExceeded(escrow, current.escrowCap);
         escrowed = escrow;
         _deposits.consumeUnder(current.chainHourly, LIMIT_PERIOD, amount);
-        if (_namesSubnet(destination.kind)) {
+        // Credits name the subnet at a netuid now, a rate of the hub names a market: the
+        // hub alone counts credits under the subnet's market.
+        if (destination.kind == Wire.TO_ALPHA) {
             _subnetDeposits[destination.netuid].consumeUnder(
                 netuidHourly(destination.netuid), LIMIT_PERIOD, amount
             );
@@ -477,12 +479,6 @@ contract Portal is
         }
     }
 
-    /// @dev Whether an order for `kind` names a subnet: it buys the subnet's token or
-    /// credits at one of its services.
-    function _namesSubnet(uint8 kind) private pure returns (bool) {
-        return kind == Wire.TO_ALPHA || kind == Wire.TO_CREDITS;
-    }
-
     /// @notice The limits that this portal applies to a deposit now, in dollars with 9
     /// decimals: the hub's, and no cap above the ceiling's.
     function limits() public view returns (Wire.Limits memory current) {
@@ -495,9 +491,10 @@ contract Portal is
         if (current.basketHourly > top.basketHourly) current.basketHourly = top.basketHourly;
     }
 
-    /// @notice The hourly rate that this portal applies to `netuid` now: the subnet's own
-    /// if the hub gave it one, else the one that the chain's limits give every subnet,
-    /// and never above the ceiling's.
+    /// @notice The hourly rate that this portal applies now to deposits for the token of
+    /// `netuid`, a market's id: the subnet's own if the hub gave it one, else the one that
+    /// the chain's limits give every subnet, and never above the ceiling's. Credits are
+    /// not counted under it: the hub counts them under the subnet's market.
     function netuidHourly(uint16 netuid) public view returns (uint64 hourly) {
         NetuidLimit memory limit = netuidLimits[netuid];
         hourly = limit.own ? limit.hourly : hubLimits.netuidHourly;
@@ -520,7 +517,7 @@ contract Portal is
         most = current.perMessage;
         uint256 room = _deposits.availableUnder(current.chainHourly, LIMIT_PERIOD, block.timestamp);
         if (room < most) most = room;
-        if (_namesSubnet(destination.kind)) {
+        if (destination.kind == Wire.TO_ALPHA) {
             room = _subnetDeposits[destination.netuid].availableUnder(
                 netuidHourly(destination.netuid), LIMIT_PERIOD, block.timestamp
             );
@@ -905,7 +902,7 @@ contract Portal is
     }
 
     /// @dev Gives back the `amount` dollars that the deposit of `order` used of the
-    /// chain's hourly rate, and of the rate of the subnet that it named.
+    /// chain's hourly rate, and of the rate of the subnet whose token it bought.
     function _giveBack(uint64 order, uint64 amount) private {
         uint256 packed = _depositSubnetPlusOne[order];
         delete _depositSubnetPlusOne[order];

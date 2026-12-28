@@ -696,7 +696,8 @@ impl<T: Config> Pallet<T> {
     /// Takes `shares` that the spoke of `bridge` burned out of the basket `basket`, and
     /// brings what they are worth into the hub account as TAO. What is idle in the
     /// basket's account pays first. The validators give the rest, in proportion to the
-    /// stake at each.
+    /// stake at each. The last shares outstanding are worth all that the basket holds,
+    /// the locked part of its harvests with it.
     pub(crate) fn redeem_basket(
         bridge: BridgeId,
         basket: BasketId,
@@ -708,8 +709,15 @@ impl<T: Config> Pallet<T> {
             .ok_or(Error::<T>::Unbacked)?;
         let vault = Self::basket_account(basket);
         let before = Self::sound_holdings(&vault, &record)?;
-        let index = before.assets().saturating_sub(Self::basket_locked(&record));
-        let tao = alpha_for_shares(shares, index, record.shares).ok_or(Error::<T>::Overflow)?;
+        // The last shares take all that the basket holds: what the virtual shares divide
+        // and what a harvest still locks. As for canonical TAO.
+        let last = shares != 0 && shares == record.shares;
+        let tao = if last {
+            before.assets()
+        } else {
+            let index = before.assets().saturating_sub(Self::basket_locked(&record));
+            alpha_for_shares(shares, index, record.shares).ok_or(Error::<T>::Overflow)?
+        };
         ensure!(tao != 0, Error::<T>::AmountTooLow);
         let needed = tao.saturating_sub(before.idle);
         if needed != 0 {
@@ -735,6 +743,10 @@ impl<T: Config> Pallet<T> {
         Self::transfer_tao(&vault, &Self::hub_account(), paid.into())?;
         record.shares = record.shares.saturating_sub(shares);
         record.booked = after.staked.into();
+        if last {
+            // The lock left with the last shares.
+            record.locked = TaoBalance::from(0);
+        }
         Baskets::<T>::insert(basket, record);
         BasketSupply::<T>::insert(basket, bridge, supply);
         Ok(paid.into())

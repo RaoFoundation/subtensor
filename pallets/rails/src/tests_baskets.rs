@@ -26,7 +26,7 @@ use crate::{
         Slot, plan_purchase, plan_rebalance, plan_redemption,
     },
     mock::*,
-    router::{RATE_SCALE, rate},
+    router::{RATE_SCALE, alpha_for_shares, rate},
     tests::{
         ALICE, BOB, assert_invariants, execute, flush, netuid, open_market, order, outbox,
         outstanding, payer, refunded, settled, wallet,
@@ -704,6 +704,43 @@ fn a_sale_pays_what_the_stake_earned() {
         let paid = sell(minted / 2, Destination::NativeTao { to: BOB });
         assert!(paid > 55 * TAO - 100_000 && paid <= 55 * TAO, "{paid}");
         assert_eq!(staked(), 110 * TAO - paid);
+        assert_invariants();
+    });
+}
+
+/// The sale of a basket's last shares takes all that the basket holds: what the virtual
+/// shares divide and what a harvest still locks. The next buyer buys into an empty basket
+/// at one TAO a share.
+#[test]
+fn the_last_sale_of_a_basket_takes_all_it_holds() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        let first = buy(100 * TAO);
+        let second = buy(10 * TAO);
+        accrue_root(BETA, V1, 10 * TAO);
+        harvest(V1);
+        pass_blocks(1);
+        let locked = || Rails::basket_locked(&Baskets::<Test>::get(BETA).unwrap());
+        assert!(locked() > 0);
+
+        // A sale that leaves shares behind takes no part of what the harvest locks.
+        let index = Rails::basket_totals(BETA).unwrap().0;
+        let paid = sell(first, Destination::NativeTao { to: BOB });
+        assert!(paid <= alpha_for_shares(first, index, first + second).unwrap());
+        assert!(locked() > 0);
+
+        // The last sale takes the rest, the locked part with it.
+        let all = staked() + idle();
+        assert!(all > second + 5 * TAO);
+        assert_eq!(sell(second, Destination::NativeTao { to: BOB }), all);
+        assert_eq!((staked(), idle(), shares(), locked()), (0, 0, 0, 0));
+        assert_eq!(Rails::basket_totals(BETA), Some((0, 0)));
+        assert_invariants();
+
+        // The next buyer buys at one TAO a share and finds nothing to share in.
+        assert_eq!(buy(10 * TAO), 10 * TAO);
+        pass_blocks(BASKET_PERIOD);
+        assert_eq!(rate_now(), RATE_SCALE);
         assert_invariants();
     });
 }

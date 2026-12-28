@@ -161,42 +161,45 @@ contract PortalLimitsTest is Fixture {
     }
 
     function test_EachSubnetHasItsOwnHourlyRate() public {
-        // 2,000 dollars an hour for a subnet: its token and its credits count together.
-        deposit(alice, 1_500 * USDC, credits(alice));
-        deposit(alice, 500 * USDC, toAlpha(LIUM, alice));
-        refused(alice, 5 * USDC, credits(alice), rateLimited(5 * DOLLAR, 0));
-        assertEq(most(credits(alice)), 0);
+        // 2,000 dollars an hour for a subnet's token. Credits at the subnet use only the
+        // chain's rate: the hub counts them under the subnet's market.
+        deposit(alice, 500 * USDC, credits(alice));
+        deposit(alice, 2_000 * USDC, toAlpha(LIUM, alice));
+        refused(alice, 5 * USDC, toAlpha(LIUM, alice), rateLimited(5 * DOLLAR, 0));
+        assertEq(most(toAlpha(LIUM, alice)), 0);
+        assertEq(most(credits(alice)), 2_000 * UNIT);
 
         // Another subnet has its own window, and a deposit that names none uses only
         // the chain's.
         assertEq(most(toAlpha(CHUTES, alice)), 2_000 * UNIT);
         deposit(alice, 2_000 * USDC, toAlpha(CHUTES, alice));
-        deposit(alice, 1_000 * USDC, toTao(alice));
+        deposit(alice, 500 * USDC, toTao(alice));
         // The chain's rate is used up now.
+        assertEq(most(credits(alice)), 0);
         skip(30 minutes);
-        assertEq(most(credits(alice)), 1_000 * UNIT);
+        assertEq(most(toAlpha(LIUM, alice)), 1_000 * UNIT);
         assertEq(most(toTao(alice)), 2_000 * UNIT);
     }
 
     /// A deposit that the hub refunds counted for nothing on the hub. It gives back what
     /// it used here: of the chain's rate, of the subnet's rate and of the escrow.
     function test_ARefundGivesBackWhatTheDepositUsed() public {
-        uint64 first = deposit(alice, 2_000 * USDC, credits(alice));
+        uint64 first = deposit(alice, 2_000 * USDC, toAlpha(LIUM, alice));
         deposit(alice, 2_000 * USDC, toTao(alice));
         uint64 third = deposit(alice, 1_000 * USDC, toTao(alice));
-        assertEq(most(credits(alice)), 0);
+        assertEq(most(toAlpha(LIUM, alice)), 0);
         assertEq(most(toTao(alice)), 0);
         assertEq(portal.escrowed(), 5_000 * UNIT);
 
         refundOrder(first, alice, 2_000 * DOLLAR);
         assertEq(stable.balanceOf(alice), 2_000 * USDC);
         assertEq(portal.escrowed(), 3_000 * UNIT);
-        assertEq(most(credits(alice)), 2_000 * UNIT);
+        assertEq(most(toAlpha(LIUM, alice)), 2_000 * UNIT);
         // A refund of a deposit that named no subnet gives back the chain's rate alone.
-        deposit(alice, 2_000 * USDC, credits(alice));
+        deposit(alice, 2_000 * USDC, toAlpha(LIUM, alice));
         refundOrder(third, alice, 1_000 * DOLLAR);
         assertEq(most(toTao(alice)), 1_000 * UNIT);
-        assertEq(most(credits(alice)), 0);
+        assertEq(most(toAlpha(LIUM, alice)), 0);
 
         // A payment that is not a refund gives back nothing: what the hub pays for a
         // sale is not a deposit undone.
@@ -236,13 +239,13 @@ contract PortalLimitsTest is Fixture {
     }
 
     function test_ARefundNeverGivesBackMoreThanIsInUse() public {
-        uint64 order = deposit(alice, 2_000 * USDC, credits(alice));
+        uint64 order = deposit(alice, 2_000 * USDC, toAlpha(LIUM, alice));
         // The window has refilled in full when the refund arrives.
         skip(2 hours);
         refundOrder(order, alice, 2_000 * DOLLAR);
-        assertEq(most(credits(alice)), 2_000 * UNIT);
-        deposit(alice, 2_000 * USDC, credits(alice));
-        assertEq(most(credits(alice)), 0);
+        assertEq(most(toAlpha(LIUM, alice)), 2_000 * UNIT);
+        deposit(alice, 2_000 * USDC, toAlpha(LIUM, alice));
+        assertEq(most(toAlpha(LIUM, alice)), 0);
     }
 
     function test_ALowerRateHoldsFromTheMomentItArrives() public {
@@ -393,8 +396,8 @@ contract PortalLimitsTest is Fixture {
                 Portal.DepositTooLarge.selector, 900 * uint256(DOLLAR) + 1000, 900 * DOLLAR
             )
         );
-        deposit(alice, 400 * USDC, credits(alice));
-        refused(alice, 5 * USDC, credits(alice), rateLimited(5 * DOLLAR, 0));
+        deposit(alice, 400 * USDC, toAlpha(LIUM, alice));
+        refused(alice, 5 * USDC, toAlpha(LIUM, alice), rateLimited(5 * DOLLAR, 0));
     }
 
     function test_TheLeastOfOneDepositIsTheHubs() public {
@@ -428,8 +431,8 @@ contract PortalLimitsTest is Fixture {
         assertLimits(portal.limits(), phaseOne());
         assertEq(portal.limitsVersion(), 0);
 
-        deposit(alice, 300 * USDC, credits(alice));
-        refused(alice, 5 * USDC, credits(alice), rateLimited(5 * DOLLAR, 0));
+        deposit(alice, 300 * USDC, toAlpha(LIUM, alice));
+        refused(alice, 5 * USDC, toAlpha(LIUM, alice), rateLimited(5 * DOLLAR, 0));
         deposit(alice, 2_000 * USDC, toAlpha(CHUTES, alice));
 
         // An older rate of the subnet that arrives late changes nothing.
@@ -445,6 +448,33 @@ contract PortalLimitsTest is Fixture {
         setLimits(dollars(50_000, 2_000, 5_000, 700));
         assertEq(portal.netuidHourly(LIUM), 700 * DOLLAR);
         assertEq(portal.netuidHourly(CHUTES), 700 * DOLLAR);
+    }
+
+    /// Credits name the subnet that lives at a netuid now; a rate of the hub names a
+    /// market, and a netuid registered again keeps its old market's id until the new
+    /// subnet's market opens under another. The hub counts credits under the subnet's
+    /// market, so this portal counts them under the chain's rate alone: here the old
+    /// market at LIUM is shut, and credits at the new subnet there are still taken.
+    function test_CreditsUseOnlyTheChainsRate() public {
+        setNetuidLimit(LIUM, true, 0);
+        assertEq(most(toAlpha(LIUM, alice)), 0);
+        refused(alice, 5 * USDC, toAlpha(LIUM, alice), rateLimited(5 * DOLLAR, 0));
+
+        assertEq(most(credits(alice)), 2_000 * UNIT);
+        uint64 order = deposit(alice, 2_000 * USDC, credits(alice));
+        deposit(alice, 2_000 * USDC, credits(alice));
+        // The chain's rate holds for credits as for anything else.
+        assertEq(most(credits(alice)), 1_000 * UNIT);
+        deposit(alice, 1_000 * USDC, credits(alice));
+        refused(alice, 5 * USDC, credits(alice), rateLimited(5 * DOLLAR, 0));
+
+        // A refund of credits gives back the chain's rate, and no subnet's.
+        setNetuidLimit(LIUM, false, 0);
+        refundOrder(order, alice, 2_000 * DOLLAR);
+        assertEq(most(credits(alice)), 2_000 * UNIT);
+        assertEq(most(toAlpha(LIUM, alice)), 2_000 * UNIT);
+        deposit(alice, 2_000 * USDC, toAlpha(LIUM, alice));
+        assertEq(most(toAlpha(LIUM, alice)), 0);
     }
 
     function test_OnlyTheHubSetsLimits() public {
@@ -486,8 +516,8 @@ contract PortalLimitsTest is Fixture {
                 Portal.DepositTooLarge.selector, 20_000 * uint256(DOLLAR) + 1000, 20_000 * DOLLAR
             )
         );
-        deposit(alice, 20_000 * USDC, credits(alice));
-        refused(alice, 5 * USDC, credits(alice), rateLimited(5 * DOLLAR, 0));
+        deposit(alice, 20_000 * USDC, toAlpha(LIUM, alice));
+        refused(alice, 5 * USDC, toAlpha(LIUM, alice), rateLimited(5 * DOLLAR, 0));
         deposit(alice, 20_000 * USDC, toTao(alice));
         deposit(alice, 10_000 * USDC, toTao(alice));
         refused(alice, 5 * USDC, toTao(alice), rateLimited(5 * DOLLAR, 0));

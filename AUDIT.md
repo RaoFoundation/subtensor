@@ -1009,7 +1009,10 @@ test `invariant_TheVaultCoversEveryDollarOwed`.
 47. **A window of the portal is used by deposits that the hub then refunds** until the
     refund arrives. A person can fill a subnet's or a basket's window on the portal
     for the time of a round trip with deposits that must be refunded. The hub's
-    windows are not used by them.
+    windows are not used by them. The portal counts deposits for credits under the
+    chain's rate only: the hub counts them under the subnet's market, whose id the
+    portal does not know, and refunds those that the market's window does not admit
+    (`test_CreditsUseOnlyTheChainsRate`).
 48. **A contract wallet is verified on its own chain.** A service that takes requests
     of a contract payer asks that chain whether the wallet accepts the signature
     (ERC-1271, and EIP-6492 before the wallet is deployed). The service trusts the

@@ -771,6 +771,11 @@ check protects the payer from a refund, and is not what bounds a loss.
   its own **ceiling**, which only its owner moves, through the timelock. So neither
   the hub nor a forged message can open the portal wider than the multisig decided.
   The hub applies the cap of a basket alone: a portal cannot value a basket's shares.
+  The hub also counts credits alone under a subnet's rate: credits name the subnet
+  that lives at a netuid now, and the hub counts them under that subnet's market
+  (`market_of`), whose id the portal does not know. The portal counts a deposit for
+  credits under the chain's rate only, and the hub refunds one that its market's
+  window does not admit.
 - **The escrow.** The hub counts what each chain's portals hold for it
   (`RailsApi.chain_escrow`). The portal counts what was locked and not yet paid out,
   and pays out no more than that.

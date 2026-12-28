@@ -175,6 +175,8 @@ impl<T: Config> Pallet<T> {
 
     /// Takes `shares` of canonical TAO that the spoke of `bridge` burned and brings what
     /// they are worth into the hub account. What is idle pays first; the rest is unstaked.
+    /// The last shares outstanding are worth all that the vault holds, the locked part
+    /// of its harvests with it.
     pub(crate) fn redeem_tao(bridge: BridgeId, shares: u64) -> Result<TaoBalance, DispatchError> {
         // A reserve of the runtime before the vault is adopted first, as a purchase adopts
         // it: a sale that comes before any purchase must not find the vault empty.
@@ -188,10 +190,18 @@ impl<T: Config> Pallet<T> {
             .checked_sub(shares)
             .ok_or(Error::<T>::Unbacked)?;
         let total = TaoShares::<T>::get();
-        let tao = alpha_for_shares(shares, Self::tao_index(), total).ok_or(Error::<T>::Overflow)?;
-        ensure!(tao != 0, Error::<T>::AmountTooLow);
         let vault = Self::tao_vault();
         let (staked, idle) = Self::tao_holdings();
+        // The last shares take all that the vault holds: what the virtual shares divide
+        // and what a harvest still locks. Those who sold before left it to the shares
+        // that stayed, and no later buyer earned any of it.
+        let last = shares != 0 && shares == total;
+        let tao = if last {
+            staked.saturating_add(idle)
+        } else {
+            alpha_for_shares(shares, Self::tao_index(), total).ok_or(Error::<T>::Overflow)?
+        };
+        ensure!(tao != 0, Error::<T>::AmountTooLow);
         let needed = tao.saturating_sub(idle);
         if needed != 0 {
             // Root unstakes no less than its least stake, and an unstake that leaves less
@@ -208,6 +218,11 @@ impl<T: Config> Pallet<T> {
             Error::<T>::Unbacked
         );
         Self::transfer_tao(&vault, &Self::hub_account(), paid.into())?;
+        if last {
+            // The lock left with the last shares: the next buyer's index starts at what
+            // the vault holds.
+            TaoLocked::<T>::kill();
+        }
         TaoShares::<T>::put(total.saturating_sub(shares));
         TaoSupply::<T>::insert(bridge, TaoBalance::from(supply));
         Ok(paid.into())
