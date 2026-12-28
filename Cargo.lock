@@ -9404,6 +9404,7 @@ name = "node-subtensor"
 version = "4.0.0-dev"
 dependencies = [
  "async-trait",
+ "blake2 0.10.6",
  "clap",
  "fc-api",
  "fc-aura",

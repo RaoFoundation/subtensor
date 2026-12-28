@@ -573,18 +573,9 @@ fn blake2_128_concat_key(pallet: &str, item: &str, encoded_key: &[u8]) -> String
 /// Derive the canonical 32-byte ML-DSA-65 seed for Substrate's dev SURI `//{seed}`
 /// (matching `bittensor_core::derive_substrate_suri_pq_seed(DEV_PHRASE, None, "//{seed}", 0)`).
 pub fn dev_sudo_pq_seed(seed: &str) -> CloneResult<[u8; 32]> {
-    use sp_core::Pair as _;
-    let (_, dev_mini) = sp_core::sr25519::Pair::from_phrase(sp_core::crypto::DEV_PHRASE, None)
-        .map_err(|err| format!("failed to parse Substrate DEV_PHRASE: {err:?}"))?;
-    let junction = sp_core::crypto::DeriveJunction::from(seed).harden();
-    let mut preimage = Vec::with_capacity(25 + 1 + 32 + 4 + 1 + 32);
-    preimage.extend_from_slice(b"bittensor/pq-suri-seed/v1");
-    preimage.push(0u8); // classical_scheme = Sr25519
-    preimage.extend_from_slice(&dev_mini);
-    preimage.extend_from_slice(&1u32.to_le_bytes()); // 1 junction
-    preimage.push(1u8); // hard junction
-    preimage.extend_from_slice(junction.inner());
-    Ok(sp_io::hashing::blake2_256(&preimage))
+    crate::pq_keystore::PqKeystore::derive_pq_suri_seed(&format!("//{seed}"), None)
+        .map(|seed| *seed)
+        .map_err(|err| format!("failed to derive dev PQ seed: {err}").into())
 }
 
 fn bind_dev_pq_sudo(

@@ -4,6 +4,7 @@
 //! synchronous. Aura and GRANDPA must invoke them on blocking workers, never inline in
 //! their async reactors.
 
+use blake2::{Blake2b, Digest, digest::consts::U32};
 use codec::Encode;
 use sp_core::crypto::{ByteArray, ExposeSecret, KeyTypeId, Pair as _, SecretUri};
 use sp_keystore::{Error, Keystore};
@@ -15,6 +16,8 @@ use subtensor_pq_consensus::{
     slh_dsa::{self, Pair, Public, Signature},
 };
 use zeroize::Zeroizing;
+
+type Blake2b256 = Blake2b<U32>;
 
 #[derive(Clone)]
 pub struct PqKeystore {
@@ -54,15 +57,19 @@ fn mini_secret_from_phrase(
     phrase: &str,
     password: Option<&str>,
 ) -> Result<Zeroizing<[u8; 32]>, ()> {
-    let mnemonic = bip39::Mnemonic::parse_normalized(phrase).map_err(|_| ())?;
+    let mnemonic =
+        bip39::Mnemonic::parse_in_normalized(bip39::Language::English, phrase).map_err(|_| ())?;
     let (entropy, len) = mnemonic.to_entropy_array();
     let entropy = Zeroizing::new(entropy);
-    let secret = substrate_bip39::mini_secret_from_entropy(
-        entropy.get(..len).ok_or(())?,
-        password.unwrap_or(""),
-    )
-    .map_err(|_| ())?;
-    Ok(Zeroizing::new(*secret.as_bytes()))
+    let seed = Zeroizing::new(
+        substrate_bip39::seed_from_entropy(entropy.get(..len).ok_or(())?, password.unwrap_or(""))
+            .map_err(|_| ())?,
+    );
+    let mini: [u8; 32] = seed
+        .get(..32)
+        .and_then(|mini| mini.try_into().ok())
+        .ok_or(())?;
+    Ok(Zeroizing::new(mini))
 }
 
 impl PqKeystore {
@@ -105,7 +112,7 @@ impl PqKeystore {
     /// - A URI without junctions hashes `mini-secret || "bittensor/ml-dsa-65"`; a URI
     ///   with junctions hashes `"bittensor/pq-suri-seed/v1" || 0 || mini-secret ||
     ///   junction count || (hard flag || chain code)*`.
-    fn derive_pq_suri_seed(
+    pub(crate) fn derive_pq_suri_seed(
         suri: &str,
         password: Option<&str>,
     ) -> Result<Zeroizing<[u8; 32]>, Error> {
@@ -118,9 +125,14 @@ impl PqKeystore {
         let parsed = SecretUri::from_str(suri).map_err(|_| invalid())?;
         let phrase = parsed.phrase.expose_secret();
         let (mini, raw_hex) = if let Some(stripped) = phrase.strip_prefix("0x") {
-            let bytes = Zeroizing::new(hex::decode(stripped).map_err(|_| invalid())?);
-            let seed: [u8; 32] = bytes.as_slice().try_into().map_err(|_| invalid())?;
-            (Zeroizing::new(seed), true)
+            if parsed.password.is_some() {
+                return Err(Error::ValidationError(
+                    "raw hex seed URIs do not support ///password suffixes".into(),
+                ));
+            }
+            let mut seed = Zeroizing::new([0u8; 32]);
+            hex::decode_to_slice(stripped, seed.as_mut()).map_err(|_| invalid())?;
+            (seed, true)
         } else {
             let pass = password.or_else(|| {
                 parsed
@@ -137,21 +149,19 @@ impl PqKeystore {
             if raw_hex {
                 return Ok(mini);
             }
-            let mut input = Zeroizing::new(Vec::with_capacity(32 + 19));
-            input.extend_from_slice(mini.as_slice());
-            input.extend_from_slice(b"bittensor/ml-dsa-65");
-            return Ok(Zeroizing::new(sp_core::hashing::blake2_256(&input)));
+            return Ok(Zeroizing::new(pallet_pq_keys::derive_pq_seed(&mini)));
         }
-        let mut input = Zeroizing::new(Vec::new());
-        input.extend_from_slice(b"bittensor/pq-suri-seed/v1");
-        input.push(0u8); // classical_scheme = Sr25519
-        input.extend_from_slice(mini.as_slice());
-        input.extend_from_slice(&(parsed.junctions.len() as u32).to_le_bytes());
+        let count = u32::try_from(parsed.junctions.len()).map_err(|_| invalid())?;
+        let mut hasher = Blake2b256::new();
+        hasher.update(b"bittensor/pq-suri-seed/v1");
+        hasher.update([0u8]); // classical_scheme = Sr25519
+        hasher.update(mini.as_slice());
+        hasher.update(count.to_le_bytes());
         for junction in &parsed.junctions {
-            input.push(u8::from(junction.is_hard()));
-            input.extend_from_slice(junction.inner());
+            hasher.update([u8::from(junction.is_hard())]);
+            hasher.update(junction.inner());
         }
-        Ok(Zeroizing::new(sp_core::hashing::blake2_256(&input)))
+        Ok(Zeroizing::new(hasher.finalize().into()))
     }
 
     /// Resolve a stored SURI to the secret matching `expected_public`. Keys stored
@@ -170,7 +180,13 @@ impl PqKeystore {
             return current;
         }
         match Self::derive_pq_secret_v1(scheme, suri, password) {
-            Ok(previous) if matches(&previous) => Ok(previous),
+            Ok(previous) if matches(&previous) => {
+                log::warn!(
+                    target: "pq_keystore",
+                    "Loading an existing stored PQ consensus key with the legacy SURI format",
+                );
+                Ok(previous)
+            }
             _ => current.and_then(|_| {
                 Err(Error::ValidationError(
                     "stored PQ secret does not match public key".into(),
@@ -185,6 +201,11 @@ impl PqKeystore {
         suri: &str,
         password: Option<&str>,
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let mini = Self::derive_pq_mini_v1(suri, password)?;
+        Ok(Self::scheme_secret(scheme, &mini))
+    }
+
+    fn derive_pq_mini_v1(suri: &str, password: Option<&str>) -> Result<Zeroizing<[u8; 32]>, Error> {
         if suri.trim().is_empty() {
             return Err(Error::ValidationError(
                 "secret URI cannot be empty; omit seed to generate random keys".into(),
@@ -192,7 +213,7 @@ impl PqKeystore {
         }
         let (sr_pair, raw_seed) = sp_core::sr25519::Pair::from_string_with_seed(suri, password)
             .map_err(|_| Error::ValidationError("invalid PQ secret URI".into()))?;
-        let mini: Zeroizing<[u8; 32]> = match raw_seed {
+        Ok(match raw_seed {
             Some(seed) => Zeroizing::new(seed),
             None => {
                 // Soft derivation junctions return a 64-byte expanded sr25519 secret
@@ -208,8 +229,7 @@ impl PqKeystore {
                 input.extend_from_slice(lower);
                 Zeroizing::new(sp_core::hashing::blake2_256(&input))
             }
-        };
-        Ok(Self::scheme_secret(scheme, &mini))
+        })
     }
 
     fn insert_secret(&self, key_type: KeyTypeId, suri: &str, public: &[u8]) -> Result<(), Error> {
@@ -261,19 +281,29 @@ impl PqKeystore {
             .map_err(|_| Error::ValidationError("invalid development role URI".into()))?;
             // Genesis uses the fixed development phrase without a password. Store the
             // derived mini-secret as a raw URI so a keystore password cannot alter it.
-            let seed = Self::derive_pq_suri_seed(&suri, None)
-                .map_err(|_| Error::ValidationError("invalid development key seed".into()))?;
-            let raw = Zeroizing::new(format!("0x{}", hex::encode(*seed)));
-            let secret = Self::derive_pq_secret(scheme, &raw, None)?;
-            let public = scheme
-                .public_from_seed(&secret)
-                .and_then(|key| PqAuthorityId::new(scheme, key))
-                .ok_or_else(|| Error::ValidationError("invalid development public key".into()))?;
-            if roster.contains(&public) && self.pq_signing_key(key_type, &public)?.is_none() {
-                let storage_type = ml_storage_key_type(key_type).ok_or_else(|| {
-                    Error::ValidationError("unsupported development key namespace".into())
-                })?;
-                self.insert_secret(storage_type, &raw, &public.encode())?;
+            let invalid_seed = || Error::ValidationError("invalid development key seed".into());
+            let mut candidates =
+                vec![Self::derive_pq_suri_seed(&suri, None).map_err(|_| invalid_seed())?];
+            // Older exported development chain specs carry the earlier dev roster.
+            candidates.push(Self::derive_pq_mini_v1(&suri, None).map_err(|_| invalid_seed())?);
+            for seed in candidates {
+                let secret = Self::scheme_secret(scheme, &seed);
+                let public = scheme
+                    .public_from_seed(&secret)
+                    .and_then(|key| PqAuthorityId::new(scheme, key))
+                    .ok_or_else(|| {
+                        Error::ValidationError("invalid development public key".into())
+                    })?;
+                if roster.contains(&public) {
+                    if self.pq_signing_key(key_type, &public)?.is_none() {
+                        let storage_type = ml_storage_key_type(key_type).ok_or_else(|| {
+                            Error::ValidationError("unsupported development key namespace".into())
+                        })?;
+                        let raw = Zeroizing::new(format!("0x{}", hex::encode(*seed)));
+                        self.insert_secret(storage_type, &raw, &public.encode())?;
+                    }
+                    break;
+                }
             }
         }
         Ok(())
@@ -643,16 +673,16 @@ impl Keystore for PqKeystore {
             ML_AURA_KEY_TYPE | ML_GRANDPA_KEY_TYPE => {
                 let authority = PqAuthorityId::from_raw_vec(public).ok_or(())?;
                 let scheme = authority.scheme().ok_or(())?;
-                self.with_password(|password| {
-                    Self::ensure_suri_respects_password(suri, password)?;
-                    Self::derive_stored_pq_secret(
-                        scheme,
-                        suri,
-                        password,
-                        authority.raw_public_bytes(),
-                    )
-                })
-                .map_err(|_| ())?;
+                let secret = self
+                    .with_password(|password| {
+                        Self::ensure_suri_respects_password(suri, password)?;
+                        Self::derive_pq_secret(scheme, suri, password)
+                    })
+                    .map_err(|_| ())?;
+                if scheme.public_from_seed(&secret).as_deref() != Some(authority.raw_public_bytes())
+                {
+                    return Err(());
+                }
                 self.insert_secret(key_type, suri, &authority.encode())
                     .map_err(|_| ())
             }
@@ -1516,68 +1546,83 @@ mod tests {
         *PqKeystore::derive_pq_suri_seed(suri, password).unwrap()
     }
 
-    /// Independent restatement of `bittensor_core::derive_substrate_suri_pq_seed`
-    /// for a mnemonic, optional password, and junction suffix.
-    fn sdk_suri_seed(mnemonic: &str, password: Option<&str>, path: &str) -> [u8; 32] {
-        let mini = mini_secret_from_phrase(mnemonic, password).unwrap();
-        if path.is_empty() {
-            let mut input = mini.to_vec();
-            input.extend_from_slice(b"bittensor/ml-dsa-65");
-            return sp_core::hashing::blake2_256(&input);
-        }
-        let mut junctions = Vec::new();
-        let mut rest = path;
-        while !rest.is_empty() {
-            let (hard, after) = if let Some(s) = rest.strip_prefix("//") {
-                (true, s)
-            } else {
-                (false, rest.strip_prefix('/').unwrap())
-            };
-            let end = after.find('/').unwrap_or(after.len());
-            let junction = sp_core::crypto::DeriveJunction::from(&after[..end]);
-            junctions.push((hard, *junction.inner()));
-            rest = &after[end..];
-        }
-        let mut input = b"bittensor/pq-suri-seed/v1".to_vec();
-        input.push(0);
-        input.extend_from_slice(mini.as_slice());
-        input.extend_from_slice(&(junctions.len() as u32).to_le_bytes());
-        for (hard, code) in junctions {
-            input.push(u8::from(hard));
-            input.extend_from_slice(&code);
-        }
-        sp_core::hashing::blake2_256(&input)
+    /// Golden vectors produced by `bittensor_core::derive_substrate_suri_pq_seed`
+    /// for the test mnemonic (which is also the Substrate dev phrase), scheme 0.
+    fn golden(hex_seed: &str) -> [u8; 32] {
+        hex::decode(hex_seed).unwrap().try_into().unwrap()
     }
 
     #[test]
-    fn suri_seed_matches_sdk_helper_for_mnemonics_passwords_and_junctions() {
-        for (suri, password, path) in [
-            (TEST_MNEMONIC.to_string(), None, ""),
-            (format!("{TEST_MNEMONIC}///my-pass"), None, ""),
+    fn suri_seed_matches_sdk_helper_golden_vectors() {
+        for (suri, password, expected) in [
+            (
+                TEST_MNEMONIC.to_string(),
+                None,
+                "4e479e6b37baf3ef10b1aa20a92969d1bbbd7a9f6de022fbbbc1af1a3ae2bdb4",
+            ),
+            (
+                format!("{TEST_MNEMONIC}///my-pass"),
+                None,
+                "864fb7d37509616c59ea4e37692516197d64d4e9ca9faf7b8151547766c18713",
+            ),
+            (
+                TEST_MNEMONIC.to_string(),
+                Some("my-pass"),
+                "864fb7d37509616c59ea4e37692516197d64d4e9ca9faf7b8151547766c18713",
+            ),
             (
                 format!("{TEST_MNEMONIC}//ml-dsa-44//aura"),
                 None,
-                "//ml-dsa-44//aura",
+                "870b1a0a9a1ffee4ead2ed3d3667b06513aa4d565f5ff133cb60bb77c327d2d3",
             ),
             (
                 format!("{TEST_MNEMONIC}/soft/1//ml-dsa-44//grandpa///my-pass"),
                 None,
-                "/soft/1//ml-dsa-44//grandpa",
+                "5bccac9e10a9bb3479e75ad7b477b1e87f1d6162b0f78a878bca089c6bee5e02",
             ),
-            (format!("{TEST_MNEMONIC}//01"), None, "//01"),
+            (
+                format!("{TEST_MNEMONIC}//01"),
+                None,
+                "7ff41fd7b0face4563275706bdf5461605cb198af07c218900d670dbbfbfc53e",
+            ),
+            (
+                format!("{TEST_MNEMONIC}//1"),
+                None,
+                "7ff41fd7b0face4563275706bdf5461605cb198af07c218900d670dbbfbfc53e",
+            ),
+            (
+                format!("{TEST_MNEMONIC}/1"),
+                None,
+                "127727de437926b29b7f623d0299e8de14eebb7fcac02257ca6b7f4d826ea1f4",
+            ),
+            (
+                format!("{TEST_MNEMONIC}//2"),
+                None,
+                "6f2c29a442f2bdba09f42aa4ca26be0acae5a08964653f8269686ad1bd872240",
+            ),
+            (
+                "//Alice".to_string(),
+                None,
+                "cd75635ce32cb5f2feb524f194af26f242192bedf9ac06816a6d200e431adf4d",
+            ),
+            (
+                "//Alice//aura".to_string(),
+                None,
+                "886cd63d1c69d0d9d35095cc7aa633816a210ba9c6fc3e60951f35915b307a57",
+            ),
+            (
+                "//Bob".to_string(),
+                None,
+                "cfa1ecde3514cf2402deb0c81fd3a9c32322e360c19df97e4da557df2a960d23",
+            ),
+            (
+                "//Alice//ml-dsa-44//aura".to_string(),
+                None,
+                "69e48219bb650a20203fbb858dff6946f53f092e290a05515ac4a8e6680bcdc6",
+            ),
         ] {
-            let uri_password = suri.split_once("///").map(|(_, pass)| pass);
-            assert_eq!(
-                suri_seed(&suri, password),
-                sdk_suri_seed(TEST_MNEMONIC, uri_password, path),
-                "{suri}"
-            );
+            assert_eq!(suri_seed(&suri, password), golden(expected), "{suri}");
         }
-        // Keystore password override behaves like the SURI password.
-        assert_eq!(
-            suri_seed(TEST_MNEMONIC, Some("my-pass")),
-            sdk_suri_seed(TEST_MNEMONIC, Some("my-pass"), "")
-        );
     }
 
     #[test]
@@ -1628,7 +1673,7 @@ mod tests {
         assert_ne!(suri_seed("//Alice", None), suri_seed("//Bob", None));
         assert_eq!(
             suri_seed("//Alice//aura", None),
-            sdk_suri_seed(dev, None, "//Alice//aura")
+            golden("886cd63d1c69d0d9d35095cc7aa633816a210ba9c6fc3e60951f35915b307a57")
         );
 
         // Raw hex seeds are used directly without junctions and fold junctions in otherwise.
@@ -1677,9 +1722,14 @@ mod tests {
                     .ok_or("previously stored PQ key did not sign")?;
                 assert!(scheme.verify(public.as_ref(), b"stored", AURA_CONTEXT, &signature));
 
-                // Explicit re-insertion of the previously stored public key is accepted.
-                Keystore::insert(&store, ML_AURA_KEY_TYPE, &suri, &public.encode())
-                    .map_err(|()| "previously stored PQ key rejected on insert")?;
+                // Fresh insertion of the earlier public key is rejected.
+                let fresh_store = PqKeystore::new(Arc::new(LocalKeystore::in_memory()));
+                assert!(
+                    Keystore::insert(&fresh_store, ML_AURA_KEY_TYPE, &suri, &public.encode())
+                        .is_err(),
+                    "{suri}"
+                );
+                assert!(fresh_store.inner().keys(ML_AURA_KEY_TYPE)?.is_empty());
 
                 // Newly generated keys from the same SURI use the aligned derivation.
                 let fresh = PqKeystore::new(Arc::new(LocalKeystore::in_memory())).generate_ml(
@@ -1692,6 +1742,62 @@ mod tests {
                     scheme.public_from_seed(&current).unwrap().as_slice()
                 );
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn previously_stored_grandpa_and_bare_mnemonic_keys_keep_loading_and_signing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for scheme in ALL_PQ_SCHEMES {
+            for suri in [
+                TEST_MNEMONIC.to_string(),
+                format!("{TEST_MNEMONIC}///my-pass"),
+                format!("{TEST_MNEMONIC}//ml-dsa-44//grandpa"),
+                format!("{TEST_MNEMONIC}/soft/0"),
+            ] {
+                let previous = PqKeystore::derive_pq_secret_v1(scheme, &suri, None)?;
+                let public =
+                    PqAuthorityId::new(scheme, scheme.public_from_seed(&previous).unwrap())
+                        .unwrap();
+                let store = PqKeystore::new(Arc::new(LocalKeystore::in_memory()));
+                store.insert_secret(ML_GRANDPA_KEY_TYPE, &suri, &public.encode())?;
+                assert!(store.has_keys(&[(public.to_raw_vec(), GRANDPA)]), "{suri}");
+                let signature = store
+                    .sign_with(GRANDPA, PQ_CRYPTO_ID, &public.to_raw_vec(), b"stored")?
+                    .ok_or("previously stored PQ key did not sign")?;
+                assert!(scheme.verify(public.as_ref(), b"stored", GRANDPA_CONTEXT, &signature));
+                assert!(
+                    Keystore::insert(&store, ML_GRANDPA_KEY_TYPE, &suri, &public.encode()).is_err(),
+                    "{suri}"
+                );
+                assert!(store.has_keys(&[(public.to_raw_vec(), GRANDPA)]), "{suri}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn development_provisioning_accepts_the_earlier_dev_roster()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for scheme in [
+            ConsensusSchemeId::MlDsa44,
+            ConsensusSchemeId::SlhDsaShake128s,
+        ] {
+            let role_suri = crate::pq_author_rpc::derive_role_suri(
+                "//One",
+                crate::pq_author_rpc::scheme_label(scheme),
+                "aura",
+            )?;
+            let earlier = PqKeystore::derive_pq_secret_v1(scheme, &role_suri, None)?;
+            let earlier =
+                PqAuthorityId::new(scheme, scheme.public_from_seed(&earlier).unwrap()).unwrap();
+            let store = PqKeystore::new(Arc::new(LocalKeystore::in_memory()));
+            store.provision_development_role("One", AURA, std::slice::from_ref(&earlier))?;
+            let signature = store
+                .sign_with(AURA, PQ_CRYPTO_ID, &earlier.to_raw_vec(), b"dev")?
+                .ok_or("earlier development key not provisioned")?;
+            assert!(scheme.verify(earlier.as_ref(), b"dev", AURA_CONTEXT, &signature));
         }
         Ok(())
     }
