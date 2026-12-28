@@ -18,9 +18,15 @@ class FakeSubstrate:
         return [((HOLDER, bin_id), shares) for bin_id, shares in self.positions.items()]
 
     async def query(self, pallet, item, params):
+        if (pallet, item) == ("Tusd", "Balances"):
+            return 0
         assert (pallet, item) == ("LiquidityBook", "Bins")
         shares = self.positions[params[0]]
         return {"shares": shares, "tao": 10**12, "tusd": 10**12}
+
+    async def constant(self, pallet, name):
+        assert (pallet, name) == ("Tusd", "MinBalance")
+        return 10_000_000
 
     async def compose(self, call):
         return call

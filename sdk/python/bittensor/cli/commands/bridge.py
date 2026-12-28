@@ -9,6 +9,7 @@ from typing import Optional
 import typer
 
 from ... import rails
+from ..._generated import storage as st
 from ..._generated.runtime_apis import RailsApi
 from ...evm import rpc as evm_rpc
 from ...intents._money import tusd_from_units
@@ -218,6 +219,27 @@ def _destination(
     raise typer.Exit(2)
 
 
+def _require_beta_allowed(app_ctx: AppContext, payer: str) -> None:
+    """Stops if the hub would refund every order of ``payer``.
+
+    While the beta allowlist is on, the hub settles only the orders of the payers on it
+    and refunds the others. Its quote does not apply the list, so it is read here.
+    """
+
+    async def _op(client):
+        if not await client.query(st.Rails.BetaAllowlistEnabled):
+            return True
+        return await client.query(st.Rails.BetaAllowlist, [payer.lower()]) is not None
+
+    if app_ctx.run(_op):
+        return
+    app_ctx.output.error(
+        f"{payer} is not on the hub's beta allowlist: while the bridge is in its soft "
+        "launch, the hub refunds every order of a payer not on it. Nothing was sent."
+    )
+    raise typer.Exit(1)
+
+
 def _quote(app_ctx: AppContext, bridge: int, source, amount: int, destination) -> int:
     """What the hub would deliver for the order now. Exits if it would refund it."""
 
@@ -340,6 +362,7 @@ def deposit(
         account=account,
         basket=basket,
     )
+    _require_beta_allowed(app_ctx, owner)
     _require_order_slot(app_ctx, rpc, spoke)
     _require_deposit_fits(app_ctx, rpc, spoke, dollars, destination)
     quote = _quote(app_ctx, spoke.bridge, "Stable", dollars, destination)
@@ -526,6 +549,7 @@ def sell(
     if held < units:
         app_ctx.output.error(f"{owner} holds {held} units of the token, not {units}")
         raise typer.Exit(1)
+    _require_beta_allowed(app_ctx, owner)
     _require_order_slot(app_ctx, rpc, spoke)
     quote = _quote(app_ctx, spoke.bridge, source, units, destination)
     min_out = _min_out(quote, rate_tolerance)

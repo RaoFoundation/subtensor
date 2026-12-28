@@ -177,14 +177,30 @@ export async function prepareRailsIntent(op: string, args: Record<string, any>, 
       if (!held.length) throw new Error('there is no liquidity to redeem')
       // One call redeems at most MAX_REMOVED_BINS bins: more go as several calls in one
       // batch, all or none, so that no position is left behind.
+      // A call pays its tUSD only if the account then holds at least `Tusd.MinBalance`;
+      // below that the pool keeps it, and a tUSD minimum would fail the call every time.
+      // Such a call asks for no tUSD. The calls run in order, so each counts what the
+      // earlier ones surely paid.
+      let tusdHeld = integerOf(await query('Tusd', 'Balances', [context.coldkey]))
+      if (!reader.constant) throw new Error(`${op} needs a reader that can read constants`)
+      const least = integerOf(await reader.constant('Tusd', 'MinBalance', block ?? undefined))
       const removals: IntentDescriptor[] = []
+      let kept = 0n
       for (let start = 0; start < held.length; start += MAX_REMOVED_BINS) {
         const chunk = held.slice(start, start + MAX_REMOVED_BINS)
         const sum = (i: 2 | 3) => chunk.reduce((total, row) => total + row[i], 0n)
-        removals.push({ pallet: 'LiquidityBook', call: 'remove_liquidity', params: { bins: chunk.map(([bin, shares]) => [bin, shares]), min_tao: less(sum(2), args.rate_tolerance), min_tusd: less(sum(3), args.rate_tolerance) } })
+        const tusd = sum(3)
+        let minTusd = less(tusd, args.rate_tolerance)
+        // Any payout of at least `minTusd` arrives only if held + minTusd reaches the
+        // minimum; else a payout between the two would stay in the pool.
+        if (minTusd && tusdHeld + minTusd < least) minTusd = 0n
+        if (tusd && !minTusd) kept += tusd
+        tusdHeld += minTusd
+        removals.push({ pallet: 'LiquidityBook', call: 'remove_liquidity', params: { bins: chunk.map(([bin, shares]) => [bin, shares]), min_tao: less(sum(2), args.rate_tolerance), min_tusd: minTusd } })
       }
       plan.call = removals.length === 1 ? removals[0] : { pallet: 'Utility', call: 'batch_all', params: { calls: removals } }
       plan.spendRao = null
+      if (kept) plan.warnings.push(`~${tusdText(kept)} of the payout may stay in the pool: the pool pays no tUSD that would leave the account below the tUSD minimum balance (Tusd.MinBalance), so no tUSD minimum is set for it`)
       break
     }
     case 'bridge_out': {

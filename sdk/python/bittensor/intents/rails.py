@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any, ClassVar, Optional
 
-from .._generated import calls
+from .._generated import calls, constants
 from .._generated import storage as st
 from .._generated.runtime_apis import LiquidityBookApi, RailsApi
 from ..balance import Balance
@@ -419,21 +419,45 @@ class RemovePoolLiquidity(Intent):
             )
         return out
 
-    async def build(self, substrate, wallet: Any):
-        positions = await self._positions(substrate, self.coldkey_address(wallet))
-        if not positions:
-            raise BittensorError("there is no liquidity to redeem")
-        # One call redeems at most MAX_REMOVED_BINS bins: more go as several calls in one
-        # batch, all or none, so that no position is left behind.
-        composed = []
+    async def _removals(self, substrate, holder: str) -> list[tuple[list, int, int, int]]:
+        """(chunk, min_tao, min_tusd, tusd the chunk redeems), one per call.
+
+        One call redeems at most MAX_REMOVED_BINS bins: more go as several calls in one
+        batch, all or none, so that no position is left behind. A call pays its tUSD only
+        if the account then holds at least `Tusd.MinBalance`; below that the pool keeps
+        it, and a tUSD minimum would fail the call every time. Such a call asks for no
+        tUSD. The calls run in order, so each counts what the earlier ones surely paid.
+        """
+        positions = await self._positions(substrate, holder)
+        held = int(await substrate.query(*st.Tusd.Balances, [holder]) or 0)
+        least = int(await substrate.constant(*constants.Tusd.MinBalance) or 0)
+        out = []
         for start in range(0, len(positions), MAX_REMOVED_BINS):
             chunk = positions[start : start + MAX_REMOVED_BINS]
+            tusd = sum(p[3] for p in chunk)
+            min_tusd = _less(tusd, self.rate_tolerance)
+            # Any payout of at least `min_tusd` arrives only if held + min_tusd reaches
+            # the minimum; else a payout between the two would stay in the pool.
+            if min_tusd and held + min_tusd < least:
+                min_tusd = 0
+            held += min_tusd
+            out.append(
+                (chunk, _less(sum(p[2] for p in chunk), self.rate_tolerance), min_tusd, tusd)
+            )
+        return out
+
+    async def build(self, substrate, wallet: Any):
+        removals = await self._removals(substrate, self.coldkey_address(wallet))
+        if not removals:
+            raise BittensorError("there is no liquidity to redeem")
+        composed = []
+        for chunk, min_tao, min_tusd, _ in removals:
             composed.append(
                 await substrate.compose(
                     calls.LiquidityBook.remove_liquidity(
                         bins=[(bin_id, shares) for bin_id, shares, _, _ in chunk],
-                        min_tao=_less(sum(p[2] for p in chunk), self.rate_tolerance),
-                        min_tusd=_less(sum(p[3] for p in chunk), self.rate_tolerance),
+                        min_tao=min_tao,
+                        min_tusd=min_tusd,
                     )
                 )
             )
@@ -445,6 +469,20 @@ class RemovePoolLiquidity(Intent):
         if not await self._positions(substrate, signer_address):
             return ["the account has no liquidity in the pool"]
         return []
+
+    async def warnings(self, substrate, signer_address: str) -> list[str]:
+        kept = sum(
+            tusd
+            for _, _, min_tusd, tusd in await self._removals(substrate, signer_address)
+            if tusd and not min_tusd
+        )
+        if not kept:
+            return []
+        return [
+            f"~{_tusd_text(kept)} of the payout may stay in the pool: the pool pays no tUSD "
+            "that would leave the account below the tUSD minimum balance (Tusd.MinBalance), "
+            "so no tUSD minimum is set for it"
+        ]
 
     def summary(self) -> str:
         part = "all" if self.part == ALL else f"{float(self._fraction()):.0%}"
