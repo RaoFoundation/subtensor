@@ -287,11 +287,12 @@ fn records_to_keep(get: impl Fn(&[u8]) -> Result<Option<Vec<u8>>>) -> Result<Vec
 /// Count the records in the aux column.
 ///
 /// ParityDB can only count by reading every value, 4 KB at a time, which takes most of an hour
-/// for a mainnet node. Its index file has one non-zero entry per record, so count those. If the
+/// for a mainnet node. Its index file has one non-zero entry per record, so count those. An
+/// index can hold the same entry twice, always in the same chunk; that is one record. If the
 /// format ever changed, the count would not match the known records and the purge would refuse.
 fn count_records(db: &parity_db::Db, path: &Path) -> Result<u64> {
     const INDEX_HEADER: u64 = 16 * 1024;
-    const INDEX_ENTRY: usize = 8;
+    const INDEX_CHUNK: usize = 512;
 
     let prefix = format!("index_{AUX_COLUMN:02}_");
     let mut index_files = Vec::new();
@@ -305,12 +306,14 @@ fn count_records(db: &parity_db::Db, path: &Path) -> Result<u64> {
     if let [index] = index_files.as_slice() {
         let mut index = BufReader::with_capacity(1024 * 1024, File::open(index)?);
         io::copy(&mut index.by_ref().take(INDEX_HEADER), &mut io::sink())?;
-        let mut entry = [0u8; INDEX_ENTRY];
+        let mut chunk = [0u8; INDEX_CHUNK];
         while !index.fill_buf()?.is_empty() {
-            index.read_exact(&mut entry)?;
-            if entry != [0u8; INDEX_ENTRY] {
-                count = count.saturating_add(1);
-            }
+            index.read_exact(&mut chunk)?;
+            let (entries, _) = chunk.as_chunks::<8>();
+            let mut entries: Vec<_> = entries.iter().filter(|entry| **entry != [0; 8]).collect();
+            entries.sort_unstable();
+            entries.dedup();
+            count = count.saturating_add(entries.len() as u64);
         }
         return Ok(count);
     }
