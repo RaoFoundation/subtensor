@@ -52,6 +52,11 @@
     display: block;
   }
 
+  .bt-docs img {
+    max-width: 100%;
+    height: auto;
+  }
+
   .bt-docs kbd {
     font-family: var(--font-mono);
   }
@@ -259,6 +264,13 @@
   font-family: var(--font-mono);
   font-size: 0.8125em;
   white-space: nowrap;
+}
+
+/* Long spans (class set in components/mdx.tsx) wrap, or they widen the whole
+   page. Not inside tables, which scroll on their own. */
+.prose :not(pre) > code.bt-code-long:not(table *) {
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 /* Tables */
