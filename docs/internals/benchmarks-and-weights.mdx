@@ -16,6 +16,7 @@ by running benchmarks on reference hardware.
 |------|---------|
 | `scripts/benchmark_all.sh` | Generate `weights.rs` for one or all pallets (runs real benchmarks) |
 | `scripts/benchmark_action.sh` | Validate selected benchmarks and prepare a patch for drifted weights |
+| `scripts/weights.py` | Compare the cost of all calls between two runtimes, and measure single calls exactly (used by CI) |
 | `weight-compare` | Compare two `weights.rs` files and report drift (used by CI) |
 
 `weight-compare` lives in `support/weight-tools/` and has no heavy dependencies
@@ -146,6 +147,29 @@ The generated weight includes base values plus per-parameter slope terms
 #[pallet::weight(T::WeightInfo::refund(T::MaxContributors::get()))]
 #[pallet::weight(T::WeightInfo::transfer_batch(recipients.len() as u32, max_tokens))]
 ```
+
+## Weights of a pull request
+
+The `Weights` workflow (`.github/workflows/weights.yml`) starts by itself for
+every pull request that can change the runtime. It runs all benchmarks on the
+runtime of the base commit and on that of the pull request, side by side on the
+same machine. Its summary lists:
+
+- calls whose whole weight (time, reads and writes) changed by 10 % or more
+- new calls
+- benchmarks that ran before and no longer run; only these make the run red
+- benchmarks that were removed or renamed, and declared weights that changed
+
+A second job then measures the listed calls again, one at a time, with the build
+that validators run. Its numbers are the ones for `weights.rs`. Both jobs store
+their result as `weights.json` in the artifact `weights`; the later one counts.
+The quick job compares with the base commit, the exact one with the declared weight.
+
+The declared weight and the billed fee are two columns, because they are two
+things: the weight decides how much fits into a block, while the runtime bills
+some calls no more than a fixed cap (`runtime/src/staking_fee.rs`).
+
+`scripts/weights.py` describes how to run the same comparison by hand.
 
 ## CI workflow
 

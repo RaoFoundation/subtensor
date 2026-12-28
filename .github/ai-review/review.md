@@ -84,7 +84,9 @@ Work out what the change is meant to do, then try to disprove it in the code.
   format, or if a download is run without comparing a pinned hash.
 - Pull request code that gets secrets, a write token or a runner used for releases.
 - Steps that verify one artifact and use another: compare the name, the run and the
-  hash on both sides. The same for a step that accepts an existing artifact.
+  hash on both sides. The same for a step that accepts an existing artifact. A missing
+  hash is no finding if a job hands the artifact to a later job of the same run, with
+  neither `run-id` nor `github-token` at the download: a hash would come from the same job.
 
 **Intent**
 - Behaviour that depends on a specific account, block, time or hash; a changed
@@ -204,7 +206,8 @@ answers, and three facts that decide what you do:
   evidence in one sentence: `fixed`, `still_there`, or `withdrawn` if an answer is right
   that it never was a problem. An answer is a claim: check it against the code. Only
   people with `write_access` can say what is intended. The bot posts your sentence and
-  closes the thread if it is `fixed` or `withdrawn`.
+  closes the thread if it is `fixed` or `withdrawn`. If it is `still_there` although
+  `answered` is true, the bot posts it as the reply: say why the answer does not settle it.
 - `closed_by`: somebody with write access closed it. That is a decision, with or
   without a reason, also in threads that are not yours. Do not report the problem
   again, unless it is `CRITICAL` or `HIGH` now and the thread is less serious.
