@@ -103,6 +103,24 @@ mod benchmarks {
             })
             .sum();
         let amount = TusdBalance::from((amount as u64).max(UNIT));
+        // The caps follow the TAO that the swap takes from, valued at the active price:
+        // TAO in the farthest bin that a swap reaches, which this swap does not cross,
+        // lets it through. It counts from the next block.
+        let far = BinDeposit {
+            id: active + MAX_BINS,
+            tao: TaoBalance::from(10_000 * UNIT),
+            tusd: TusdBalance::from(0),
+        };
+        Pallet::<T>::add_liquidity(
+            RawOrigin::Signed(caller.clone()).into(),
+            BoundedVec::try_from(alloc::vec![far]).unwrap(),
+            active,
+            0,
+        )
+        .unwrap();
+        frame_system::Pallet::<T>::set_block_number(
+            frame_system::Pallet::<T>::block_number() + 1u32.into(),
+        );
 
         #[extrinsic_call]
         _(RawOrigin::Signed(caller), amount, TaoBalance::from(0));

@@ -273,21 +273,20 @@ fn the_fee_grows_after_the_price_moves_and_decays_later() {
 #[test]
 fn a_swap_beyond_the_last_bin_fails() {
     new_test_ext().execute_with(|| {
-        let active = open(2, 10 * UNIT);
+        open(2, 10 * UNIT);
         fund(BOB);
-        // Deep bids, so that the cap lets through more than the two bins of TAO hold.
-        assert_ok!(Pool::add_liquidity(
-            RuntimeOrigin::signed(BOB),
-            deposits(&[(active - 5, 0, 100_000 * UNIT)]),
-            active,
-            0
+        // More than the two bins of TAO hold: the bins run out.
+        assert!(matches!(
+            Pallet::<Test>::simulate(math::Side::TusdIn, 8_100 * UNIT),
+            Err(Error::<Test>::NoLiquidity)
         ));
-        System::set_block_number(System::block_number() + 1);
+        assert_eq!(Pool::quote_tusd_for_tao((8_100 * UNIT).into()), None);
+        // The caps follow the TAO that the swap takes from, which costs more than it is
+        // worth at the price: the cap of one swap refuses it before the bins run out.
         assert_noop!(
             Pool::do_swap_tusd_for_tao(&BOB, (8_100 * UNIT).into(), TaoBalance::from(0)),
-            Error::<Test>::NoLiquidity
+            Error::<Test>::SwapTooLarge
         );
-        assert_eq!(Pool::quote_tusd_for_tao((8_100 * UNIT).into()), None);
     });
 }
 
@@ -408,14 +407,16 @@ fn one_swap_takes_at_most_its_cap_of_the_reserve() {
                 window: 300,
             }
         ));
-        // 2% of the 40,000 tUSD below the price.
+        // 2% of the 100 TAO above the price, which the swap takes from: they are worth
+        // 39,941.939601876 tUSD at the active bin's price of 399.41939601876.
+        let cap: u64 = 798_838_792_037;
         assert_noop!(
-            Pool::do_swap_tusd_for_tao(&BOB, (801 * UNIT).into(), TaoBalance::from(0)),
+            Pool::do_swap_tusd_for_tao(&BOB, (cap + 1).into(), TaoBalance::from(0)),
             Error::<Test>::SwapTooLarge
         );
         assert_ok!(Pool::do_swap_tusd_for_tao(
             &BOB,
-            (800 * UNIT).into(),
+            cap.into(),
             TaoBalance::from(0)
         ));
     });
@@ -591,6 +592,82 @@ fn a_deposit_in_the_block_of_a_swap_does_not_raise_its_cap() {
             (2_000 * UNIT).into(),
             TaoBalance::from(0)
         ));
+        assert_ok!(Pallet::<Test>::do_try_state());
+    });
+}
+
+/// Liquidity on the side that a swap pays into is not what the swap takes: a deposit
+/// there, made a block before, raises neither the cap of one swap nor the window's.
+#[test]
+fn a_deposit_on_the_paying_side_raises_no_cap() {
+    new_test_ext().execute_with(|| {
+        let active = open(3, 10 * UNIT);
+        fund(BOB);
+        // 100,000 tUSD below the price: what a swap of tUSD pays into.
+        assert_ok!(Pool::add_liquidity(
+            RuntimeOrigin::signed(BOB),
+            deposits(&[(active - 1, 0, 100_000 * UNIT)]),
+            active,
+            0
+        ));
+        System::set_block_number(System::block_number() + 1);
+        // The 30 TAO above the price are worth about 12,000 tUSD: one swap takes at most
+        // 1,200 of it.
+        assert_ok!(Pool::set_swap_caps(
+            RuntimeOrigin::root(),
+            crate::SwapCaps {
+                per_swap: Permill::from_percent(10),
+                per_window: Permill::one(),
+                window: 300,
+            }
+        ));
+        assert_noop!(
+            Pool::do_swap_tusd_for_tao(&BOB, (2_000 * UNIT).into(), TaoBalance::from(0)),
+            Error::<Test>::SwapTooLarge
+        );
+        // Nor does the window let more through.
+        assert_ok!(Pool::set_swap_caps(
+            RuntimeOrigin::root(),
+            crate::SwapCaps {
+                per_swap: Permill::one(),
+                per_window: Permill::from_percent(10),
+                window: 300,
+            }
+        ));
+        assert_noop!(
+            Pool::do_swap_tusd_for_tao(&BOB, (2_000 * UNIT).into(), TaoBalance::from(0)),
+            Error::<Test>::SwapRateLimited
+        );
+        assert_ok!(Pallet::<Test>::do_try_state());
+    });
+}
+
+/// What a swap pays in does not raise the window's limit for the next swap: the limit
+/// follows what is left to take.
+#[test]
+fn a_swaps_own_input_does_not_raise_the_window() {
+    new_test_ext().execute_with(|| {
+        open(3, 10 * UNIT);
+        fund(BOB);
+        assert_ok!(Pool::set_swap_caps(
+            RuntimeOrigin::root(),
+            crate::SwapCaps {
+                per_swap: Permill::one(),
+                per_window: Permill::from_percent(10),
+                window: 300,
+            }
+        ));
+        // About 1,200 tUSD a window while 30 TAO stand above the price. After 1,150 tUSD
+        // in, about 27 TAO are left, worth less than 11,000: the window is used up.
+        assert_ok!(Pool::do_swap_tusd_for_tao(
+            &BOB,
+            (1_150 * UNIT).into(),
+            TaoBalance::from(0)
+        ));
+        assert_noop!(
+            Pool::do_swap_tusd_for_tao(&BOB, (100 * UNIT).into(), TaoBalance::from(0)),
+            Error::<Test>::SwapRateLimited
+        );
         assert_ok!(Pallet::<Test>::do_try_state());
     });
 }

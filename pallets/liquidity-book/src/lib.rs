@@ -16,8 +16,8 @@
 //!   ([`FeeParameters`]). The fee stays in the bin, for its providers.
 //! - **The first deposit** opens the pool at the oracle's price: the active bin is the one
 //!   of the oracle's price. Nobody opens it at a price of their choosing.
-//! - **Limits** as the canonical pool had: one swap pays in at most a part of the reserve it
-//!   pays into, and all swaps in one direction a larger part in a window ([`SwapCaps`]).
+//! - **Limits**: one swap pays in at most a part of the value of the reserve it buys from,
+//!   and all swaps in one direction a larger part in a window ([`SwapCaps`]).
 //! - **Optional oracle guard.** If the admin sets [`OracleGuard`], swaps stop while the
 //!   pool's price is further from the oracle's than that.
 //! - **Time-weighted price** of the active bin, as the canonical pool kept it.
@@ -1221,15 +1221,13 @@ impl<T: Config> Pallet<T> {
         Self::ensure_near_oracle()?;
         // The caps follow what a swap can reach. Liquidity in bins that no swap reaches
         // would let a provider raise the caps with a deposit it takes back right after.
+        // They follow the reserve that the swap takes from, valued in what it pays: the
+        // side it pays into is not consumed by it, so a deposit there, or the swap's own
+        // input, raises no cap.
         let reserves = Self::reserves_for_caps();
         let caps = Caps::<T>::get();
         ensure!(
-            amount_in
-                <= caps.per_swap.mul_floor(reserves.in_out(side).0.max(
-                    // A pool with one side only still takes a swap into it: the cap follows the
-                    // value of the other side.
-                    Self::value_in(side, reserves)
-                )),
+            amount_in <= caps.per_swap.mul_floor(Self::value_in(side, reserves)),
             Error::<T>::SwapTooLarge
         );
         let (quote, changed, active, volatility) = Self::simulate(side, amount_in)?;
@@ -1361,7 +1359,8 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Counts `amount_in` against the window of `side`, whose limit follows the reserve.
+    /// Counts `amount_in` against the window of `side`, whose limit follows the value of
+    /// the reserve that the swap takes from.
     fn consume_flow(
         side: Side,
         reserves: Reserves,
@@ -1369,7 +1368,7 @@ impl<T: Config> Pallet<T> {
         amount_in: u64,
     ) -> DispatchResult {
         let now = Self::now();
-        let base = reserves.in_out(side).0.max(Self::value_in(side, reserves));
+        let base = Self::value_in(side, reserves);
         let limit = caps.per_window.mul_floor(base);
         RecentFlow::<T>::try_mutate(|flow| {
             let window = match side {
@@ -1458,8 +1457,8 @@ impl<T: Config> Pallet<T> {
         let active = math::id_of(math::P.saturating_mul(400), T::BinStep::get())
             .ok_or(Error::<T>::BinOutOfRange)?;
         Enabled::<T>::put(true);
-        // Twice the tUSD that the TAO above the price is worth: the caps follow the reserves
-        // that a swap reaches, and a swap across every bin above stays within them.
+        // Twice the tUSD that the TAO above the price is worth: the caps follow the value of
+        // the reserve that a swap takes from, and a swap of TAO stays within them.
         let mut deposits = alloc::vec::Vec::new();
         for i in 1..=bins {
             deposits.push(BinDeposit {

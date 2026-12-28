@@ -363,8 +363,9 @@ pub fn seed_pool(provider: AccountId, tao: u64, tusd: u64) {
     }
 }
 
-/// `seller` sells TAO into the pool, in swaps of 100 TAO, until the pool prices
-/// TAO a fifth below the oracle.
+/// `seller` sells TAO into the pool, in swaps of 100 TAO a block, until the pool prices
+/// TAO a fifth below the oracle. One block for each swap: the pool's window, a block long,
+/// follows the tUSD that is left, and one block would not hold all the swaps.
 pub fn push_price_a_fifth_down(seller: AccountId) {
     fund_tao(seller.clone(), 10_000 * UNIT);
     while Pool::spot_price().unwrap() > ORACLE_PRICE * 4 / 5 {
@@ -373,6 +374,7 @@ pub fn push_price_a_fifth_down(seller: AccountId) {
             (100 * UNIT).into(),
             0.into()
         ));
+        System::set_block_number(System::block_number() + 1);
     }
 }
 

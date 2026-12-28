@@ -189,10 +189,12 @@ new chain clone, so nothing migrates.
   disables it. A disabled pool refuses swaps and deposits.
 - **The first deposit opens the pool at the oracle's price.** The active bin is the bin
   of the root oracle's TAO price. Nobody opens the pool at a price of their choosing.
-- **Limits that loosen with depth.** One swap pays in at most 2% of the reserve it pays
-  into (or of the value of the other side, if that is larger). All swaps in one
-  direction pay in at most 20% of it in a window of 300 blocks that refills linearly.
-  Root can change them.
+- **Limits that loosen with depth.** One swap pays in at most 2% of the value, at the
+  active bin's price, of the reserve it buys from (the TAO for a swap of tUSD, the tUSD
+  for a swap of TAO), within the bins that a swap reaches. All swaps in one direction pay
+  in at most 20% of it in a window of 300 blocks that refills linearly. Liquidity on the
+  side a swap pays into, and the swap's own input, raise neither limit. Root can change
+  them.
 - **The oracle guard.** Optional: with `set_oracle_guard(Some(x))`, swaps stop while the
   pool's price is further than `x` from the oracle's.
 - **Time-weighted price.** The pool keeps a price accumulator of the active bin's price.

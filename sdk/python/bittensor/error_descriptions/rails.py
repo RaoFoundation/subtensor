@@ -47,8 +47,9 @@ DESCRIPTIONS: dict[str, str] = {
         "first deposit with `btcli pool add`."
     ),
     "SwapTooLarge": (
-        "The swap pays in more than the pool allows in one swap, a fraction of the reserve "
-        "(`CanonicalPool.Caps.per_swap`). Split the amount into smaller swaps."
+        "The swap pays in more than the pool allows in one swap, a fraction of the value of "
+        "the reserve it buys from (`CanonicalPool.Caps.per_swap`). Split the amount into "
+        "smaller swaps."
     ),
     "SwapRateLimited": (
         "Swaps in this direction have used up the pool's window "

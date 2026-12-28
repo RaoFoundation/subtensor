@@ -71,8 +71,9 @@ async def canonical_pool(view) -> dict:
     is None until the pool has a full period of history. `bin_step` is the
     step between two bins' prices, as a fraction. `base_fee` is the swap fee
     when the price is calm; a variable part grows with volatility. One swap
-    may pay in at most `max_swap_fraction` of the paying reserve, and each
-    direction at most `window_fraction` of it over `window_blocks` blocks.
+    may pay in at most `max_swap_fraction` of the value of the reserve it
+    buys from, and each direction at most `window_fraction` of it over
+    `window_blocks` blocks.
     """
     view = await view.at()
     enabled = await view.query(st.LiquidityBook.Enabled)

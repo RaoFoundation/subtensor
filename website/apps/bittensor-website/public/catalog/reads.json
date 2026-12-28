@@ -687,7 +687,7 @@
   {
     "name": "canonical_pool",
     "summary": "The canonical tUSD/TAO pool: a Liquidity Book of price bins.",
-    "description": "The canonical tUSD/TAO pool: a Liquidity Book of price bins.\n\n`price_usd` is the price of the active bin, tUSD per TAO, and `twap_usd`\nthe price averaged over the last period, which values credits; `twap_usd`\nis None until the pool has a full period of history. `bin_step` is the\nstep between two bins' prices, as a fraction. `base_fee` is the swap fee\nwhen the price is calm; a variable part grows with volatility. One swap\nmay pay in at most `max_swap_fraction` of the paying reserve, and each\ndirection at most `window_fraction` of it over `window_blocks` blocks.",
+    "description": "The canonical tUSD/TAO pool: a Liquidity Book of price bins.\n\n`price_usd` is the price of the active bin, tUSD per TAO, and `twap_usd`\nthe price averaged over the last period, which values credits; `twap_usd`\nis None until the pool has a full period of history. `bin_step` is the\nstep between two bins' prices, as a fraction. `base_fee` is the swap fee\nwhen the price is calm; a variable part grows with volatility. One swap\nmay pay in at most `max_swap_fraction` of the value of the reserve it\nbuys from, and each direction at most `window_fraction` of it over\n`window_blocks` blocks.",
     "params": {},
     "param_docs": {},
     "category": "Canonical rails",

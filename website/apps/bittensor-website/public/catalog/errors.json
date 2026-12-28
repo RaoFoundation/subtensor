@@ -8378,7 +8378,7 @@
     },
     "SwapTooLarge": {
       "code": "limit_exceeded",
-      "description": "The swap pays in more than the pool allows in one swap, a fraction of the reserve (`CanonicalPool.Caps.per_swap`). Split the amount into smaller swaps.",
+      "description": "The swap pays in more than the pool allows in one swap, a fraction of the value of the reserve it buys from (`CanonicalPool.Caps.per_swap`). Split the amount into smaller swaps.",
       "docs_url": "/docs/errors/chain/SwapTooLarge",
       "markdown_url": "/llms.mdx/docs/errors/chain/SwapTooLarge/content.md",
       "pallets": [

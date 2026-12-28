@@ -63,9 +63,11 @@ def show(
             "price over time": _usd(pool["twap_usd"]),
             "active bin": f"{pool['active_bin']} (bins {_percent(pool['bin_step'])} apart)",
             "fee": f"{_percent(pool['base_fee'])}, more while the price is volatile",
-            "largest swap": f"{_percent(pool['max_swap_fraction'])} of the paying reserve",
+            "largest swap": (
+                f"{_percent(pool['max_swap_fraction'])} of the value of the reserve it buys from"
+            ),
             "flow limit": (
-                f"{_percent(pool['window_fraction'])} of the reserve per "
+                f"{_percent(pool['window_fraction'])} of that value per "
                 f"{pool['window_blocks']} blocks, each way"
             ),
             "your liquidity": (
