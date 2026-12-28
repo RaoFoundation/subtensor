@@ -153,6 +153,7 @@ tikv-jemallocator = { version = "0.5", optional = true, default-features = false
 tikv-jemalloc-ctl = { version = "0.5", optional = true }
 
 # Direct database access for `purge-grandpa-rounds`; the versions the client database uses.
+blake2 = "0.10"
 parity-db = "0.4.12"
 rocksdb-direct = { package = "rocksdb", version = "0.21", default-features = false, optional = true }
 

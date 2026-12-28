@@ -349,7 +349,36 @@ fn open_kvdb_rocksdb<Block: BlockT>(
 	let db = kvdb_rocksdb::Database::open(&db_config, path)?;
 	// write database version only after the database is successfully opened
 	crate::upgrade::update_version(path)?;
+	warn_about_old_grandpa_votes(&db);
 	Ok(sp_database::as_database(db))
+}
+
+/// Tell the operator when `purge-grandpa-rounds` of the Subtensor node would free 1 GB or more.
+///
+/// The size is estimated from the first few records. Round numbers are stored little-endian, so
+/// these are spread over all rounds.
+#[cfg(any(feature = "rocksdb", test))]
+fn warn_about_old_grandpa_votes(db: &kvdb_rocksdb::Database) {
+	use kvdb::KeyValueDB;
+
+	const SAMPLES: usize = 20;
+	let sizes: Vec<usize> = db
+		.iter_with_prefix(crate::columns::AUX, b"grandpa_concluded_rounds")
+		.take(SAMPLES)
+		.filter_map(|record| Some(record.ok()?.1.len()))
+		.collect();
+	if sizes.len() < SAMPLES {
+		return
+	}
+	let average = sizes.iter().sum::<usize>() / SAMPLES;
+	let size = db.num_keys(crate::columns::AUX).unwrap_or(0).saturating_mul(average as u64);
+	if size >= 1_000_000_000 {
+		log::warn!(
+			"⚠️  {} GB of old GRANDPA votes can be deleted with `purge-grandpa-rounds` while the node \
+			 is stopped.",
+			size / 1_000_000_000,
+		);
+	}
 }
 
 #[cfg(not(any(feature = "rocksdb", test)))]
