@@ -47,9 +47,11 @@ jobs:
         run: |
           # Upgrading to polkadot-stable2612 moved wasmtime 8.0.1 -> 36.0.25 and
           # litep2p 0.9.5 -> 0.18.0 (Hickory 0.26.4), clearing all Wasmtime
-          # advisories (RUSTSEC-2026-0020/0021/0085..0096/0222/0269/0316/0424/
-          # 0566/0569/0571/0691/0693) and earlier rkyv/crypto-bigint/sqlite/
-          # zstd-0403 ignores.
+          # advisories (RUSTSEC-2026-0020/0021/0085..0096/0222/0269/0316/0363/
+          # 0379/0380/0424/0566/0569/0571/0633..0648/0691/0693) and the earlier
+          # rkyv ignore. RUSTSEC-2026-0387 (crypto-bigint), RUSTSEC-2026-0403
+          # (zstd-safe), and RUSTSEC-2026-0459 (libsqlite3-sys) remain ignored
+          # in .cargo/audit.toml.
           #
           # RUSTSEC-2025-0009: ring 0.16.20 via legacy transitive dependency.
           # RUSTSEC-2025-0055: tracing-subscriber 0.2.25 ANSI escape logging.

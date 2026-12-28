@@ -53,6 +53,7 @@ class AuditExclusions(unittest.TestCase):
             "quinn v0.11.0",
             "quinn-proto v0.11.13",
             "quinn-udp v0.5.14",
+            "quinn-udp v0.6.2",
             "hickory-proto v0.24.4 dnssec,tokio",
             "hickory-proto v0.25.2 futures-io,std,tokio,dnssec-ring",
             "hickory-proto v0.26.4 access-control,std,dnssec-aws-lc-rs",

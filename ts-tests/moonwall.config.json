@@ -38,7 +38,8 @@
                             "--reserved-only",
                             "--tmp",
                             "--execution=wasm",
-                            "--sealing=manual"
+                            "--sealing=manual",
+                            "--port=0"
                         ],
                         "disableDefaultEthProviders": true,
                         "newRpcBehaviour": true,

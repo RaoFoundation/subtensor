@@ -51,7 +51,7 @@ def violations(tree: str) -> list[str]:
                 "RUSTSEC-2026-0344: affected ruzstd is in the active build graph"
             )
         if name in {"libp2p-quic", "quinn", "quinn-proto"} or (
-            name == "quinn-udp" and version < (0, 6, 0)
+            name == "quinn-udp" and version < (0, 6, 3)
         ):
             failures.add(
                 "RUSTSEC-2026-0523/0524/0525/0538: QUIC entered the build graph; "

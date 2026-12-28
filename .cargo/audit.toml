@@ -1,41 +1,16 @@
-# Accepted advisories that cannot be fixed without a major polkadot-sdk bump.
+# Accepted advisories that cannot be fixed without a major polkadot-sdk/Frontier bump.
 # The CI ignore list in .github/workflows/cargo-audit.yml covers the older
-# entries; cargo-audit merges both lists. Revisit everything here when the
-# SDK fork moves to a newer wasmtime.
+# entries; cargo-audit merges both lists. Revisit everything here on the next
+# polkadot-sdk bump.
 [advisories]
 ignore = [
-    # RUSTSEC-2026-0269 (added 2026-09-15): wasmtime 8.0.1 WASI filesystem
-    # sandbox escape via trailing slashes. wasmtime 8.0.1 is pinned by the
-    # polkadot-sdk fork's sc-executor-wasmtime / sp-wasm-interface; the fix
-    # is wasmtime >=24.0.13. The node never exposes a WASI filesystem to the
-    # runtime, so the advisory is not reachable here.
-    "RUSTSEC-2026-0269",
-    # GHSA-jqpg-j7w6-42pr / RUSTSEC-2026-0316 affects dynamic component
-    # record lifting through wasmtime::component::Val. The SDK executor uses
-    # core WebAssembly only. Even `cargo metadata --all-features --locked`
-    # resolves wasmtime 8.0.1 without `component-model` (cache, cranelift,
-    # jitdump, parallel-compilation, pooling-allocator), so the affected API
-    # is not compiled. Revisit if executor features or the SDK fork change.
-    # https://github.com/bytecodealliance/wasmtime/security/advisories/GHSA-jqpg-j7w6-42pr
-    "RUSTSEC-2026-0316",
-    # Component-model resource tables are not compiled into our core-Wasm
-    # executor. check-audit-feature-exclusions.py fails if component-model is
-    # enabled in any workspace build, including all features and targets.
-    # https://rustsec.org/advisories/RUSTSEC-2026-0363.html
-    "RUSTSEC-2026-0363",
     # The old ruzstd versions belong to optional smoldot light-client paths
     # retained in Cargo.lock. Neither is in the active workspace build graph.
-    # The same guard fails if any affected ruzstd version becomes reachable;
-    # it must then be upgraded, not silently covered by this exclusion.
+    # check-audit-feature-exclusions.py fails if any affected ruzstd version
+    # becomes reachable; it must then be upgraded, not silently covered by this
+    # exclusion.
     # https://rustsec.org/advisories/RUSTSEC-2026-0344.html
     "RUSTSEC-2026-0344",
-    # RUSTSEC-2026-0379/0380 (added 2026-10-20): Cranelift aarch64 br_table
-    # misjump and bit-packing overflow in wasmtime 8.0.1. Same sc-executor
-    # pin as above; fixes need much newer wasmtime majors. Accepted as a
-    # known SDK-pin exception (identical class to the other wasmtime
-    # entries); revisit on the next polkadot-sdk bump.
-    "RUSTSEC-2026-0379",
-    "RUSTSEC-2026-0380",
     # RUSTSEC-2026-0381/0382/0383 (added 2026-10-20): leaked emSign
     # intermediate CA keys (CVE-2026-111943).
     # 0381 webpki-roots 0.25.4: only libp2p-websocket uses it, for /wss peer
@@ -64,14 +39,6 @@ ignore = [
     # advisory also marks unaffected. No affected API is called by the node.
     # Fixing the SDK-pinned 5.0.2/6.0.6 versions needs the next SDK bump.
     "RUSTSEC-2026-0403",
-    # GHSA-6fr9-xmw9-5352 / RUSTSEC-2026-0424 (added 2026-10-30): unchecked
-    # memory usage transferring borrowed resources between wasmtime
-    # components. Same sc-executor wasmtime 8.0.1 pin as 0316/0363 — the
-    # executor resolves without `component-model`, so the affected component
-    # transfer path is not compiled into the node. Fix needs wasmtime >=36
-    # (or other patched majors); revisit on the next polkadot-sdk bump.
-    # https://github.com/bytecodealliance/wasmtime/security/advisories/GHSA-6fr9-xmw9-5352
-    "RUSTSEC-2026-0424",
     # RUSTSEC-2026-0459 (added 2026-11-09): bundled SQLite can expose stale
     # process memory when opening an attacker-crafted database and sibling WAL
     # with mismatched page sizes. BackendType::KeyValue is the node default and
@@ -88,24 +55,4 @@ ignore = [
     # we build with stable 1.89 and set no backend cfg, so the serial/AVX2 code
     # runs. The fix is 5.1.0, a major bump pinned by sp-core/schnorrkel/ed25519.
     "RUSTSEC-2026-0620",
-    # RUSTSEC-2026-0633/0634/0637/0638/0639/0640/0642/0646/0648 (added
-    # 2026-12-10): wasmtime 8.0.1, same sc-executor pin as above; fixes need
-    # wasmtime >=36.0.24. 0633/0646/0648 are component-model paths, not
-    # compiled (check-audit-feature-exclusions.py guards this). 0638 and 0648
-    # concern fuel metering, which sc-executor does not enable. 0640 concerns
-    # the GC rooting API (`OwnedRooted`/`ManuallyRooted`), which 8.0.1 does not
-    # have. 0634/0637 (Cranelift offset overflow on extreme frames/ranges),
-    # 0639 (no Spectre guards on bulk memory ops) and 0642 (stack limit on
-    # cross-thread re-entry) need attacker-chosen Wasm; wasmtime here only runs
-    # the governance-set runtime, which already has full host-function access.
-    # Revisit on the next polkadot-sdk bump.
-    "RUSTSEC-2026-0633",
-    "RUSTSEC-2026-0634",
-    "RUSTSEC-2026-0637",
-    "RUSTSEC-2026-0638",
-    "RUSTSEC-2026-0639",
-    "RUSTSEC-2026-0640",
-    "RUSTSEC-2026-0642",
-    "RUSTSEC-2026-0646",
-    "RUSTSEC-2026-0648",
 ]
