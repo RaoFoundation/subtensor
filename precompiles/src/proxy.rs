@@ -399,9 +399,9 @@ where
         delegate: H256,
     ) -> EvmResult<bool> {
         handle.record_db_reads::<R>(1)?;
-        Ok(pallet_proxy::RealPaysFee::<R>::contains_key(
-            R::AccountId::from(real.0),
-            R::AccountId::from(delegate.0),
+        Ok(pallet_proxy::Pallet::<R>::is_real_pays_fee(
+            &R::AccountId::from(real.0),
+            &R::AccountId::from(delegate.0),
         ))
     }
 

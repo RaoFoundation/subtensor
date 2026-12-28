@@ -229,6 +229,9 @@ pub trait BindGuard {
     /// proof migration, or governance recovery so pre-existing approvals (such as
     /// live limit orders) cannot survive the authority change.
     fn on_authority_changed(_account: &sp_runtime::AccountId32) {}
+    /// Invoked after governance recovery so the recovered owner starts without
+    /// previously granted proxy delegates.
+    fn on_governance_recovery(_account: &sp_runtime::AccountId32) {}
 }
 impl BindGuard for () {
     fn ensure_can_bind(_: &sp_runtime::AccountId32) -> frame_support::dispatch::DispatchResult {
@@ -1264,6 +1267,7 @@ pub mod pallet {
                     }
                     PqKeyOf::<T>::insert(&account, bound);
                     T::BindGuard::on_authority_changed(&account);
+                    T::BindGuard::on_governance_recovery(&account);
                     Self::deposit_event(Event::PqKeyRecovered {
                         account: account.clone(),
                         scheme,
@@ -1340,6 +1344,7 @@ pub mod pallet {
                     Self::index_binding_address(&account, address);
                     PqKeyOfH160::<T>::insert(address, bound);
                     T::BindGuard::on_authority_changed(&account);
+                    T::BindGuard::on_governance_recovery(&account);
                     Self::deposit_event(Event::PqKeyRecovered {
                         account: account.clone(),
                         scheme,

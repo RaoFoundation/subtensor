@@ -221,7 +221,7 @@ async def test_cli_mixed_two_of_three_all_pairs_and_orders(tmp_path, modes):
         await cli("team", *args, "--signatory", "rotating=wallet", "--signatory", "sr=wallet")
         assert int((await account(client, destination))["data"]["free"]) == before + 10**9
         # Membership does not register the composite as a rotating authority.
-        # Hashed accounts reject it; ordinary accounts retain multisig proxies.
+        # PQ and ordinary accounts may both grant the composite as a proxy.
         result = await client.submit_call(
             bt.calls.Proxy.add_proxy(
                 delegate=address,
@@ -230,22 +230,18 @@ async def test_cli_mixed_two_of_three_all_pairs_and_orders(tmp_path, modes):
             ),
             opener,
         )
-        if opener.crypto_type in HASHED_CRYPTO_TYPES:
-            assert not result.success, result.to_dict()
-            assert result.error.name == "AccountPolicyViolation", result.to_dict()
-        else:
+        assert result.success, result.to_dict()
+        before = int((await account(client, destination))["data"]["free"])
+        transfer = await client.compose(
+            bt.calls.Balances.transfer_keep_alive(dest=destination, value=10**9)
+        )
+        proxy = bt.calls.Proxy.proxy(
+            real=opener.ss58_address, force_proxy_type="Any", call=transfer
+        )
+        for signer in (opener, keys["sr"]):
+            result = await again.approve(proxy, signer, wait_for_finalization=True)
             assert result.success, result.to_dict()
-            before = int((await account(client, destination))["data"]["free"])
-            transfer = await client.compose(
-                bt.calls.Balances.transfer_keep_alive(dest=destination, value=10**9)
-            )
-            proxy = bt.calls.Proxy.proxy(
-                real=opener.ss58_address, force_proxy_type="Any", call=transfer
-            )
-            for signer in (opener, keys["sr"]):
-                result = await again.approve(proxy, signer, wait_for_finalization=True)
-                assert result.success, result.to_dict()
-            assert int((await account(client, destination))["data"]["free"]) == before + 10**9
+        assert int((await account(client, destination))["data"]["free"]) == before + 10**9
 
 
 class SimulatedVault(VaultSigner):

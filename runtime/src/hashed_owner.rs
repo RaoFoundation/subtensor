@@ -303,7 +303,7 @@ mod tests {
                     },
                 );
             }
-            // Ownership may cross schemes; coldkey swaps and proxies may not.
+            // Ownership may cross schemes; coldkey swaps still require matching strength.
             assert!(HashedHotkeyOwnerPolicy::allows_owner(
                 &classical, &protected
             ));

@@ -1440,3 +1440,213 @@ fn protected_pure_and_multisig_policies_stay_closed_to_classical_creation() {
         );
     });
 }
+
+#[test]
+fn incompatible_delegate_cannot_enable_real_pays_fee() {
+    with_profiles(|| {
+        let real = register(91);
+        let classical = AccountId::from(pair(92).public());
+        fund(&classical);
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(real.clone()),
+            classical.clone().into(),
+            ProxyType::Any,
+            0,
+        ));
+        assert_noop!(
+            Proxy::set_real_pays_fee(
+                RuntimeOrigin::signed(real.clone()),
+                classical.clone().into(),
+                true,
+            ),
+            pallet_proxy::Error::<Runtime>::AccountPolicyViolation
+        );
+        pallet_proxy::RealPaysFee::<Runtime>::insert(&real, &classical, ());
+        assert!(!Proxy::is_real_pays_fee(&real, &classical));
+        assert_ok!(Proxy::set_real_pays_fee(
+            RuntimeOrigin::signed(real.clone()),
+            classical.clone().into(),
+            false,
+        ));
+        assert!(!pallet_proxy::RealPaysFee::<Runtime>::contains_key(
+            &real, &classical
+        ));
+    });
+}
+
+#[test]
+fn frozen_hashed_v1_delegate_of_pq_account_cannot_move_funds() {
+    with_profiles(|| {
+        let real = register(93);
+        let key = pair(94);
+        let descriptor = subtensor_hashed::Descriptor {
+            version: 1,
+            scheme: subtensor_hashed::Scheme::Sr25519,
+            initial_commitment: subtensor_hashed::key_commitment(
+                subtensor_hashed::Scheme::Sr25519,
+                &key.public().0,
+            ),
+        };
+        let delegate = AccountId::new(subtensor_hashed::account_id(&descriptor));
+        pallet_hashed_accounts::Accounts::<Runtime>::insert(
+            &delegate,
+            pallet_hashed_accounts::AccountRecord {
+                descriptor: descriptor.into(),
+                generation: 0,
+                commitment: descriptor.initial_commitment,
+            },
+        );
+        fund(&delegate);
+        let recipient = AccountId::new([0xb6; 32]);
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(real.clone()),
+            delegate.clone().into(),
+            ProxyType::Any,
+            0,
+        ));
+        pallet_sudo::Key::<Runtime>::put(real.clone());
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        assert!(!hashed_auth::compatible_authority(&real, &delegate));
+
+        let before = Balances::free_balance(&real);
+        assert_ok!(Proxy::proxy(
+            RuntimeOrigin::signed(delegate.clone()),
+            real.clone().into(),
+            Some(ProxyType::Any),
+            Box::new(transfer_call(&recipient)),
+        ));
+        assert_eq!(
+            pallet_proxy::LastCallResult::<Runtime>::get(&real),
+            Some(Err(sp_runtime::DispatchError::from(
+                frame_system::Error::<Runtime>::CallFiltered
+            )))
+        );
+        assert_eq!(Balances::free_balance(&real), before);
+        assert_eq!(Balances::free_balance(&recipient), TaoBalance::new(0));
+
+        let announced = transfer_call(&recipient);
+        let hash = sp_runtime::traits::BlakeTwo256::hash_of(&announced);
+        assert_ok!(Proxy::announce(
+            RuntimeOrigin::signed(delegate.clone()),
+            real.clone().into(),
+            hash,
+        ));
+        assert_noop!(
+            Proxy::proxy_announced(
+                RuntimeOrigin::signed(real.clone()),
+                delegate.clone().into(),
+                real.clone().into(),
+                Some(ProxyType::Any),
+                Box::new(announced),
+            ),
+            pallet_proxy::Error::<Runtime>::AccountPolicyViolation
+        );
+        assert_eq!(Balances::free_balance(&recipient), TaoBalance::new(0));
+    });
+}
+
+#[test]
+fn governance_recover_revokes_every_proxy_and_bind_revokes_incompatible_proxies() {
+    with_profiles(|| {
+        let recovered = AccountId::from(pair(95).public());
+        fund(&recovered);
+        let classical = AccountId::from(pair(96).public());
+        let pq_delegate = register(97);
+        fund(&classical);
+        for delegate in [&classical, &pq_delegate] {
+            assert_ok!(Proxy::add_proxy(
+                RuntimeOrigin::signed(recovered.clone()),
+                delegate.clone().into(),
+                ProxyType::Any,
+                0,
+            ));
+        }
+        let announced = identity_call();
+        let hash = sp_runtime::traits::BlakeTwo256::hash_of(&announced);
+        assert_ok!(Proxy::announce(
+            RuntimeOrigin::signed(classical.clone()),
+            recovered.clone().into(),
+            hash,
+        ));
+        let key = pallet_pq_keys::ml_dsa_65_public_from_seed(&[3; 32]);
+        assert_ok!(PqKeys::governance_recover(
+            RuntimeOrigin::root(),
+            pallet_pq_keys::RecoveryTarget::Native(recovered.clone()),
+            pallet_pq_keys::PqScheme::MlDsa65,
+            frame_support::BoundedVec::truncate_from(key.to_vec()),
+        ));
+        assert!(Proxy::proxies(recovered.clone()).0.is_empty());
+        assert!(Proxy::announcements(classical.clone()).0.is_empty());
+
+        let sudo = AccountId::from(pair(98).public());
+        fund(&sudo);
+        pallet_sudo::Key::<Runtime>::put(sudo.clone());
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(sudo.clone()),
+            classical.clone().into(),
+            ProxyType::Any,
+            0,
+        ));
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(sudo.clone()),
+            pq_delegate.clone().into(),
+            ProxyType::Any,
+            0,
+        ));
+        let seed = [4u8; 32];
+        let public = pallet_pq_keys::ml_dsa_65_public_from_seed(&seed);
+        let genesis = frame_system::BlockHash::<Runtime>::get(0);
+        let payload = (genesis, &sudo, b"bittensor/pq-bind").encode();
+        let signature = pallet_pq_keys::sign_ml_dsa_65(
+            &seed,
+            &payload,
+            pallet_pq_keys::PQ_TRANSACTION_CONTEXT,
+            &[5u8; 32],
+        )
+        .unwrap_or([0u8; 3309]);
+        assert_ok!(PqKeys::bind_sudo_pq_key(
+            RuntimeOrigin::root(),
+            pallet_pq_keys::PqScheme::MlDsa65,
+            frame_support::BoundedVec::truncate_from(public.to_vec()),
+            frame_support::BoundedVec::truncate_from(signature.to_vec()),
+        ));
+        let remaining = Proxy::proxies(sudo).0;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].delegate, pq_delegate);
+    });
+}
+
+#[test]
+fn classical_any_proxy_of_pq_sudo_cannot_dispatch_sudo() {
+    with_profiles(|| {
+        let sudo = register(99);
+        pallet_sudo::Key::<Runtime>::put(sudo.clone());
+        let classical_pair = pair(100);
+        let classical = AccountId::from(classical_pair.public());
+        fund(&classical);
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(sudo.clone()),
+            classical.clone().into(),
+            ProxyType::Any,
+            0,
+        ));
+        let replacement = AccountId::new([0xb7; 32]);
+        let sudo_inner = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+            call: Box::new(RuntimeCall::Sudo(pallet_sudo::Call::set_key {
+                new: replacement.clone().into(),
+            })),
+        });
+        let result = Executive::apply_extrinsic(super::legacy(
+            &classical_pair,
+            classical_proxy_call(&sudo, sudo_inner),
+        ));
+        assert!(matches!(result, Ok(Ok(()))));
+        assert_eq!(
+            pallet_proxy::LastCallResult::<Runtime>::get(&sudo),
+            Some(Err(sp_runtime::DispatchError::from(
+                frame_system::Error::<Runtime>::CallFiltered
+            )))
+        );
+        assert_eq!(pallet_sudo::Key::<Runtime>::get(), Some(sudo));
+    });
+}

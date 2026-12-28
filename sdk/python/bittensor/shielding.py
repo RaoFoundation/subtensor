@@ -216,12 +216,13 @@ async def _pq_commitment_of(substrate, account: str, *, block_hash: Optional[str
 async def _proxy_account_policy_allows(
     substrate, *, real: str, delegate: str, block_hash: Optional[str] = None
 ) -> bool:
-    """Mirror ``HashedProxyPolicy`` / ``compatible_authority(real, delegate)``.
+    """Mirror ``compatible_authority(real, delegate)`` for fee sponsorship.
 
     ``pallet_proxy::is_real_pays_fee`` requires both RealPaysFee consent and
-    ``T::AccountPolicy::contains(&(real, delegate))``. After PQ migration or
-    recovery, a stored consent for a classical delegate must not make ``real``
-    pay fees the runtime would refuse to sponsor.
+    ``T::AccountPolicy::allows_fee_sponsorship``. Proxy grants themselves no
+    longer require matching authority strength. After PQ migration or recovery,
+    a stored consent for an incompatible delegate must not make ``real`` pay
+    fees the runtime would refuse to sponsor.
     """
     real_mldsa = await _storage_present(
         substrate, "HashedAccounts", "MlDsaAccounts", [real], block_hash=block_hash

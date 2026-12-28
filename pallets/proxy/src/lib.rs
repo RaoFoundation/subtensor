@@ -72,6 +72,15 @@ pub trait ProxyAccountPolicy<AccountId>:
         true
     }
 
+    /// Whether a proxied dispatch may proceed for this real/delegate pair.
+    fn allows_proxied_call<C: 'static>(
+        _real: &AccountId,
+        _delegate: &AccountId,
+        _call: &C,
+    ) -> bool {
+        true
+    }
+
     /// Whether `real` may sponsor `delegate`'s proxy fees.
     fn allows_fee_sponsorship(real: &AccountId, delegate: &AccountId) -> bool
     where
@@ -778,6 +787,10 @@ pub mod pallet {
             Self::find_proxy(&real, &delegate, None)?;
 
             if pays_fee {
+                ensure!(
+                    T::AccountPolicy::allows_fee_sponsorship(&real, &delegate),
+                    Error::<T>::AccountPolicyViolation
+                );
                 RealPaysFee::<T>::insert(&real, &delegate, ());
             } else {
                 RealPaysFee::<T>::remove(&real, &delegate);
@@ -1393,8 +1406,12 @@ impl<T: Config> Pallet<T> {
         // Authenticate the next real account without discarding restrictions inherited from an
         // outer proxy. Every nested effect must pass all filters in the proxy chain.
         let mut origin: T::RuntimeOrigin = frame_system::RawOrigin::Signed(real.clone()).into();
+        let filter_real = real.clone();
         origin.add_filter(move |c: &<T as frame_system::Config>::RuntimeCall| {
             if !inherited_origin.filter_call(c) {
+                return false;
+            }
+            if !T::AccountPolicy::allows_proxied_call(&filter_real, &def.delegate, c) {
                 return false;
             }
 
