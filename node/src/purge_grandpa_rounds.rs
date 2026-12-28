@@ -14,8 +14,9 @@
 
 use std::{
     fs::{self, File},
-    io::{self, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use codec::{DecodeAll, Encode};
@@ -141,6 +142,30 @@ pub fn ensure_not_interrupted(database: &DatabaseSource) -> std::result::Result<
     Ok(())
 }
 
+/// Tell the operator about a purge that is worth its downtime.
+///
+/// Runs in its own thread: opening a large RocksDB read-only takes a moment.
+pub fn warn_if_worthwhile(database: &DatabaseSource) {
+    const WORTHWHILE: u64 = 1_000_000_000;
+    let Ok(database) = existing_database(database) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let size = match &database {
+            ExistingDatabase::ParityDb(path) => column_size(path),
+            ExistingDatabase::RocksDb(path) => rocks_db_column_size(path),
+        }
+        .unwrap_or_default();
+        if size >= WORTHWHILE {
+            log::warn!(
+                "⚠️  {} GB of old GRANDPA votes can be deleted with `purge-grandpa-rounds`. The \
+                 node must be stopped, for 30 minutes or more on slow disks.",
+                size / 1_000_000_000
+            );
+        }
+    });
+}
+
 fn saved_records_path(database: &Path) -> PathBuf {
     database.with_file_name(SAVED_RECORDS_FILE)
 }
@@ -175,7 +200,7 @@ fn purge_parity_db(path: &Path, dry_run: bool) -> Result<()> {
         drop(parity_db::Db::open(&options).map_err(db_error)?);
         let db = parity_db::Db::open(&options).map_err(db_error)?;
         let kept = records_to_keep(|key| db.get(AUX_COLUMN, key).map_err(db_error))?;
-        let stored = count_records(&db)?;
+        let stored = count_records(&db, path)?;
         let expected = stored
             .checked_sub(kept.len() as u64)
             .ok_or_else(|| input("the aux column holds fewer records than were read from it"))?;
@@ -259,8 +284,37 @@ fn records_to_keep(get: impl Fn(&[u8]) -> Result<Option<Vec<u8>>>) -> Result<Vec
     Ok(kept)
 }
 
-fn count_records(db: &parity_db::Db) -> Result<u64> {
+/// Count the records in the aux column.
+///
+/// ParityDB can only count by reading every value, 4 KB at a time, which takes most of an hour
+/// for a mainnet node. Its index file has one non-zero entry per record, so count those. If the
+/// format ever changed, the count would not match the known records and the purge would refuse.
+fn count_records(db: &parity_db::Db, path: &Path) -> Result<u64> {
+    const INDEX_HEADER: u64 = 16 * 1024;
+    const INDEX_ENTRY: usize = 8;
+
+    let prefix = format!("index_{AUX_COLUMN:02}_");
+    let mut index_files = Vec::new();
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            index_files.push(entry.path());
+        }
+    }
     let mut count = 0u64;
+    if let [index] = index_files.as_slice() {
+        let mut index = BufReader::with_capacity(1024 * 1024, File::open(index)?);
+        io::copy(&mut index.by_ref().take(INDEX_HEADER), &mut io::sink())?;
+        let mut entry = [0u8; INDEX_ENTRY];
+        while !index.fill_buf()?.is_empty() {
+            index.read_exact(&mut entry)?;
+            if entry != [0u8; INDEX_ENTRY] {
+                count = count.saturating_add(1);
+            }
+        }
+        return Ok(count);
+    }
+    // The index is being resized and records may be in either file.
     db.iter_column_while(AUX_COLUMN, |_| {
         count = count.saturating_add(1);
         true
@@ -269,19 +323,40 @@ fn count_records(db: &parity_db::Db) -> Result<u64> {
     Ok(count)
 }
 
-/// Count stored rounds, stopping once `expected` were found.
+/// Count stored rounds, stopping once `expected` were found. Each lookup waits for the disk,
+/// so many run at once.
 fn count_rounds(db: &parity_db::Db, expected: u64) -> Result<u64> {
-    let mut found = 0u64;
-    for round in 0..ROUND_SEARCH_RANGE {
-        if found == expected {
-            break;
+    const THREADS: usize = 64;
+    const BLOCK: u64 = 4096;
+
+    let next_block = AtomicU64::new(0);
+    let found = AtomicU64::new(0);
+    let search = || -> Result<()> {
+        while found.load(Ordering::Relaxed) < expected {
+            let first = next_block.fetch_add(BLOCK, Ordering::Relaxed);
+            if first >= ROUND_SEARCH_RANGE {
+                break;
+            }
+            let mut found_in_block = 0u64;
+            for round in first..first.saturating_add(BLOCK) {
+                let key = numbered_key(CONCLUDED_ROUNDS, round);
+                if db.get_size(AUX_COLUMN, &key).map_err(db_error)?.is_some() {
+                    found_in_block = found_in_block.saturating_add(1);
+                }
+            }
+            found.fetch_add(found_in_block, Ordering::Relaxed);
         }
-        let key = numbered_key(CONCLUDED_ROUNDS, round);
-        if db.get_size(AUX_COLUMN, &key).map_err(db_error)?.is_some() {
-            found = found.saturating_add(1);
-        }
-    }
-    Ok(found)
+        Ok(())
+    };
+    std::thread::scope(|scope| {
+        let searches: Vec<_> = (0..THREADS).map(|_| scope.spawn(search)).collect();
+        searches.into_iter().try_for_each(|search| {
+            search
+                .join()
+                .unwrap_or_else(|_| Err(input("a round lookup failed")))
+        })
+    })?;
+    Ok(found.into_inner())
 }
 
 fn numbered_key(prefix: &[u8], number: u64) -> Vec<u8> {
@@ -321,6 +396,29 @@ fn sync_parent(path: &Path) -> io::Result<()> {
         Some(parent) => File::open(parent)?.sync_all(),
         None => Ok(()),
     }
+}
+
+/// Works next to a running node: a read-only open takes no lock and writes nothing.
+#[cfg(feature = "rocksdb")]
+fn rocks_db_column_size(path: &Path) -> Result<u64> {
+    use rocksdb_direct::{Cache, DB, Env, Options, properties::TOTAL_SST_FILES_SIZE};
+
+    let env = Env::new().map_err(db_error)?;
+    let cache = Cache::new_lru_cache(1024 * 1024);
+    let (options, columns) = Options::load_latest(path, env, false, cache).map_err(db_error)?;
+    let db = DB::open_cf_descriptors_read_only(&options, path, columns, false).map_err(db_error)?;
+    let column = db
+        .cf_handle(&format!("col{AUX_COLUMN}"))
+        .ok_or_else(|| input("unexpected database layout: aux column not found"))?;
+    let size = db
+        .property_int_value_cf(column, TOTAL_SST_FILES_SIZE)
+        .map_err(db_error)?;
+    Ok(size.unwrap_or_default())
+}
+
+#[cfg(not(feature = "rocksdb"))]
+fn rocks_db_column_size(_path: &Path) -> Result<u64> {
+    Ok(0)
 }
 
 #[cfg(feature = "rocksdb")]
