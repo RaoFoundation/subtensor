@@ -149,6 +149,7 @@ RAW_ONLY: dict[str, set[str]] = {
         "force_set_balance",
         "force_transfer",
         "force_unreserve",
+        "force_unreserve_named",
         "upgrade_accounts",
     },
     "Utility": {

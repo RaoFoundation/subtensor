@@ -37,7 +37,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (5, 6): ErrorInfo('Balances', 'DeadAccount', 'Beneficiary account must pre-exist.'),
     (5, 7): ErrorInfo('Balances', 'TooManyReserves', 'Number of named reserves exceed `MaxReserves`.'),
     (5, 8): ErrorInfo('Balances', 'TooManyHolds', 'Number of holds exceed `VariantCountOf<T::RuntimeHoldReason>`.'),
-    (5, 9): ErrorInfo('Balances', 'TooManyFreezes', 'Number of freezes exceed `MaxFreezes`.'),
+    (5, 9): ErrorInfo('Balances', 'TooManyFreezes', 'Number of freezes exceed `VariantCountOf<T::RuntimeFreezeReason>`.'),
     (5, 10): ErrorInfo('Balances', 'IssuanceDeactivated', 'The issuance cannot be modified since it is already deactivated.'),
     (5, 11): ErrorInfo('Balances', 'DeltaZero', 'The delta cannot be zero.'),
     (7, 0): ErrorInfo('SubtensorModule', 'RootNetworkDoesNotExist', 'The root network does not exist.'),

@@ -876,7 +876,7 @@ export const CHAIN_ERROR_CATALOG = [
     "errorIndex": 9,
     "pallet": "Balances",
     "name": "TooManyFreezes",
-    "docs": "Number of freezes exceed `MaxFreezes`."
+    "docs": "Number of freezes exceed `VariantCountOf<T::RuntimeFreezeReason>`."
   },
   {
     "palletIndex": 5,

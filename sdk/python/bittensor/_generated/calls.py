@@ -189,8 +189,13 @@ class Balances:
 
     @staticmethod
     def force_unreserve(who: 'MultiAddress', amount: 'TaoBalance') -> Call:
-        'Unreserve some balance from a user by force.  Can only be called by ROOT.'
+        'Unreserve some balance from a user by force.  Only acts on the part of the reserved balance that does not back a hold or a named reserve.  Can only be called by ROOT.'
         return Call('Balances', 'force_unreserve', {'who': who, 'amount': amount})
+
+    @staticmethod
+    def force_unreserve_named(id: 'Any', who: 'MultiAddress', amount: 'TaoBalance') -> Call:
+        'Unreserve some balance of the named reserve `id` from a user by force.  Only acts on that named reserve, and never on the part of the reserved balance that backs a hold.  Can only be called by ROOT.'
+        return Call('Balances', 'force_unreserve_named', {'id': id, 'who': who, 'amount': amount})
 
     @staticmethod
     def transfer_all(dest: 'MultiAddress', keep_alive: 'bool') -> Call:
@@ -938,7 +943,7 @@ class Scheduler:
 
     @staticmethod
     def cancel(when: 'u32', index: 'u32') -> Call:
-        'Cancel an anonymously scheduled task.'
+        "Cancel a scheduled task (named or anonymous), by providing the block it is scheduled for execution in, as well as the index of the task in that block's agenda.  In the case of a named task, it will remove it from the lookup table as well."
         return Call('Scheduler', 'cancel', {'when': when, 'index': index})
 
     @staticmethod
@@ -948,7 +953,7 @@ class Scheduler:
 
     @staticmethod
     def cancel_retry(task: 'Any') -> Call:
-        'Removes the retry configuration of a task.'
+        'Removes the retry configuration of a task.  Unlike [`Pallet::set_retry`], this accepts named tasks too: dropping a retry configuration is always safe, and configurations left by older runtimes still need a way out. The `RetryCancelled` event therefore carries `id: None` even for a named task.'
         return Call('Scheduler', 'cancel_retry', {'task': task})
 
     @staticmethod
@@ -978,12 +983,12 @@ class Scheduler:
 
     @staticmethod
     def set_retry(task: 'Any', retries: 'u8', period: 'u32') -> Call:
-        "Set a retry configuration for a task so that, in case its scheduled run fails, it will be retried after `period` blocks, for a total amount of `retries` retries or until it succeeds.  Tasks which need to be scheduled for a retry are still subject to weight metering and agenda space, same as a regular task. If a periodic task fails, it will be scheduled normally while the task is retrying.  Tasks scheduled as a result of a retry for a periodic task are unnamed, non-periodic clones of the original task. Their retry configuration will be derived from the original task's configuration, but will have a lower value for `remaining` than the original `total_retries`."
+        "Set a retry configuration for a task so that, in case its scheduled run fails, it will be retried after `period` blocks, for a total amount of `retries` retries or until it succeeds.  Tasks which need to be scheduled for a retry are still subject to weight metering and agenda space, same as a regular task. If a periodic task fails, it will be scheduled normally while the task is retrying.  Tasks scheduled as a result of a retry for a periodic task are unnamed, non-periodic clones of the original task. Their retry configuration will be derived from the original task's configuration, but will have a lower value for `remaining` than the original `total_retries`.  This call **cannot** be used to set a retry configuration for a named task; it fails with [`Error::Named`]. Use [`Pallet::set_retry_named`] for those."
         return Call('Scheduler', 'set_retry', {'task': task, 'retries': retries, 'period': period})
 
     @staticmethod
     def set_retry_named(id: 'Any', retries: 'u8', period: 'u32') -> Call:
-        "Set a retry configuration for a named task so that, in case its scheduled run fails, it will be retried after `period` blocks, for a total amount of `retries` retries or until it succeeds.  Tasks which need to be scheduled for a retry are still subject to weight metering and agenda space, same as a regular task. If a periodic task fails, it will be scheduled normally while the task is retrying.  Tasks scheduled as a result of a retry for a periodic task are unnamed, non-periodic clones of the original task. Their retry configuration will be derived from the original task's configuration, but will have a lower value for `remaining` than the original `total_retries`."
+        "Set a retry configuration for a named task so that, in case its scheduled run fails, it will be retried after `period` blocks, for a total amount of `retries` retries or until it succeeds.  Tasks which need to be scheduled for a retry are still subject to weight metering and agenda space, same as a regular task. If a periodic task fails, it will be scheduled normally while the task is retrying.  Tasks scheduled as a result of a retry for a periodic task are unnamed, non-periodic clones of the original task. Their retry configuration will be derived from the original task's configuration, but will have a lower value for `remaining` than the original `total_retries`.  This is the only way to set a retry configuration for a named task."
         return Call('Scheduler', 'set_retry_named', {'id': id, 'retries': retries, 'period': period})
 
 
