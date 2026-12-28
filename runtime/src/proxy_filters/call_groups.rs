@@ -1050,6 +1050,8 @@ call_filter_group!(
         RuntimeCall::Rails(RailsCall::set_tao_harvest_period),
         RuntimeCall::Rails(RailsCall::adopt_tao_reserve),
         RuntimeCall::Rails(RailsCall::harvest_tao),
+        RuntimeCall::Rails(RailsCall::set_tusd_fee),
+        RuntimeCall::Rails(RailsCall::pay_treasury),
     ]
 );
 

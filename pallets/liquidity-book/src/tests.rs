@@ -867,3 +867,223 @@ fn a_large_provider_leaving_after_a_busy_window_closes_a_direction_for_one_windo
         assert_ok!(Pallet::<Test>::do_try_state());
     });
 }
+
+/// A large provider withdraws for one block, a dust swap runs under the limit that is
+/// left, and the provider deposits again. The window does not forget what was used under
+/// the larger limit: in the next block it admits only what is left of it and its refill.
+///
+/// Numbers (mock: bin step 20 bp, oracle bin price ~399.42 tUSD): reachable TAO before
+/// the fill, Alice 30 TAO and Bob 1,000 TAO, gives a 1% window of ~4,114 tUSD. Alice fills
+/// 4,000 of it. When Bob is out the limit is ~80 tUSD; when he is back it is ~4,080 again,
+/// so at most ~110 tUSD may pass, not 3,000.
+#[test]
+fn a_limit_that_dips_and_returns_does_not_reopen_the_window() {
+    new_test_ext().execute_with(|| {
+        let active = open(3, 10 * UNIT);
+        fund(BOB);
+        // Bob's TAO stands far enough above the price that the swaps below do not reach
+        // it, but within the reach that the caps count.
+        let far = active + 10;
+        assert_ok!(Pool::add_liquidity(
+            RuntimeOrigin::signed(BOB),
+            deposits(&[(far, 1_000 * UNIT, 0)]),
+            active,
+            0
+        ));
+        assert_ok!(Pool::set_swap_caps(
+            RuntimeOrigin::root(),
+            crate::SwapCaps {
+                per_swap: Permill::one(),
+                per_window: Permill::from_percent(1),
+                window: 300,
+            }
+        ));
+        // b1: Bob's deposit counts from this block. Alice nearly fills the window.
+        System::set_block_number(System::block_number() + 1);
+        assert_ok!(Pool::do_swap_tusd_for_tao(
+            &ALICE,
+            (4_000 * UNIT).into(),
+            TaoBalance::from(0)
+        ));
+
+        // b2: Bob takes his TAO out, Alice swaps a dust amount under the dipped limit,
+        // and Bob puts the same TAO back.
+        System::set_block_number(System::block_number() + 1);
+        let held = Positions::<Test>::get(BOB, far);
+        assert_ok!(Pool::remove_liquidity(
+            RuntimeOrigin::signed(BOB),
+            vec![(far, held)].try_into().unwrap(),
+            TaoBalance::from(0),
+            TusdBalance::from(0)
+        ));
+        assert_ok!(Pool::do_swap_tusd_for_tao(
+            &ALICE,
+            (UNIT / 5).into(),
+            TaoBalance::from(0)
+        ));
+        let now_active = ActiveId::<Test>::get();
+        assert!(far > now_active);
+        assert_ok!(Pool::add_liquidity(
+            RuntimeOrigin::signed(BOB),
+            deposits(&[(far, 1_000 * UNIT, 0)]),
+            now_active,
+            0
+        ));
+
+        // b3: the reserves are as in b1, and 4,000 of a ~4,100 window were used two
+        // blocks ago. The window must not admit another 3,000.
+        System::set_block_number(System::block_number() + 1);
+        assert_noop!(
+            Pool::do_swap_tusd_for_tao(&ALICE, (3_000 * UNIT).into(), TaoBalance::from(0)),
+            Error::<Test>::SwapRateLimited
+        );
+        assert_ok!(Pallet::<Test>::do_try_state());
+    });
+}
+
+/// A small deterministic generator for the property test below.
+struct XorShift(u64);
+
+impl XorShift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+}
+
+/// Over random limits that dip, return, rise and fall, with swaps of every size, a window
+/// of the pool never admits within `period` blocks more than the highest limit seen then,
+/// plus that limit's refill over those blocks. A swap that does not fit changes nothing.
+#[test]
+fn a_window_admits_no_more_than_its_highest_limit_and_refill_whatever_the_limits_do() {
+    use subtensor_runtime_common::rails::RateWindow;
+    for seed in 1..=200u64 {
+        let mut rng = XorShift(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let period = [1u32, 2, 7, 30, 300][rng.below(5) as usize];
+        let blocks = period.saturating_mul(8).clamp(64, 2_400);
+        let high = 1_000 + rng.below(1_000_000_000);
+        let mut window = RateWindow::default();
+        // Per block: the highest limit seen and what was admitted.
+        let mut seen = vec![0u64; blocks as usize];
+        let mut admitted = vec![0u64; blocks as usize];
+        for now in 0..blocks {
+            for _ in 0..rng.below(4) {
+                let limit = match rng.below(6) {
+                    0 => high,
+                    1 => high / (2 + rng.below(1_000)),
+                    2 => rng.below(high),
+                    3 => high.saturating_add(rng.below(high)),
+                    4 => 0,
+                    _ => high - rng.below(high / 10 + 1),
+                };
+                let amount = match rng.below(5) {
+                    0 => limit,
+                    1 => 1,
+                    2 => rng.below(limit.saturating_add(1)),
+                    3 => limit / 2,
+                    _ => rng.below(high),
+                };
+                let before = window;
+                let index = now as usize;
+                seen[index] = seen[index].max(limit);
+                if crate::consume_window(&mut window, now, limit, period, amount) {
+                    admitted[index] += amount;
+                } else {
+                    assert_eq!(
+                        window, before,
+                        "seed {seed}: a refused swap changed the window"
+                    );
+                }
+            }
+        }
+        let span = period as usize;
+        for start in 0..blocks as usize {
+            let end = (start + span).min(blocks as usize);
+            let total: u128 = admitted[start..end].iter().map(|a| u128::from(*a)).sum();
+            let highest = u128::from(*seen[start..end].iter().max().unwrap());
+            let bound = highest + highest * (span as u128 - 1) / span as u128;
+            assert!(
+                total <= bound,
+                "seed {seed}, period {period}: {total} admitted in blocks {start}..{end}, bound {bound}"
+            );
+        }
+    }
+}
+
+/// The most that `window` admits at `now` under `limit`, found by trying.
+fn most_admitted(
+    window: &subtensor_runtime_common::rails::RateWindow,
+    now: u32,
+    limit: u64,
+    period: u32,
+) -> u64 {
+    let (mut low, mut high) = (0u64, limit);
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if crate::consume_window(&mut { *window }, now, limit, period, mid) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    low
+}
+
+/// A window full under a limit that falls for good: swaps still pass at the refill of
+/// the new limit, and one window after the last swap the new limit is open in full.
+#[test]
+fn a_window_full_under_a_limit_that_falls_for_good_is_open_within_a_window() {
+    use subtensor_runtime_common::rails::RateWindow;
+    let mut window = RateWindow::default();
+    assert!(crate::consume_window(&mut window, 10, 30_000, 300, 30_000));
+    // The limit falls to 300: the next block admits its refill, one per block.
+    assert_eq!(most_admitted(&window, 11, 300, 300), 1);
+    // Without more swaps, one window after the fill all of the new limit is free.
+    assert_eq!(most_admitted(&window, 310, 300, 300), 300);
+    // With a swap in each block until 199, one window after the last.
+    for now in 11..200 {
+        assert!(crate::consume_window(&mut window, now, 300, 300, 1));
+    }
+    assert_eq!(most_admitted(&window, 499, 300, 300), 300);
+    assert!(crate::consume_window(&mut window, 499, 300, 300, 300));
+    // And the usage is not dropped: when the limit returns, what is left still counts.
+    let mut back = window;
+    assert!(crate::consume_window(&mut back, 500, 30_000, 300, 29_000));
+    assert!(!crate::consume_window(&mut back, 500, 30_000, 300, 1_000));
+}
+
+/// A limit that rises (a deposit) does not refill what was used before it.
+#[test]
+fn a_limit_that_rises_does_not_refill_what_was_used() {
+    use subtensor_runtime_common::rails::RateWindow;
+    let mut window = RateWindow::default();
+    assert!(crate::consume_window(&mut window, 10, 3_000, 300, 3_000));
+    // 10 refilled at the old rate, and the 27,000 that the rise adds.
+    assert_eq!(most_admitted(&window, 11, 30_000, 300), 27_010);
+}
+
+/// A provider who withdraws every other block for a dust swap, and deposits again, gets
+/// no more through the window than a window and its refill.
+#[test]
+fn repeated_dips_do_not_reopen_the_window() {
+    use subtensor_runtime_common::rails::RateWindow;
+    let (limit, dipped, period) = (30_000u64, 600u64, 300u32);
+    let mut window = RateWindow::default();
+    let mut total = 0u64;
+    for now in 1..=period {
+        if now % 2 == 0 {
+            let _ = crate::consume_window(&mut window, now, dipped, period, 1);
+        } else {
+            let most = most_admitted(&window, now, limit, period);
+            assert!(crate::consume_window(&mut window, now, limit, period, most));
+            total += most;
+        }
+    }
+    assert!(total <= 2 * limit, "{total}");
+}

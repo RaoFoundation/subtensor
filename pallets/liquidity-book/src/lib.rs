@@ -279,6 +279,87 @@ pub struct SwapQuote {
     pub amount_out: u64,
 }
 
+/// Counts `amount` against a window of [`Flow`] at `now`, under the `limit` and `period`
+/// that hold now; the limit follows the reserves. Returns `false`, changing nothing, if it
+/// does not fit.
+///
+/// A swap may take what the window has under the new terms, with what was used given back
+/// at the slower of the old and the new rate: a deposit that raises the limit does not
+/// refill what was used before it. What was used beyond a limit that fell counts as a full
+/// window here, not more: else a provider who leaves after a busy window, or who swaps
+/// against its own liquidity and withdraws it, would shut the direction for many windows.
+///
+/// But the window keeps all that was used. While it holds more than the limit, it gives
+/// the excess back at the highest limit that it held since (the rate it stores), and the
+/// rest at the slower rate. So a limit that dips and returns does not reopen the window,
+/// and a window full under a limit that fell is empty again within one window.
+pub(crate) fn consume_window(
+    window: &mut RateWindow,
+    now: u32,
+    limit: u64,
+    period: u32,
+    amount: u64,
+) -> bool {
+    let counted = RateWindow {
+        used: window.used.min(limit),
+        ..*window
+    }
+    .under_new_terms(now, limit, period)
+    .used;
+    match counted.checked_add(amount) {
+        Some(next) if next <= limit => {}
+        _ => return false,
+    }
+    let used = used_beyond_limit(window, now, limit, period)
+        .max(counted)
+        .saturating_add(amount);
+    let rate = if used > limit {
+        window.limit.max(limit)
+    } else {
+        limit
+    };
+    *window = RateWindow {
+        limit: rate,
+        period,
+        used,
+        updated_at: now,
+    };
+    true
+}
+
+/// What `window` still holds at `now` under `limit` and `period`, without dropping what
+/// it holds beyond the limit: that excess goes at the window's own rate, under the slower
+/// of the two periods, and then the rest at the slower of the two rates.
+fn used_beyond_limit(window: &RateWindow, now: u32, limit: u64, period: u32) -> u64 {
+    let Some(excess) = window.used.checked_sub(limit).filter(|excess| *excess != 0) else {
+        return window.under_new_terms(now, limit, period).used;
+    };
+    let slower_period = window.period.max(period).max(1);
+    let at_peak = RateWindow {
+        period: slower_period,
+        ..*window
+    };
+    // The blocks that the excess takes to go at the peak rate, rounded up.
+    let blocks = u128::from(excess)
+        .saturating_mul(u128::from(slower_period))
+        .div_ceil(u128::from(window.limit.max(1)));
+    let elapsed = u128::from(now.saturating_sub(window.updated_at));
+    if blocks >= elapsed {
+        return at_peak.used_at(now);
+    }
+    // Within `elapsed`, so it fits in a block number.
+    let drained_at = window
+        .updated_at
+        .saturating_add(u32::try_from(blocks).unwrap_or(u32::MAX));
+    RateWindow {
+        used: limit,
+        updated_at: drained_at,
+        ..*window
+    }
+    .under_new_terms(now, limit, period)
+    .used
+}
+
 #[frame_support::pallet]
 #[allow(clippy::expect_used)]
 pub mod pallet {
@@ -1375,15 +1456,8 @@ impl<T: Config> Pallet<T> {
                 Side::TusdIn => &mut flow.tusd_in,
                 Side::TaoIn => &mut flow.tao_in,
             };
-            // Given back at the slower of the old and the new rate: a deposit that raises
-            // the limit does not refill what was used before it. What was used beyond a
-            // limit that fell with the reserves counts as a full window, not more: else a
-            // provider who leaves after a busy window, or who swaps against its own
-            // liquidity and withdraws it, would shut the direction for many windows.
-            let used = window.used.min(limit);
-            *window = RateWindow { used, ..*window }.under_new_terms(now, limit, caps.window);
             ensure!(
-                window.try_consume(now, amount_in),
+                consume_window(window, now, limit, caps.window, amount_in),
                 Error::<T>::SwapRateLimited
             );
             Ok(())
