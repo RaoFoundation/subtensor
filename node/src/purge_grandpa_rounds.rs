@@ -13,9 +13,9 @@
 //! An interrupted ParityDB purge is always safe to run again:
 //! - The saved file appears while the database is still locked, so a node that opens the
 //!   database later sees it, and [`ensure_not_interrupted`] stops that node.
-//! - The index file goes first. The column then holds no voter state until all saved records
-//!   are back, in one commit. So a column with a voter state is either untouched or restored,
-//!   and what it holds counts more than the saved file.
+//! - The voter state is deleted first, and comes back last, in one commit with all saved
+//!   records. So a column with a voter state is either untouched or restored, and what it holds
+//!   counts more than the saved file.
 
 use std::{
     fs::{self, File},
@@ -145,7 +145,7 @@ pub fn ensure_not_interrupted(database: &DatabaseSource) -> std::result::Result<
         Ok(false) => Ok(()),
         Ok(true) => Err(format!(
             "purge-grandpa-rounds was interrupted ({} exists). Run it again to finish before \
-             starting the node.",
+             starting the node, and do not start an older version.",
             saved.display()
         )),
         Err(e) => Err(format!("cannot check for {}: {e}", saved.display())),
@@ -232,6 +232,8 @@ fn purge_parity_db(path: &Path, dry_run: bool) -> Result<()> {
         write_durably(&saved_path, &kept.encode())?;
         kept
     };
+    db.commit([(AUX_COLUMN, VOTER_STATE_KEY, None::<Vec<u8>>)])
+        .map_err(db_error)?;
     drop(db);
 
     let before = column_size(path)?;
@@ -272,7 +274,7 @@ fn require_voter_state(records: &[Record]) -> Result<()> {
     Ok(())
 }
 
-/// Delete the files of the aux column, its index first.
+/// Delete the files of the aux column. The index goes first: it must not point to missing tables.
 fn drop_aux_column(path: &Path, options: &mut parity_db::Options) -> Result<()> {
     // ParityDB's own lock file.
     let lock = File::options()
