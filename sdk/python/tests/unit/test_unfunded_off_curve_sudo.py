@@ -79,9 +79,16 @@ class _FakeTransport(SubstrateConnection):
             return (self._proxies.get(real, []), 0)
         if module == "HashedAccounts" and storage_function in ("Accounts", "MlDsaAccounts"):
             return None
+        if module == "PqKeys" and storage_function == "PqCommitmentOf":
+            return None
         if module == "System" and storage_function == "Account":
             return {"nonce": 0, "data": {"free": self._free_balance}}
         raise AssertionError(f"unexpected query {module}.{storage_function}")
+
+    async def storage_exists(
+        self, module: str, storage_function: str, params=None, block_hash=None
+    ):
+        return False
 
 
 _DIRECT_SUDO_CALL = {

@@ -1374,12 +1374,15 @@ fn classical_proxy_of_pq_sudo_does_not_gain_sudo_override() {
         pallet_sudo::Key::<Runtime>::put(sudo.clone());
         let classical = AccountId::from(pair(87).public());
         fund(&classical);
-        assert_ok!(Proxy::add_proxy(
-            RuntimeOrigin::signed(sudo.clone()),
-            classical.clone().into(),
-            ProxyType::Any,
-            0,
-        ));
+        assert_noop!(
+            Proxy::add_proxy(
+                RuntimeOrigin::signed(sudo.clone()),
+                classical.clone().into(),
+                ProxyType::Any,
+                0,
+            ),
+            pallet_proxy::Error::<Runtime>::AccountPolicyViolation
+        );
         let sudo_inner = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
             call: Box::new(RuntimeCall::System(frame_system::Call::remark {
                 remark: b"sudo".to_vec(),
@@ -1388,12 +1391,6 @@ fn classical_proxy_of_pq_sudo_does_not_gain_sudo_override() {
         let direct = classical_proxy_call(&sudo, sudo_inner.clone());
         assert!(!hashed_auth::is_active_sudo_call(&classical, &direct));
 
-        let hash = sp_runtime::traits::BlakeTwo256::hash_of(&sudo_inner);
-        assert_ok!(Proxy::announce(
-            RuntimeOrigin::signed(classical.clone()),
-            sudo.clone().into(),
-            hash,
-        ));
         let announced = RuntimeCall::Proxy(pallet_proxy::Call::proxy_announced {
             delegate: classical.clone().into(),
             real: sudo.clone().into(),
@@ -1504,7 +1501,8 @@ fn frozen_hashed_v1_delegate_of_pq_account_cannot_move_funds() {
             ProxyType::Any,
             0,
         ));
-        pallet_sudo::Key::<Runtime>::put(real.clone());
+        let sudo = register(103);
+        pallet_sudo::Key::<Runtime>::put(sudo);
         assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
         assert!(!hashed_auth::compatible_authority(&real, &delegate));
 
@@ -1624,12 +1622,28 @@ fn classical_any_proxy_of_pq_sudo_cannot_dispatch_sudo() {
         let classical_pair = pair(100);
         let classical = AccountId::from(classical_pair.public());
         fund(&classical);
+        assert_noop!(
+            Proxy::add_proxy(
+                RuntimeOrigin::signed(sudo.clone()),
+                classical.clone().into(),
+                ProxyType::Any,
+                0,
+            ),
+            pallet_proxy::Error::<Runtime>::AccountPolicyViolation
+        );
+        // A delegate granted before this account became Sudo::Key is still rejected at execution.
+        pallet_sudo::Key::<Runtime>::kill();
         assert_ok!(Proxy::add_proxy(
             RuntimeOrigin::signed(sudo.clone()),
             classical.clone().into(),
             ProxyType::Any,
             0,
         ));
+        pallet_sudo::Key::<Runtime>::put(sudo.clone());
+        assert_noop!(
+            Proxy::find_proxy(&sudo, &classical, None),
+            pallet_proxy::Error::<Runtime>::AccountPolicyViolation
+        );
         let replacement = AccountId::new([0xb7; 32]);
         let sudo_inner = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
             call: Box::new(RuntimeCall::Sudo(pallet_sudo::Call::set_key {
@@ -1640,13 +1654,41 @@ fn classical_any_proxy_of_pq_sudo_cannot_dispatch_sudo() {
             &classical_pair,
             classical_proxy_call(&sudo, sudo_inner),
         ));
-        assert!(matches!(result, Ok(Ok(()))));
-        assert_eq!(
-            pallet_proxy::LastCallResult::<Runtime>::get(&sudo),
-            Some(Err(sp_runtime::DispatchError::from(
-                frame_system::Error::<Runtime>::CallFiltered
-            )))
-        );
+        assert!(!matches!(result, Ok(Ok(()))));
         assert_eq!(pallet_sudo::Key::<Runtime>::get(), Some(sudo));
+    });
+}
+
+#[test]
+fn p384_algorithm_change_revokes_incompatible_proxies() {
+    with_profiles(|| {
+        let account = AccountId::from(pair(101).public());
+        fund(&account);
+        let classical = AccountId::from(pair(102).public());
+        fund(&classical);
+        let p384 = pallet_pq_keys::KeyCommitment {
+            alg: pallet_pq_keys::KeyAlg::P384Rolling,
+            hash: sp_core::H256::repeat_byte(1),
+        };
+        pallet_pq_keys::PqCommitmentOf::<Runtime>::insert(&account, p384);
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(account.clone()),
+            classical.clone().into(),
+            ProxyType::Any,
+            0,
+        ));
+        let next_p384 = pallet_pq_keys::KeyCommitment {
+            alg: pallet_pq_keys::KeyAlg::P384Rolling,
+            hash: sp_core::H256::repeat_byte(2),
+        };
+        assert_ok!(PqKeys::commit_p384_rotation(&account, next_p384));
+        assert_eq!(Proxy::proxies(account.clone()).0.len(), 1);
+
+        let next_ml = pallet_pq_keys::KeyCommitment {
+            alg: pallet_pq_keys::KeyAlg::MlDsa65,
+            hash: sp_core::H256::repeat_byte(3),
+        };
+        assert_ok!(PqKeys::commit_p384_rotation(&account, next_ml));
+        assert!(Proxy::proxies(account).0.is_empty());
     });
 }

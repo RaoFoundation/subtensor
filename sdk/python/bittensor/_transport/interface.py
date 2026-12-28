@@ -21,6 +21,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional, TypeVar
 
 from .._policy import evaluate_policy
 from ..mldsa import supports_fixed_profile
+from ..shielding import _proxy_account_policy_allows
 from ..sp_core import (
     CRYPTO_ECDSA,
     ECDSA_SIGNATURE_LEN,
@@ -38,8 +39,6 @@ from .codec import multisig_account as _multisig_account
 from .codec import ss58_decode as _ss58_decode
 from .codec import ss58_encode as _ss58_encode
 from .const import SS58_FORMAT
-
-
 from .contract import (
     BlockData,
     HashedSigningSnapshot,
@@ -77,21 +76,6 @@ from .rpc import RpcSession
 from .runtime import RuntimeManager
 from .runtime_api import call_runtime_api, decode_runtime_api_result
 from .storage import decode_map_pairs, decode_storage_value, decode_storage_values
-
-
-def _nonzero_mldsa65(record: Any) -> bool:
-    if not isinstance(record, dict):
-        return False
-    alg = record.get("alg")
-    if isinstance(alg, dict):
-        alg = next(iter(alg), None)
-    if alg not in ("MlDsa65", "mlDsa65"):
-        return False
-    value = record.get("hash")
-    if value is None:
-        return False
-    digest = bytes.fromhex(value.removeprefix("0x")) if isinstance(value, str) else bytes(value)
-    return bool(digest) and digest != bytes(32)
 
 logger = logging.getLogger("bittensor.transport")
 
@@ -1058,82 +1042,12 @@ class SubstrateConnection:
                 return _ss58_encode(cand, SS58_FORMAT)
         return None
 
-    async def _storage_present(
-        self, module: str, storage: str, params: list, block_hash: str
-    ) -> bool:
-        return await self.storage_exists(module, storage, params, block_hash=block_hash)
-
-    async def _compatible_authority(self, account: str, authority: str, block_hash: str) -> bool:
-        """Mirror runtime ``compatible_authority`` used by sudo proxy classification."""
-        real_mldsa = await self._storage_present(
-            "HashedAccounts", "MlDsaAccounts", [account], block_hash
-        )
-        real_derived = await self._storage_present(
-            "HashedAccounts", "DerivedAuthorities", [account], block_hash
-        )
-        real_hashed = await self._storage_present(
-            "HashedAccounts", "Accounts", [account], block_hash
-        )
-        real_stateless = await self._storage_present(
-            "HashedAccounts", "StatelessPqAuthorities", [account], block_hash
-        )
-        real_pq_key = await self._storage_present("PqKeys", "PqKeyOf", [account], block_hash)
-        real_commitment = await self.query(
-            "PqKeys", "PqCommitmentOf", [account], block_hash=block_hash
-        )
-        real_non_ecc = real_pq_key or _nonzero_mldsa65(real_commitment)
-        real_bound = real_pq_key or real_commitment is not None
-        if real_mldsa or real_derived:
-            floor = "pq"
-        elif real_hashed:
-            floor = "pq" if (real_non_ecc or real_stateless) else "committed"
-        elif real_stateless or real_non_ecc:
-            floor = "pq"
-        elif real_bound:
-            floor = "committed"
-        else:
-            floor = "unrestricted"
-        if floor == "unrestricted":
-            return True
-        delegate_verified = await self._storage_present(
-            "HashedAccounts", "VerifiedDerivedPq", [authority], block_hash
-        )
-        delegate_mldsa = await self._storage_present(
-            "HashedAccounts", "MlDsaAccounts", [authority], block_hash
-        )
-        delegate_stateless = await self._storage_present(
-            "HashedAccounts", "StatelessPqAuthorities", [authority], block_hash
-        )
-        delegate_pq_key = await self._storage_present(
-            "PqKeys", "PqKeyOf", [authority], block_hash
-        )
-        delegate_hashed = await self._storage_present(
-            "HashedAccounts", "Accounts", [authority], block_hash
-        )
-        delegate_derived = await self._storage_present(
-            "HashedAccounts", "DerivedAuthorities", [authority], block_hash
-        )
-        delegate_commitment = await self.query(
-            "PqKeys", "PqCommitmentOf", [authority], block_hash=block_hash
-        )
-        delegate_non_ecc = delegate_pq_key or _nonzero_mldsa65(delegate_commitment)
-        delegate_bound = delegate_pq_key or delegate_commitment is not None
-        if floor == "pq":
-            return bool(
-                delegate_verified or delegate_mldsa or delegate_stateless or delegate_non_ecc
-            )
-        return bool(
-            delegate_hashed
-            or delegate_mldsa
-            or delegate_derived
-            or delegate_stateless
-            or delegate_bound
-        )
-
     async def _is_direct_any_sudo_delegate(
         self, origin: str, sudo_key: str, block_hash: str
     ) -> bool:
-        if not await self._compatible_authority(sudo_key, origin, block_hash):
+        if not await _proxy_account_policy_allows(
+            self, real=sudo_key, delegate=origin, block_hash=block_hash
+        ):
             return False
         proxies_val = await self.query("Proxy", "Proxies", [sudo_key], block_hash=block_hash)
         grants = (proxies_val or ([], 0))[0] or []
@@ -1485,7 +1399,12 @@ class SubstrateConnection:
             delegate_for_policy = origin
             if func == "proxy_announced":
                 delegate_for_policy = self._ss58_from_arg(args.get("delegate")) or origin
-            if not await self._compatible_authority(real, delegate_for_policy, block_hash):
+            if not await _proxy_account_policy_allows(
+                self,
+                real=real,
+                delegate=delegate_for_policy,
+                block_hash=block_hash,
+            ):
                 return "none"
             if func == "proxy_announced":
                 delegate_arg = self._ss58_from_arg(args.get("delegate"))

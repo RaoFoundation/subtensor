@@ -2226,9 +2226,13 @@ pub mod pallet {
             Self::ensure_commitment_supported(next)?;
             ensure!(next != commitment, Error::<T>::RepeatedRollingCommitment);
             let mirrored = Self::h160_commitment_account(account, commitment)?;
+            let algorithm_changed = next.alg != commitment.alg;
             PqCommitmentOf::<T>::insert(account, next);
             if let Some(address) = mirrored {
                 PqCommitmentOfH160::<T>::insert(address, next);
+            }
+            if algorithm_changed {
+                T::BindGuard::on_authority_changed(account);
             }
             Ok(())
         }
