@@ -41,7 +41,21 @@ impl<T: Config> Pallet<T> {
         Self::check_custody()?;
         Self::check_interest()?;
         Self::check_settle_averages()?;
+        Self::check_live_subnets()?;
         Self::check_indexes()
+    }
+
+    /// No subnet returned by `get_all_subnet_netuids` (live `NetworksAdded` entries) may
+    /// simultaneously be marked dissolving in `SubnetState`. `step_pools_and_averages`
+    /// relies on this invariant to skip per-subnet `is_dissolving` reads.
+    fn check_live_subnets() -> Result<(), TryRuntimeError> {
+        for netuid in pallet_subtensor::Pallet::<T>::get_all_subnet_netuids() {
+            ensure!(
+                !Self::is_dissolving(netuid),
+                "a live subnet in NetworksAdded is marked dissolving in SubnetState"
+            );
+        }
+        Ok(())
     }
 
     /// Settle averages are a pair: a subnet has both maps or neither. Trading subnets that

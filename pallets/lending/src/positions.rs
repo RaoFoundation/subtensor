@@ -160,6 +160,16 @@ impl<T: Config> Pallet<T> {
         <T as pallet_subtensor::Config>::SwapInterface::current_alpha_price(netuid.into())
     }
 
+    /// The spot price of `netuid` along with any reserves already loaded while computing it.
+    #[must_use]
+    pub(crate) fn spot_price_with_reserves(
+        netuid: NetUid,
+    ) -> (Price, Option<TaoBalance>, Option<AlphaBalance>) {
+        <T as pallet_subtensor::Config>::SwapInterface::current_alpha_price_with_reserves(
+            netuid.into(),
+        )
+    }
+
     /// The short staker yield of `netuid`: the EMA'd measured alpha-staker yield
     /// (nominator dividends after take over tempo peak stake), in bps/year.
     /// When no EMA is stored yet, falls back to

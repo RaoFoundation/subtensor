@@ -389,6 +389,20 @@ impl<T: Config> Pallet<T> {
         )
     }
 
+    /// Same as [`Self::baseline_root_emission_share`], reusing hoisted `default_validator`
+    /// and `weighted_root_tao = root_tao * tao_weight` across a subnet loop.
+    pub(crate) fn baseline_root_emission_share_with(
+        default_validator: U96F32,
+        weighted_root_tao: U96F32,
+        alpha_issuance: AlphaBalance,
+    ) -> U96F32 {
+        root_proportion_from_weighted(
+            weighted_root_tao,
+            U96F32::saturating_from_num(alpha_issuance),
+        )
+        .saturating_mul(default_validator)
+    }
+
     pub(crate) fn root_emission_share_with(
         default_validator: U96F32,
         weighted_root_tao: U96F32,
