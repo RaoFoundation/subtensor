@@ -23,7 +23,6 @@
 #![cfg_attr(feature = "runtime-benchmarks", recursion_limit = "256")]
 #![cfg_attr(not(feature = "std"), no_std)]
 
-pub mod assigner_coretime;
 pub mod configuration;
 pub mod coretime;
 pub mod disputes;
@@ -37,11 +36,11 @@ pub mod origin;
 pub mod paras;
 pub mod paras_inherent;
 pub mod reward_points;
+pub mod runtime_api_impl;
 pub mod scheduler;
 pub mod session_info;
 pub mod shared;
-
-pub mod runtime_api_impl;
+pub mod unpaid_transact;
 
 mod util;
 
@@ -54,7 +53,7 @@ mod ump_tests;
 
 extern crate alloc;
 
-pub use origin::{ensure_parachain, Origin};
+pub use origin::{ensure_parachain, EnsureParachain, Origin};
 pub use paras::{ParaLifecycle, UpgradeStrategy};
 use polkadot_primitives::{HeadData, Id as ParaId, ValidationCode};
 use sp_arithmetic::traits::Saturating;
@@ -157,6 +156,11 @@ pub fn schedule_code_upgrade<T: paras::Config>(
 	set_go_ahead: UpgradeStrategy,
 ) -> DispatchResult {
 	paras::Pallet::<T>::schedule_code_upgrade_external(id, new_code, set_go_ahead)
+}
+
+/// Whether a validation code upgrade could be scheduled for the parachain with the given id.
+pub fn can_upgrade_validation_code<T: paras::Config>(id: ParaId) -> bool {
+	paras::Pallet::<T>::can_upgrade_validation_code(id)
 }
 
 /// Sets the current parachain head with the given id.

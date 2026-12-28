@@ -174,6 +174,10 @@ async fn setup_api() -> (
 	);
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
+		FollowEvent::BestBlockChanged(_)
+	);
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub).await,
 		FollowEvent::NewBlock(_)
 	);
 	assert_matches!(
@@ -273,6 +277,13 @@ async fn follow_subscription_produces_blocks() {
 	});
 	assert_eq!(event, expected);
 
+	// Then the best block
+	let event: FollowEvent<String> = get_next_event(&mut sub).await;
+	let expected = FollowEvent::BestBlockChanged(BestBlockChanged {
+		best_block_hash: format!("{:?}", finalized_hash),
+	});
+	assert_eq!(event, expected);
+
 	let block = BlockBuilderBuilder::new(&*client)
 		.on_parent_block(client.chain_info().genesis_hash)
 		.with_parent_block_number(0)
@@ -342,7 +353,7 @@ async fn follow_with_runtime() {
 		\"specVersion\":2,\"implVersion\":2,\"apis\":[[\"0xdf6acb689907609b\",5],\
 		[\"0x37e397fc7c91f5e4\",2],[\"0xd2bc9897eed08f15\",3],[\"0x40fe3ad401f8959a\",6],\
 		[\"0xbc9d89904f5b923f\",1],[\"0xc6e9a76309f39b09\",2],[\"0xdd718d5cc53262d4\",1],\
-		[\"0xcbca25e39f142387\",2],[\"0xf78b278be53f454c\",2],[\"0xab3c0572291feb8b\",1],\
+		[\"0xcbca25e39f142387\",2],[\"0xf78b278be53f454c\",2],[\"0xab3c0572291feb8b\",2],\
 		[\"0xed99c5acb25eedf5\",3],[\"0xfbc577b9d747efd6\",1],\
 		[\"0x1c4585bd5c707202\",1]],\"transactionVersion\":1,\"systemVersion\":1}";
 
@@ -355,6 +366,13 @@ async fn follow_with_runtime() {
 		finalized_block_hashes: vec![format!("{:?}", finalized_hash)],
 		finalized_block_runtime,
 		with_runtime: false,
+	});
+	pretty_assertions::assert_eq!(event, expected);
+
+	// Then the best block
+	let event: FollowEvent<String> = get_next_event(&mut sub).await;
+	let expected = FollowEvent::BestBlockChanged(BestBlockChanged {
+		best_block_hash: format!("{:?}", finalized_hash),
 	});
 	pretty_assertions::assert_eq!(event, expected);
 
@@ -408,7 +426,7 @@ async fn follow_with_runtime() {
 	let mut runtime = runtime;
 	runtime.spec_version += 1;
 	let embedded = sp_version::embed::embed_runtime_version(&wasm, runtime.clone()).unwrap();
-	let wasm = sp_maybe_compressed_blob::compress(
+	let wasm = sp_maybe_compressed_blob::compress_strongly(
 		&embedded,
 		sp_maybe_compressed_blob::CODE_BLOB_BOMB_LIMIT,
 	)
@@ -420,6 +438,9 @@ async fn follow_with_runtime() {
 		.build()
 		.unwrap();
 	builder.push_storage_change(CODE.to_vec(), Some(wasm)).unwrap();
+	builder
+		.push_deposit_log_digest_item(sp_runtime::generic::DigestItem::RuntimeEnvironmentUpdated)
+		.unwrap();
 	let block = builder.build().unwrap().block;
 	let best_hash = block.header.hash();
 	client.import(BlockOrigin::Own, block.clone()).await.unwrap();
@@ -663,6 +684,10 @@ async fn call_runtime_without_flag() {
 	);
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
+		FollowEvent::BestBlockChanged(_)
+	);
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub).await,
 		FollowEvent::NewBlock(_)
 	);
 	assert_matches!(
@@ -700,7 +725,11 @@ async fn get_storage_hash() {
 			rpc_params![
 				"invalid_sub_id",
 				&invalid_hash,
-				vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Hash }]
+				vec![StorageQuery {
+					key: key.clone(),
+					query_type: StorageQueryType::Hash,
+					pagination_start_key: None
+				}]
 			],
 		)
 		.await
@@ -714,7 +743,11 @@ async fn get_storage_hash() {
 			rpc_params![
 				&sub_id,
 				&invalid_hash,
-				vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Hash }]
+				vec![StorageQuery {
+					key: key.clone(),
+					query_type: StorageQueryType::Hash,
+					pagination_start_key: None
+				}]
 			],
 		)
 		.await
@@ -730,7 +763,11 @@ async fn get_storage_hash() {
 			rpc_params![
 				&sub_id,
 				&block_hash,
-				vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Hash }]
+				vec![StorageQuery {
+					key: key.clone(),
+					query_type: StorageQueryType::Hash,
+					pagination_start_key: None
+				}]
 			],
 		)
 		.await
@@ -773,7 +810,11 @@ async fn get_storage_hash() {
 			rpc_params![
 				&sub_id,
 				&block_hash,
-				vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Hash }]
+				vec![StorageQuery {
+					key: key.clone(),
+					query_type: StorageQueryType::Hash,
+					pagination_start_key: None
+				}]
 			],
 		)
 		.await
@@ -806,7 +847,11 @@ async fn get_storage_hash() {
 			rpc_params![
 				&sub_id,
 				&genesis_hash,
-				vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Hash }],
+				vec![StorageQuery {
+					key: key.clone(),
+					query_type: StorageQueryType::Hash,
+					pagination_start_key: None
+				}],
 				&child_info
 			],
 		)
@@ -866,11 +911,13 @@ async fn get_storage_multi_query_iter() {
 				vec![
 					StorageQuery {
 						key: key.clone(),
-						query_type: StorageQueryType::DescendantsHashes
+						query_type: StorageQueryType::DescendantsHashes,
+						pagination_start_key: None
 					},
 					StorageQuery {
 						key: key.clone(),
-						query_type: StorageQueryType::DescendantsValues
+						query_type: StorageQueryType::DescendantsValues,
+						pagination_start_key: None
 					}
 				]
 			],
@@ -917,11 +964,13 @@ async fn get_storage_multi_query_iter() {
 				vec![
 					StorageQuery {
 						key: key.clone(),
-						query_type: StorageQueryType::DescendantsHashes
+						query_type: StorageQueryType::DescendantsHashes,
+						pagination_start_key: None
 					},
 					StorageQuery {
 						key: key.clone(),
-						query_type: StorageQueryType::DescendantsValues
+						query_type: StorageQueryType::DescendantsValues,
+						pagination_start_key: None
 					}
 				],
 				&child_info
@@ -968,7 +1017,11 @@ async fn get_storage_value() {
 			rpc_params![
 				"invalid_sub_id",
 				&invalid_hash,
-				vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Value }]
+				vec![StorageQuery {
+					key: key.clone(),
+					query_type: StorageQueryType::Value,
+					pagination_start_key: None
+				}]
 			],
 		)
 		.await
@@ -982,7 +1035,11 @@ async fn get_storage_value() {
 			rpc_params![
 				&sub_id,
 				&invalid_hash,
-				vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Value }]
+				vec![StorageQuery {
+					key: key.clone(),
+					query_type: StorageQueryType::Value,
+					pagination_start_key: None
+				}]
 			],
 		)
 		.await
@@ -998,7 +1055,11 @@ async fn get_storage_value() {
 			rpc_params![
 				&sub_id,
 				&block_hash,
-				vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Value }]
+				vec![StorageQuery {
+					key: key.clone(),
+					query_type: StorageQueryType::Value,
+					pagination_start_key: None
+				}]
 			],
 		)
 		.await
@@ -1041,7 +1102,11 @@ async fn get_storage_value() {
 			rpc_params![
 				&sub_id,
 				&block_hash,
-				vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Value }]
+				vec![StorageQuery {
+					key: key.clone(),
+					query_type: StorageQueryType::Value,
+					pagination_start_key: None
+				}]
 			],
 		)
 		.await
@@ -1073,7 +1138,11 @@ async fn get_storage_value() {
 			rpc_params![
 				&sub_id,
 				&genesis_hash,
-				vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Value }],
+				vec![StorageQuery {
+					key: key.clone(),
+					query_type: StorageQueryType::Value,
+					pagination_start_key: None
+				}],
 				&child_info
 			],
 		)
@@ -1115,7 +1184,11 @@ async fn get_storage_non_queryable_key() {
 			rpc_params![
 				&sub_id,
 				&block_hash,
-				vec![StorageQuery { key: prefixed_key, query_type: StorageQueryType::Value }]
+				vec![StorageQuery {
+					key: prefixed_key,
+					query_type: StorageQueryType::Value,
+					pagination_start_key: None
+				}]
 			],
 		)
 		.await
@@ -1140,7 +1213,11 @@ async fn get_storage_non_queryable_key() {
 			rpc_params![
 				&sub_id,
 				&block_hash,
-				vec![StorageQuery { key: prefixed_key, query_type: StorageQueryType::Value }]
+				vec![StorageQuery {
+					key: prefixed_key,
+					query_type: StorageQueryType::Value,
+					pagination_start_key: None
+				}]
 			],
 		)
 		.await
@@ -1165,7 +1242,11 @@ async fn get_storage_non_queryable_key() {
 			rpc_params![
 				&sub_id,
 				&block_hash,
-				vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Value }],
+				vec![StorageQuery {
+					key: key.clone(),
+					query_type: StorageQueryType::Value,
+					pagination_start_key: None
+				}],
 				&prefixed_key
 			],
 		)
@@ -1191,7 +1272,11 @@ async fn get_storage_non_queryable_key() {
 			rpc_params![
 				&sub_id,
 				&block_hash,
-				vec![StorageQuery { key, query_type: StorageQueryType::Value }],
+				vec![StorageQuery {
+					key,
+					query_type: StorageQueryType::Value,
+					pagination_start_key: None
+				}],
 				&prefixed_key
 			],
 		)
@@ -1239,7 +1324,11 @@ async fn unique_operation_ids() {
 				rpc_params![
 					&sub_id,
 					&block_hash,
-					vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Value }]
+					vec![StorageQuery {
+						key: key.clone(),
+						query_type: StorageQueryType::Value,
+						pagination_start_key: None
+					}]
 				],
 			)
 			.await
@@ -1328,6 +1417,10 @@ async fn separate_operation_ids_for_subscriptions() {
 	);
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub_first).await,
+		FollowEvent::BestBlockChanged(_)
+	);
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub_first).await,
 		FollowEvent::NewBlock(_)
 	);
 	assert_matches!(
@@ -1338,6 +1431,10 @@ async fn separate_operation_ids_for_subscriptions() {
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub_second).await,
 		FollowEvent::Initialized(_)
+	);
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub_second).await,
+		FollowEvent::BestBlockChanged(_)
 	);
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub_second).await,
@@ -1565,6 +1662,10 @@ async fn follow_exceeding_pinned_blocks() {
 	);
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
+		FollowEvent::BestBlockChanged(_)
+	);
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub).await,
 		FollowEvent::NewBlock(_)
 	);
 	assert_matches!(
@@ -1642,6 +1743,10 @@ async fn follow_with_unpin() {
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
 		FollowEvent::Initialized(_)
+	);
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub).await,
+		FollowEvent::BestBlockChanged(_)
 	);
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
@@ -1749,6 +1854,10 @@ async fn unpin_duplicate_hashes() {
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
 		FollowEvent::Initialized(_)
+	);
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub).await,
+		FollowEvent::BestBlockChanged(_)
 	);
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
@@ -1879,6 +1988,10 @@ async fn follow_with_multiple_unpin_hashes() {
 	);
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
+		FollowEvent::BestBlockChanged(_)
+	);
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub).await,
 		FollowEvent::NewBlock(_)
 	);
 	assert_matches!(
@@ -1989,6 +2102,13 @@ async fn follow_prune_best_block() {
 		finalized_block_hashes: vec![format!("{:?}", finalized_hash)],
 		finalized_block_runtime: None,
 		with_runtime: false,
+	});
+	assert_eq!(event, expected);
+
+	// Then the best block
+	let event: FollowEvent<String> = get_next_event(&mut sub).await;
+	let expected = FollowEvent::BestBlockChanged(BestBlockChanged {
+		best_block_hash: format!("{:?}", finalized_hash),
 	});
 	assert_eq!(event, expected);
 
@@ -2262,6 +2382,12 @@ async fn follow_forks_pruned_block() {
 	});
 	assert_eq!(event, expected);
 
+	let event: FollowEvent<String> = get_next_event(&mut sub).await;
+	let expected = FollowEvent::BestBlockChanged(BestBlockChanged {
+		best_block_hash: format!("{:?}", block_3_hash),
+	});
+	assert_eq!(event, expected);
+
 	// Block tree:
 	//
 	// finalized -> block 1 -> block 2 -> block 3 -> block 4
@@ -2477,13 +2603,19 @@ async fn follow_report_multiple_pruned_block() {
 	// Finalizing block 3 directly will also result in block 1 and 2 being finalized.
 	// It will also mark block 2 and block 3 from the fork as pruned.
 	let event: FollowEvent<String> = get_next_event(&mut sub).await;
+
+	// Sort the hashes to prevent flaky tests.
+	let mut pruned_block_hashes =
+		vec![format!("{:?}", block_2_f_hash), format!("{:?}", block_3_f_hash)];
+	pruned_block_hashes.sort();
+
 	let expected = FollowEvent::Finalized(Finalized {
 		finalized_block_hashes: vec![
 			format!("{:?}", block_1_hash),
 			format!("{:?}", block_2_hash),
 			format!("{:?}", block_3_hash),
 		],
-		pruned_block_hashes: vec![format!("{:?}", block_2_f_hash), format!("{:?}", block_3_f_hash)],
+		pruned_block_hashes,
 	});
 	assert_eq!(event, expected);
 
@@ -2612,6 +2744,10 @@ async fn pin_block_references() {
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
 		FollowEvent::Initialized(_)
+	);
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub).await,
+		FollowEvent::BestBlockChanged(_)
 	);
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
@@ -2801,7 +2937,7 @@ async fn follow_finalized_before_new_block() {
 }
 
 #[tokio::test]
-async fn ensure_operation_limits_works() {
+async fn operation_limit_bounds_concurrency_not_items() {
 	let child_info = ChildInfo::new_default(CHILD_STORAGE_KEY);
 	let builder = TestClientBuilder::new().add_extra_child_storage(
 		&child_info,
@@ -2811,7 +2947,10 @@ async fn ensure_operation_limits_works() {
 	let backend = builder.backend();
 	let client = Arc::new(builder.build());
 
-	// Configure the chainHead with maximum 1 ongoing operations.
+	// A single permit, against a four-item query below. `reserve_at_most` takes what is
+	// available so a request larger than the remaining capacity is
+	// still admitted, and it still delivers every item: the limit bounds how many operations
+	// run concurrently, never the size or the result of any one of them.
 	let api = ChainHead::new(
 		client.clone(),
 		backend,
@@ -2831,20 +2970,25 @@ async fn ensure_operation_limits_works() {
 	let sub_id = sub.subscription_id();
 	let sub_id = serde_json::to_string(&sub_id).unwrap();
 
-	let block = BlockBuilderBuilder::new(&*client)
+	// Import a block with a value at `KEY`, so every query item has a result to deliver.
+	let mut builder = BlockBuilderBuilder::new(&*client)
 		.on_parent_block(client.chain_info().genesis_hash)
 		.with_parent_block_number(0)
 		.build()
-		.unwrap()
-		.build()
-		.unwrap()
-		.block;
+		.unwrap();
+	builder.push_storage_change(KEY.to_vec(), Some(VALUE.to_vec())).unwrap();
+	let block = builder.build().unwrap().block;
+	let block_hash = format!("{:?}", block.header.hash());
 	client.import(BlockOrigin::Own, block.clone()).await.unwrap();
 
 	// Ensure the imported block is propagated and pinned for this subscription.
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
 		FollowEvent::Initialized(_)
+	);
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub).await,
+		FollowEvent::BestBlockChanged(_)
 	);
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
@@ -2855,14 +2999,28 @@ async fn ensure_operation_limits_works() {
 		FollowEvent::BestBlockChanged(_)
 	);
 
-	let block_hash = format!("{:?}", block.header.hash());
 	let key = hex_string(&KEY);
-
 	let items = vec![
-		StorageQuery { key: key.clone(), query_type: StorageQueryType::DescendantsHashes },
-		StorageQuery { key: key.clone(), query_type: StorageQueryType::DescendantsHashes },
-		StorageQuery { key: key.clone(), query_type: StorageQueryType::DescendantsValues },
-		StorageQuery { key: key.clone(), query_type: StorageQueryType::DescendantsValues },
+		StorageQuery {
+			key: key.clone(),
+			query_type: StorageQueryType::DescendantsHashes,
+			pagination_start_key: None,
+		},
+		StorageQuery {
+			key: key.clone(),
+			query_type: StorageQueryType::DescendantsHashes,
+			pagination_start_key: None,
+		},
+		StorageQuery {
+			key: key.clone(),
+			query_type: StorageQueryType::DescendantsValues,
+			pagination_start_key: None,
+		},
+		StorageQuery {
+			key: key.clone(),
+			query_type: StorageQueryType::DescendantsValues,
+			pagination_start_key: None,
+		},
 	];
 
 	let response: MethodResponse = api
@@ -2871,38 +3029,35 @@ async fn ensure_operation_limits_works() {
 		.unwrap();
 	let operation_id = match response {
 		MethodResponse::Started(started) => {
-			// Check discarded items.
+			// Admitted on one permit, and nothing is dropped to fit.
 			assert_eq!(started.discarded_items, Some(0));
 			started.operation_id
 		},
-		MethodResponse::LimitReached => panic!("Expected started response"),
-	};
-	// No value associated with the provided key.
-	assert_matches!(
-			get_next_event::<FollowEvent<String>>(&mut sub).await,
-			FollowEvent::OperationStorageDone(done) if done.operation_id == operation_id
-	);
-
-	// The storage is finished and capacity must be released.
-	let alice_id = Sr25519Keyring::Alice.to_account_id();
-	// Hex encoded scale encoded bytes representing the call parameters.
-	let call_parameters = hex_string(&alice_id.encode());
-	let response: MethodResponse = api
-		.call(
-			"chainHead_v1_call",
-			[&sub_id, &block_hash, "AccountNonceApi_account_nonce", &call_parameters],
-		)
-		.await
-		.unwrap();
-	let operation_id = match response {
-		MethodResponse::Started(started) => started.operation_id,
-		MethodResponse::LimitReached => panic!("Expected started response"),
+		MethodResponse::LimitReached => {
+			panic!("a query larger than the remaining capacity must still be admitted")
+		},
 	};
 
-	// Response propagated to `chainHead_follow`.
-	assert_matches!(
+	// All four items are delivered, in query order, then the operation completes.
+	let expected_hash = format!("{:?}", Blake2Hasher::hash(&VALUE));
+	let expected_value = hex_string(&VALUE);
+	for expected in [
+		StorageResultType::Hash(expected_hash.clone()),
+		StorageResultType::Hash(expected_hash),
+		StorageResultType::Value(expected_value.clone()),
+		StorageResultType::Value(expected_value),
+	] {
+		assert_matches!(
 			get_next_event::<FollowEvent<String>>(&mut sub).await,
-			FollowEvent::OperationCallDone(done) if done.operation_id == operation_id && done.output == "0x0000000000000000"
+			FollowEvent::OperationStorageItems(res) if res.operation_id == operation_id &&
+				res.items.len() == 1 &&
+				res.items[0].key == key &&
+				res.items[0].result == expected
+		);
+	}
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub).await,
+		FollowEvent::OperationStorageDone(done) if done.operation_id == operation_id
 	);
 }
 
@@ -2959,6 +3114,10 @@ async fn storage_is_backpressured() {
 	);
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
+		FollowEvent::BestBlockChanged(_)
+	);
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub).await,
 		FollowEvent::NewBlock(_)
 	);
 	assert_matches!(
@@ -2986,7 +3145,8 @@ async fn storage_is_backpressured() {
 				&block_hash,
 				vec![StorageQuery {
 					key: hex_string(b":m"),
-					query_type: StorageQueryType::DescendantsValues
+					query_type: StorageQueryType::DescendantsValues,
+					pagination_start_key: None
 				}]
 			],
 		)
@@ -3094,6 +3254,10 @@ async fn stop_storage_operation() {
 	);
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
+		FollowEvent::BestBlockChanged(_)
+	);
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub).await,
 		FollowEvent::NewBlock(_)
 	);
 	assert_matches!(
@@ -3121,7 +3285,8 @@ async fn stop_storage_operation() {
 				&block_hash,
 				vec![StorageQuery {
 					key: hex_string(b":m"),
-					query_type: StorageQueryType::DescendantsValues
+					query_type: StorageQueryType::DescendantsValues,
+					pagination_start_key: None
 				}]
 			],
 		)
@@ -3189,39 +3354,47 @@ async fn storage_closest_merkle_value() {
 					vec![
 						StorageQuery {
 							key: hex_string(b":AAAA"),
-							query_type: StorageQueryType::ClosestDescendantMerkleValue
+							query_type: StorageQueryType::ClosestDescendantMerkleValue,
+							pagination_start_key: None
 						},
 						StorageQuery {
 							key: hex_string(b":AAAB"),
-							query_type: StorageQueryType::ClosestDescendantMerkleValue
+							query_type: StorageQueryType::ClosestDescendantMerkleValue,
+							pagination_start_key: None
 						},
 						// Key with descendant.
 						StorageQuery {
 							key: hex_string(b":A"),
-							query_type: StorageQueryType::ClosestDescendantMerkleValue
+							query_type: StorageQueryType::ClosestDescendantMerkleValue,
+							pagination_start_key: None
 						},
 						StorageQuery {
 							key: hex_string(b":AA"),
-							query_type: StorageQueryType::ClosestDescendantMerkleValue
+							query_type: StorageQueryType::ClosestDescendantMerkleValue,
+							pagination_start_key: None
 						},
 						// Keys below this comment do not produce a result.
 						// Key that exceed the keyspace of the trie.
 						StorageQuery {
 							key: hex_string(b":AAAAX"),
-							query_type: StorageQueryType::ClosestDescendantMerkleValue
+							query_type: StorageQueryType::ClosestDescendantMerkleValue,
+							pagination_start_key: None
 						},
 						StorageQuery {
 							key: hex_string(b":AAABX"),
-							query_type: StorageQueryType::ClosestDescendantMerkleValue
+							query_type: StorageQueryType::ClosestDescendantMerkleValue,
+							pagination_start_key: None
 						},
 						// Key that are not part of the trie.
 						StorageQuery {
 							key: hex_string(b":AAX"),
-							query_type: StorageQueryType::ClosestDescendantMerkleValue
+							query_type: StorageQueryType::ClosestDescendantMerkleValue,
+							pagination_start_key: None
 						},
 						StorageQuery {
 							key: hex_string(b":AAAX"),
-							query_type: StorageQueryType::ClosestDescendantMerkleValue
+							query_type: StorageQueryType::ClosestDescendantMerkleValue,
+							pagination_start_key: None
 						},
 					]
 				],
@@ -3240,16 +3413,18 @@ async fn storage_closest_merkle_value() {
 
 		loop {
 			match get_next_event::<FollowEvent<String>>(&mut sub).await {
-				FollowEvent::OperationStorageItems(res) if res.operation_id == operation_id =>
+				FollowEvent::OperationStorageItems(res) if res.operation_id == operation_id => {
 					for res in res.items {
 						let value = match res.result {
 							StorageResultType::ClosestDescendantMerkleValue(value) => value,
 							_ => panic!("Unexpected StorageResultType"),
 						};
 						merkle_values.insert(res.key, value);
-					},
-				FollowEvent::OperationStorageDone(done) if done.operation_id == operation_id =>
-					break,
+					}
+				},
+				FollowEvent::OperationStorageDone(done) if done.operation_id == operation_id => {
+					break
+				},
 				_ => panic!("Unexpected event"),
 			}
 		}
@@ -3378,6 +3553,10 @@ async fn chain_head_stop_all_subscriptions() {
 	assert_matches!(
 		get_next_event::<FollowEvent<String>>(&mut sub).await,
 		FollowEvent::Initialized(_)
+	);
+	assert_matches!(
+		get_next_event::<FollowEvent<String>>(&mut sub).await,
+		FollowEvent::BestBlockChanged(_)
 	);
 
 	// Import 6 blocks in total to trigger the suspension distance.
@@ -3520,7 +3699,11 @@ async fn chain_head_single_connection_context() {
 		&client,
 		first_sub_id.clone(),
 		finalized_hash.clone(),
-		vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Hash }],
+		vec![StorageQuery {
+			key: key.clone(),
+			query_type: StorageQueryType::Hash,
+			pagination_start_key: None,
+		}],
 		None,
 	)
 	.await
@@ -3531,7 +3714,11 @@ async fn chain_head_single_connection_context() {
 		&second_client,
 		first_sub_id.clone(),
 		finalized_hash.clone(),
-		vec![StorageQuery { key: key.clone(), query_type: StorageQueryType::Hash }],
+		vec![StorageQuery {
+			key: key.clone(),
+			query_type: StorageQueryType::Hash,
+			pagination_start_key: None,
+		}],
 		None,
 	)
 	.await
@@ -3636,6 +3823,13 @@ async fn follow_unique_pruned_blocks() {
 		finalized_block_hashes: vec![format!("{:?}", finalized_hash)],
 		finalized_block_runtime: None,
 		with_runtime: false,
+	});
+	assert_eq!(event, expected);
+
+	// Then the best block
+	let event: FollowEvent<String> = get_next_event(&mut sub).await;
+	let expected = FollowEvent::BestBlockChanged(BestBlockChanged {
+		best_block_hash: format!("{:?}", finalized_hash),
 	});
 	assert_eq!(event, expected);
 
@@ -3805,6 +3999,13 @@ async fn follow_report_best_block_of_a_known_block() {
 		finalized_block_hashes: vec![format!("{:?}", finalized_hash)],
 		finalized_block_runtime: None,
 		with_runtime: false,
+	});
+	assert_eq!(event, expected);
+
+	// Then the best block
+	let event: FollowEvent<String> = get_next_event(&mut sub).await;
+	let expected = FollowEvent::BestBlockChanged(BestBlockChanged {
+		best_block_hash: format!("{:?}", finalized_hash),
 	});
 	assert_eq!(event, expected);
 
@@ -4024,6 +4225,13 @@ async fn follow_event_with_unknown_parent() {
 		finalized_block_hashes: vec![format!("{:?}", finalized_hash)],
 		finalized_block_runtime: None,
 		with_runtime: false,
+	});
+	assert_eq!(event, expected);
+
+	// Then the best block
+	let event: FollowEvent<String> = get_next_event(&mut sub).await;
+	let expected = FollowEvent::BestBlockChanged(BestBlockChanged {
+		best_block_hash: format!("{:?}", finalized_hash),
 	});
 	assert_eq!(event, expected);
 

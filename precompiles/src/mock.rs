@@ -8,7 +8,7 @@ use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use fp_evm::{Context, PrecompileResult};
 use frame_support::{
     PalletId, derive_impl, parameter_types,
-    traits::{Everything, PrivilegeCmp, VariantCount, VariantCountOf},
+    traits::{Everything, PrivilegeCmp, VariantCount},
     weights::Weight,
 };
 use frame_system::{EnsureRoot, limits};
@@ -231,8 +231,6 @@ impl pallet_balances::Config for Runtime {
     type ReserveIdentifier = TestBalanceStatus;
     type RuntimeHoldReason = TestBalanceStatus;
     type RuntimeFreezeReason = TestBalanceStatus;
-    type FreezeIdentifier = TestBalanceStatus;
-    type MaxFreezes = VariantCountOf<TestBalanceStatus>;
 }
 
 impl pallet_alpha_assets::Config for Runtime {}

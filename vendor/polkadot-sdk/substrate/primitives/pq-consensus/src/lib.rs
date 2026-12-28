@@ -787,6 +787,7 @@ pub mod slh_dsa {
 	}
 	impl sp_core::crypto::Public for Public {}
 	impl sp_core::crypto::Signature for Signature {}
+	pub type ProofOfPossession = Signature;
 	impl Derive for Pair {}
 	impl Derive for Public {}
 	impl Derive for Signature {}
@@ -809,6 +810,7 @@ pub mod slh_dsa {
 		type Public = Public;
 		type Seed = Seed;
 		type Signature = Signature;
+		type ProofOfPossession = ProofOfPossession;
 		fn from_phrase(
 			phrase: &str,
 			password: Option<&str>,
@@ -858,6 +860,7 @@ pub mod slh_dsa {
 
 	impl sp_application_crypto::RuntimePublic for Public {
 		type Signature = Signature;
+		type ProofOfPossession = ProofOfPossession;
 		fn all(_key_type: sp_core::crypto::KeyTypeId) -> Vec<Self> {
 			// SLH secrets are served by the node-side PqKeystore wrapper. Exposing a
 			// fabricated empty key set here would let session generation lose validators.
@@ -879,11 +882,19 @@ pub mod slh_dsa {
 		fn generate_proof_of_possession(
 			&mut self,
 			_key_type: sp_core::crypto::KeyTypeId,
-		) -> Option<Signature> {
+			_owner: &[u8],
+		) -> Option<Self::ProofOfPossession> {
 			None
 		}
-		fn verify_proof_of_possession(&self, pop: &Signature) -> bool {
-			let message = <Pair as sp_core::proof_of_possession::NonAggregatable>::proof_of_possession_statement(self);
+		fn verify_proof_of_possession(
+			&self,
+			owner: &[u8],
+			pop: &Self::ProofOfPossession,
+		) -> bool {
+			let message =
+				<Pair as sp_core::proof_of_possession::NonAggregatable>::proof_of_possession_statement(
+					owner,
+				);
 			SlhDsaShake128s::verify(self.as_ref(), &message, POP_CONTEXT, pop.as_ref())
 		}
 		fn to_raw_vec(&self) -> Vec<u8> {

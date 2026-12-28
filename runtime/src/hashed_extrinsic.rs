@@ -17,12 +17,14 @@ use frame_support::{
 use pallet_pq_keys::WeightInfo as _;
 use scale_info::{Type, TypeInfo};
 use sp_core::H160;
+#[allow(deprecated)]
+use sp_runtime::traits::ValidateUnsigned;
 use sp_runtime::{
     OpaqueExtrinsic, Weight,
     generic::{self, ExtrinsicFormat, Preamble},
     traits::{
         Applyable, Checkable, DispatchInfoOf, ExtrinsicCall, ExtrinsicLike, ExtrinsicMetadata,
-        PostDispatchInfoOf, TransactionExtension, ValidateUnsigned, Verify,
+        LazyExtrinsic, PostDispatchInfoOf, TransactionExtension, Verify,
     },
     transaction_validity::{
         InvalidTransaction, TransactionSource, TransactionValidity, TransactionValidityError,
@@ -127,15 +129,13 @@ pub fn signing_hash(
         .ok_or_else(|| InvalidTransaction::ExhaustsResources.into())
 }
 
-impl Decode for UncheckedExtrinsic {
-    fn decode<I: Input>(input: &mut I) -> Result<Self, codec::Error> {
-        let expected: Compact<u32> = Decode::decode(input)?;
-        let mut input = CountedInput::new(input);
+impl UncheckedExtrinsic {
+    fn decode_body<I: Input>(input: &mut I) -> Result<Self, codec::Error> {
         let preamble = match input.read_byte()? {
             0x84 => {
-                let address = decode_address(&mut input)?;
-                let signature = Signature::decode(&mut input)?;
-                let mut extension = AccountTxExtension::decode(&mut input)?;
+                let address = decode_address(input)?;
+                let signature = Signature::decode(input)?;
+                let mut extension = AccountTxExtension::decode(input)?;
                 if let Address::Raw(bytes) = &address {
                     extension.1 = Some(AccountAuthorization::from_bytes(bytes)?);
                 }
@@ -146,17 +146,38 @@ impl Decode for UncheckedExtrinsic {
                 if input.read_byte()? != 0 {
                     return Err("Unsupported transaction extension version".into());
                 }
-                Preamble::General(0, AccountTxExtension::decode(&mut input)?)
+                Preamble::General(sp_runtime::traits::ExtensionVariant::V0(
+                    AccountTxExtension::decode(input)?,
+                ))
             }
             _ => return Err("Invalid extrinsic format".into()),
         };
-        let function = decode_call(&mut input)?;
+        let function = decode_call(input)?;
+        Ok(Self::Legacy(
+            generic::UncheckedExtrinsic::from_parts(function, preamble).into(),
+        ))
+    }
+}
+
+impl Decode for UncheckedExtrinsic {
+    fn decode<I: Input>(input: &mut I) -> Result<Self, codec::Error> {
+        let expected: Compact<u32> = Decode::decode(input)?;
+        let mut input = CountedInput::new(input);
+        let xt = Self::decode_body(&mut input)?;
         if input.count() != u64::from(expected.0) {
             return Err("Invalid extrinsic length prefix".into());
         }
-        Ok(Self::Legacy(
-            generic::UncheckedExtrinsic { preamble, function }.into(),
-        ))
+        Ok(xt)
+    }
+}
+
+impl LazyExtrinsic for UncheckedExtrinsic {
+    fn decode_unprefixed(mut data: &[u8]) -> Result<Self, codec::Error> {
+        let xt = Self::decode_body(&mut data)?;
+        if !data.is_empty() {
+            return Err("Invalid extrinsic length prefix".into());
+        }
+        Ok(xt)
     }
 }
 impl DecodeWithMemTracking for UncheckedExtrinsic {}
@@ -178,6 +199,10 @@ impl ExtrinsicCall for UncheckedExtrinsic {
         let Self::Legacy(xt) = self;
         &xt.0.function
     }
+    fn into_call(self) -> RuntimeCall {
+        let Self::Legacy(xt) = self;
+        xt.0.function
+    }
 }
 impl GetDispatchInfo for UncheckedExtrinsic {
     fn get_dispatch_info(&self) -> DispatchInfo {
@@ -191,7 +216,10 @@ impl GetDispatchInfo for UncheckedExtrinsic {
 }
 impl ExtrinsicMetadata for UncheckedExtrinsic {
     const VERSIONS: &'static [u8] = &[4, 5];
-    type TransactionExtensions = AccountTxExtension;
+    type TransactionExtensionPipelines = sp_runtime::traits::ExtensionVariant<
+        AccountTxExtension,
+        sp_runtime::traits::InvalidVersion,
+    >;
 }
 impl SignedTransactionBuilder for UncheckedExtrinsic {
     type Address = Address;
@@ -214,7 +242,7 @@ impl InherentBuilder for UncheckedExtrinsic {
 impl From<UncheckedExtrinsic> for OpaqueExtrinsic {
     #[allow(clippy::expect_used)]
     fn from(xt: UncheckedExtrinsic) -> Self {
-        OpaqueExtrinsic::from_bytes(&xt.encode())
+        OpaqueExtrinsic::try_from_encoded_extrinsic(&xt.encode())
             .expect("locally encoded extrinsic is length framed")
     }
 }
@@ -881,6 +909,7 @@ impl CheckedExtrinsic {
     }
 }
 
+#[allow(deprecated)]
 impl Applyable for CheckedExtrinsic {
     type Call = RuntimeCall;
     fn validate<U: ValidateUnsigned<Call = RuntimeCall>>(

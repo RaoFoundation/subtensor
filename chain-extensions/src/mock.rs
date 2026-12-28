@@ -94,8 +94,6 @@ impl pallet_balances::Config for Test {
     type MaxReserves = ();
     type ReserveIdentifier = ();
     type RuntimeHoldReason = ContractsHoldReason;
-    type FreezeIdentifier = ();
-    type MaxFreezes = ();
 }
 
 impl pallet_alpha_assets::Config for Test {}

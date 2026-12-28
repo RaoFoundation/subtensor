@@ -23,7 +23,7 @@ pub mod bench_utils;
 
 pub mod chain_spec;
 
-use cumulus_client_collator::service::CollatorService;
+use cumulus_client_collator::service::{CollatorService, ServiceInterface};
 use cumulus_client_consensus_aura::{
 	collators::{
 		lookahead::{self as aura, Params as AuraParams},
@@ -34,7 +34,6 @@ use cumulus_client_consensus_aura::{
 	},
 	ImportQueueParams,
 };
-use cumulus_client_consensus_proposer::Proposer;
 use prometheus::Registry;
 use runtime::AccountId;
 use sc_executor::{HeapAllocStrategy, WasmExecutor, DEFAULT_HEAP_ALLOC_STRATEGY};
@@ -50,35 +49,36 @@ use url::Url;
 use crate::runtime::Weight;
 use cumulus_client_cli::{CollatorOptions, RelayChainMode};
 use cumulus_client_consensus_common::{
-	ParachainBlockImport as TParachainBlockImport, ParachainCandidate, ParachainConsensus,
+	has_runtime_upgrade_digest, ParachainBlockImport as TParachainBlockImport, ParachainCandidate,
 };
 use cumulus_client_pov_recovery::{RecoveryDelayRange, RecoveryHandle};
-#[allow(deprecated)]
-use cumulus_client_service::old_consensus;
 use cumulus_client_service::{
 	build_network, prepare_node_config, start_relay_chain_tasks, BuildNetworkParams,
-	CollatorSybilResistance, DARecoveryProfile, StartRelayChainTasksParams,
+	DARecoveryProfile, ParachainTracingExecuteBlock, StartRelayChainTasksParams,
 };
-use cumulus_primitives_core::{relay_chain::ValidationCode, ParaId};
+use cumulus_primitives_core::{
+	relay_chain::ValidationCode, GetParachainInfo, ParaId, ParachainBlockData, SchedulingProof,
+};
 use cumulus_relay_chain_inprocess_interface::RelayChainInProcessInterface;
 use cumulus_relay_chain_interface::{RelayChainError, RelayChainInterface, RelayChainResult};
-use cumulus_relay_chain_minimal_node::{
-	build_minimal_relay_chain_node_light_client, build_minimal_relay_chain_node_with_rpc,
+use cumulus_relay_chain_minimal_node::build_minimal_relay_chain_node_with_rpc;
+
+use cumulus_test_runtime::{
+	Hash, Header, NodeBlock as Block, RuntimeApi, DROPPED_UPGRADE_LOG, RESUBMITTED_UPGRADE_LOG,
 };
 
-use cumulus_test_runtime::{Hash, Header, NodeBlock as Block, RuntimeApi};
-
 use frame_system_rpc_runtime_api::AccountNonceApi;
+use polkadot_node_primitives::Collation;
 use polkadot_node_subsystem::{errors::RecoveryError, messages::AvailabilityRecoveryMessage};
 use polkadot_overseer::Handle as OverseerHandle;
-use polkadot_primitives::{CandidateHash, CollatorPair, Hash as PHash, PersistedValidationData};
+use polkadot_primitives::{CandidateHash, CollatorPair};
 use polkadot_service::ProvideRuntimeApi;
 use sc_consensus::ImportQueue;
 use sc_network::{
 	config::{FullNetworkConfiguration, TransportConfig},
 	multiaddr,
 	service::traits::NetworkService,
-	NetworkBackend, NetworkBlock, NetworkStateInfo,
+	NetworkBackend, NetworkBlock, NetworkStateInfo, PeerId,
 };
 use sc_service::{
 	config::{
@@ -89,13 +89,14 @@ use sc_service::{
 	BasePath, ChainSpec as ChainSpecService, Configuration, Error as ServiceError,
 	PartialComponents, Role, RpcHandlers, TFullBackend, TFullClient, TaskManager,
 };
+use sp_api::StorageProof;
 use sp_arithmetic::traits::SaturatedConversion;
 use sp_blockchain::HeaderBackend;
 use sp_core::Pair;
 use sp_keyring::Sr25519Keyring;
 use sp_runtime::{codec::Encode, generic, MultiAddress};
 use sp_state_machine::BasicExternalities;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use substrate_test_client::{
 	BlockchainEventsExt, RpcHandlersExt, RpcTransactionError, RpcTransactionOutput,
 };
@@ -105,22 +106,6 @@ pub use cumulus_test_runtime as runtime;
 pub use sp_keyring::Sr25519Keyring as Keyring;
 
 const LOG_TARGET: &str = "cumulus-test-service";
-
-/// A consensus that will never produce any block.
-#[derive(Clone)]
-struct NullConsensus;
-
-#[async_trait::async_trait]
-impl ParachainConsensus<Block> for NullConsensus {
-	async fn produce_candidate(
-		&mut self,
-		_: &Header,
-		_: PHash,
-		_: &PersistedValidationData,
-	) -> Option<ParachainCandidate<Block>> {
-		None
-	}
-}
 
 /// The signature of the announce block fn.
 pub type AnnounceBlockFn = Arc<dyn Fn(Hash, Option<Vec<u8>>) + Send + Sync>;
@@ -138,7 +123,7 @@ pub type ParachainBlockImport =
 	TParachainBlockImport<Block, SlotBasedBlockImport<Block, Arc<Client>, Client>, Backend>;
 
 /// Transaction pool type used by the test service
-pub type TransactionPool = Arc<sc_transaction_pool::TransactionPoolHandle<Block, Client>>;
+pub type TransactionPool = Arc<sc_transaction_pool::TransactionPoolHandle<Block>>;
 
 /// Recovery handle that fails regularly to simulate unavailable povs.
 pub struct FailingRecoveryHandle {
@@ -166,7 +151,7 @@ impl RecoveryHandle for FailingRecoveryHandle {
 
 		// For every 3rd block we immediately signal unavailability to trigger
 		// a retry. The same candidate is never failed multiple times to ensure progress.
-		if self.counter % 3 == 0 && self.failed_hashes.insert(candidate_hash) {
+		if self.counter.is_multiple_of(3) && self.failed_hashes.insert(candidate_hash) {
 			tracing::info!(target: LOG_TARGET, ?candidate_hash, "Failing pov recovery.");
 
 			let AvailabilityRecoveryMessage::RecoverAvailableData(_, _, _, _, back_sender) =
@@ -181,13 +166,86 @@ impl RecoveryHandle for FailingRecoveryHandle {
 	}
 }
 
+/// Fails to build the first V2 collation carrying a runtime upgrade, so the upgrade block is
+/// imported and announced but never backed. A collator that already built on an upgrade block
+/// does not drop, so normally only one collation is dropped. Relies on the slot-based builder
+/// calling `check_block_status` on its build parent.
+#[derive(Clone)]
+pub struct DroppingCollatorService<S> {
+	/// The wrapped service.
+	inner: S,
+	/// Whether to drop at all.
+	enabled: bool,
+	/// First upgrade block this node dropped or built on; must never appear in a V3 collation.
+	upgrade_block: Arc<OnceLock<Hash>>,
+}
+
+impl<S> DroppingCollatorService<S> {
+	/// Wrap `inner`, dropping the first V2 runtime upgrade collation if `drop_first_upgrade`.
+	pub fn new(inner: S, drop_first_upgrade: bool) -> Self {
+		Self { inner, enabled: drop_first_upgrade, upgrade_block: Default::default() }
+	}
+}
+
+impl<S: ServiceInterface<Block>> ServiceInterface<Block> for DroppingCollatorService<S> {
+	fn check_block_status(&self, hash: Hash, header: &Header) -> bool {
+		if self.enabled &&
+			has_runtime_upgrade_digest(header) &&
+			self.upgrade_block.set(hash).is_ok()
+		{
+			tracing::info!(
+				target: LOG_TARGET,
+				?hash,
+				"Building on a runtime upgrade block, will not drop."
+			);
+		}
+		self.inner.check_block_status(hash, header)
+	}
+
+	fn build_collation(
+		&self,
+		parent_header: &Header,
+		block_hash: Hash,
+		candidate: ParachainCandidate<Block>,
+		scheduling_proof: Option<SchedulingProof>,
+	) -> Option<(Collation, ParachainBlockData<Block>)> {
+		self.inner
+			.build_collation(parent_header, block_hash, candidate, scheduling_proof)
+	}
+
+	fn build_multi_block_collation(
+		&self,
+		parent_header: &Header,
+		blocks: Vec<Block>,
+		proof: StorageProof,
+		scheduling_proof: Option<SchedulingProof>,
+	) -> Option<(Collation, ParachainBlockData<Block>)> {
+		if let Some(upgrade) = blocks.iter().find(|b| has_runtime_upgrade_digest(&b.header)) {
+			let hash = upgrade.header.hash();
+			if scheduling_proof.is_none() && self.enabled && self.upgrade_block.set(hash).is_ok() {
+				tracing::info!(target: LOG_TARGET, ?hash, "{DROPPED_UPGRADE_LOG}");
+				return None;
+			}
+			if scheduling_proof.is_some() && self.upgrade_block.get() == Some(&hash) {
+				tracing::error!(target: LOG_TARGET, ?hash, "{RESUBMITTED_UPGRADE_LOG}");
+			}
+		}
+		self.inner
+			.build_multi_block_collation(parent_header, blocks, proof, scheduling_proof)
+	}
+
+	fn announce_block(&self, block_hash: Hash, data: Option<Vec<u8>>) {
+		self.inner.announce_block(block_hash, data)
+	}
+}
+
 /// Assembly of PartialComponents (enough to run chain ops subcommands)
 pub type Service = PartialComponents<
 	Client,
 	Backend,
 	(),
 	sc_consensus::import_queue::BasicQueue<Block>,
-	sc_transaction_pool::TransactionPoolHandle<Block, Client>,
+	sc_transaction_pool::TransactionPoolHandle<Block>,
 	(ParachainBlockImport, SlotBasedBlockImportHandle<Block>),
 >;
 
@@ -218,23 +276,22 @@ pub fn new_partial(
 			None,
 			executor,
 			enable_import_proof_record,
+			Default::default(),
 		)?;
 	let client = Arc::new(client);
 
-	let (block_import, slot_based_handle) =
+	let (block_import, block_import_handle) =
 		SlotBasedBlockImport::new(client.clone(), client.clone());
 	let block_import = ParachainBlockImport::new(block_import, backend.clone());
 
-	let transaction_pool = Arc::from(
-		sc_transaction_pool::Builder::new(
-			task_manager.spawn_essential_handle(),
-			client.clone(),
-			config.role.is_authority().into(),
-		)
-		.with_options(config.transaction_pool.clone())
-		.with_prometheus(config.prometheus_registry())
-		.build(),
-	);
+	let transaction_pool = sc_transaction_pool::Builder::new(
+		task_manager.spawn_essential_handle(),
+		client.clone(),
+		config.role.is_authority().into(),
+	)
+	.with_options(config.transaction_pool.clone())
+	.with_prometheus(config.prometheus_registry())
+	.build();
 
 	let slot_duration = sc_consensus_aura::slot_duration(&*client)?;
 	let import_queue = cumulus_client_consensus_aura::import_queue::<AuthorityPair, _, _, _, _, _>(
@@ -266,7 +323,7 @@ pub fn new_partial(
 		task_manager,
 		transaction_pool,
 		select_chain: (),
-		other: (block_import, slot_based_handle),
+		other: (block_import, block_import_handle),
 	};
 
 	Ok(params)
@@ -278,7 +335,7 @@ async fn build_relay_chain_interface(
 	collator_key: Option<CollatorPair>,
 	collator_options: CollatorOptions,
 	task_manager: &mut TaskManager,
-) -> RelayChainResult<Arc<dyn RelayChainInterface + 'static>> {
+) -> RelayChainResult<(Arc<dyn RelayChainInterface + 'static>, PeerId)> {
 	let relay_chain_node = match collator_options.relay_chain_mode {
 		cumulus_client_cli::RelayChainMode::Embedded => polkadot_test_service::new_full(
 			relay_chain_config,
@@ -289,9 +346,10 @@ async fn build_relay_chain_interface(
 			},
 			None,
 			polkadot_service::CollatorOverseerGen,
+			Some("Relaychain"),
 		)
 		.map_err(|e| RelayChainError::Application(Box::new(e) as Box<_>))?,
-		cumulus_client_cli::RelayChainMode::ExternalRpc(rpc_target_urls) =>
+		cumulus_client_cli::RelayChainMode::ExternalRpc(rpc_target_urls) => {
 			return build_minimal_relay_chain_node_with_rpc(
 				relay_chain_config,
 				parachain_prometheus_registry,
@@ -299,23 +357,25 @@ async fn build_relay_chain_interface(
 				rpc_target_urls,
 			)
 			.await
-			.map(|r| r.0),
-		cumulus_client_cli::RelayChainMode::LightClient =>
-			return build_minimal_relay_chain_node_light_client(relay_chain_config, task_manager)
-				.await
-				.map(|r| r.0),
+			.map(|r| (r.0, r.2.local_peer_id()))
+		},
 	};
+
+	let relay_chain_peer_id = relay_chain_node.network.local_peer_id();
 
 	task_manager.add_child(relay_chain_node.task_manager);
 	tracing::info!("Using inprocess node.");
-	Ok(Arc::new(RelayChainInProcessInterface::new(
-		relay_chain_node.client.clone(),
-		relay_chain_node.backend.clone(),
-		relay_chain_node.sync_service.clone(),
-		relay_chain_node.overseer_handle.ok_or(RelayChainError::GenericError(
-			"Overseer should be running in full node.".to_string(),
-		))?,
-	)))
+	Ok((
+		Arc::new(RelayChainInProcessInterface::new(
+			relay_chain_node.client.clone(),
+			relay_chain_node.backend.clone(),
+			relay_chain_node.sync_service.clone(),
+			relay_chain_node.overseer_handle.ok_or(RelayChainError::GenericError(
+				"Overseer should be running in full node.".to_string(),
+			))?,
+		)),
+		relay_chain_peer_id,
+	))
 }
 
 /// Start a node with the given parachain `Configuration` and relay chain `Configuration`.
@@ -326,14 +386,14 @@ pub async fn start_node_impl<RB, Net: NetworkBackend<Block, Hash>>(
 	parachain_config: Configuration,
 	collator_key: Option<CollatorPair>,
 	relay_chain_config: Configuration,
-	para_id: ParaId,
 	wrap_announce_block: Option<Box<dyn FnOnce(AnnounceBlockFn) -> AnnounceBlockFn>>,
 	fail_pov_recovery: bool,
+	drop_first_runtime_upgrade_collation: bool,
 	rpc_ext_builder: RB,
-	consensus: Consensus,
 	collator_options: CollatorOptions,
 	proof_recording_during_import: bool,
 	use_slot_based_collator: bool,
+	collator_reserved_slots: usize,
 ) -> sc_service::error::Result<(
 	TaskManager,
 	Arc<Client>,
@@ -355,9 +415,8 @@ where
 	let client = params.client.clone();
 	let backend = params.backend.clone();
 
-	let block_import = params.other.0;
-	let slot_based_handle = params.other.1;
-	let relay_chain_interface = build_relay_chain_interface(
+	let (block_import, block_import_handle) = params.other;
+	let (relay_chain_interface, relay_chain_peer_id) = build_relay_chain_interface(
 		relay_chain_config,
 		parachain_config.prometheus_registry(),
 		collator_key.clone(),
@@ -374,7 +433,14 @@ where
 		prometheus_registry.clone(),
 	);
 
-	let (network, system_rpc_tx, tx_handler_controller, sync_service) =
+	let best_hash = client.chain_info().best_hash;
+	let para_id = client
+		.runtime_api()
+		.parachain_id(best_hash)
+		.map_err(|e| sc_service::Error::Application(Box::new(e) as Box<_>))?;
+	tracing::info!("Parachain id: {:?}", para_id);
+
+	let (network, system_rpc_tx, tx_handler_controller, sync_service, _bitswap_handle) =
 		build_network(BuildNetworkParams {
 			parachain_config: &parachain_config,
 			net_config,
@@ -382,19 +448,40 @@ where
 			transaction_pool: transaction_pool.clone(),
 			para_id,
 			spawn_handle: task_manager.spawn_handle(),
+			spawn_essential_handle: task_manager.spawn_essential_handle(),
 			relay_chain_interface: relay_chain_interface.clone(),
 			import_queue: params.import_queue,
 			metrics: Net::register_notification_metrics(
 				parachain_config.prometheus_config.as_ref().map(|config| &config.registry),
 			),
-			sybil_resistance_level: CollatorSybilResistance::Resistant, /* Either Aura that is
-			                                                             * resistant or null that
-			                                                             * is not producing any
-			                                                             * blocks at all. */
+			gap_sync_body_policy: None,
 		})
 		.await?;
 
 	let keystore = params.keystore_container.keystore();
+
+	if collator_key.is_some() && collator_reserved_slots > 0 {
+		cumulus_client_collator_discovery::start_collator_discovery(
+			cumulus_client_collator_discovery::StartCollatorDiscoveryParams {
+				max_reserved: collator_reserved_slots,
+				client: client.clone(),
+				authority_discovery: client.clone(),
+				network: network.clone(),
+				sync_service: sync_service.clone(),
+				network_event_stream: network.event_stream("para-authority-discovery"),
+				keystore: keystore.clone(),
+				genesis_hash: client.chain_info().genesis_hash,
+				fork_id: parachain_config.chain_spec.fork_id().map(ToString::to_string),
+				publish_non_global_ips: parachain_config.network.allow_non_globals_in_dht,
+				public_addresses: parachain_config.network.public_addresses.clone(),
+				persisted_cache_directory: parachain_config.network.net_config_path.clone(),
+				prometheus_registry: prometheus_registry.clone(),
+				spawn_handle: task_manager.spawn_handle(),
+			},
+		)
+		.map_err(|e| sc_service::Error::Application(Box::new(e)))?;
+	}
+
 	let rpc_builder = {
 		let client = client.clone();
 		Box::new(move |_| rpc_ext_builder(client.clone()))
@@ -413,6 +500,7 @@ where
 		system_rpc_tx,
 		tx_handler_controller,
 		telemetry: None,
+		tracing_execute_block: Some(Arc::new(ParachainTracingExecuteBlock::new(client.clone()))),
 	})?;
 
 	let announce_block = {
@@ -453,100 +541,78 @@ where
 		prometheus_registry: None,
 	})?;
 
+	let collator_peer_id = relay_chain_peer_id;
 	if let Some(collator_key) = collator_key {
-		if let Consensus::Null = consensus {
-			#[allow(deprecated)]
-			old_consensus::start_collator(old_consensus::StartCollatorParams {
-				block_status: client.clone(),
-				announce_block,
-				runtime_api: client.clone(),
-				spawner: task_manager.spawn_handle(),
+		let shield_keystore = Arc::new(stc_shield::MemoryShieldKeystore::new());
+		let proposer = sc_basic_authorship::ProposerFactory::new(
+			task_manager.spawn_handle(),
+			client.clone(),
+			transaction_pool.clone(),
+			prometheus_registry.as_ref(),
+			None,
+			shield_keystore,
+		);
+
+		let collator_service = DroppingCollatorService::new(
+			CollatorService::new(client.clone(), announce_block, client.clone()),
+			drop_first_runtime_upgrade_collation,
+		);
+
+		let client_for_aura = client.clone();
+
+		if use_slot_based_collator {
+			tracing::info!(target: LOG_TARGET, "Starting block authoring with slot based authoring.");
+			let params = SlotBasedParams {
+				create_inherent_data_providers: move |_, ()| async move { Ok(()) },
+				block_import,
+				para_client: client.clone(),
+				para_backend: backend.clone(),
+				relay_client: relay_chain_interface,
+				code_hash_provider: move |block_hash| {
+					client_for_aura.code_at(block_hash).ok().map(|c| ValidationCode::from(c).hash())
+				},
+				keystore,
+				collator_key,
+				relay_chain_slot_duration,
 				para_id,
-				parachain_consensus: Box::new(NullConsensus) as Box<_>,
-				key: collator_key,
-				overseer_handle,
-			})
-			.await;
+				proposer,
+				collator_service,
+				reinitialize: false,
+				slot_offset: Duration::from_secs(1),
+				block_import_handle,
+				spawner: task_manager.spawn_essential_handle(),
+				export_pov: None,
+				max_pov_percentage: None,
+				collator_peer_id,
+			};
+
+			slot_based::run::<Block, AuthorityPair, _, _, _, _, _, _, _, _, _>(params);
 		} else {
-			let shield_keystore = Arc::new(stc_shield::MemoryShieldKeystore::new());
-			let proposer_factory = sc_basic_authorship::ProposerFactory::with_proof_recording(
-				task_manager.spawn_handle(),
-				client.clone(),
-				transaction_pool.clone(),
-				prometheus_registry.as_ref(),
-				None,
-				shield_keystore,
-			);
-			let proposer = Proposer::new(proposer_factory);
+			tracing::info!(target: LOG_TARGET, "Starting block authoring with lookahead collator.");
+			let params = AuraParams {
+				create_inherent_data_providers: move |_, ()| async move { Ok(()) },
+				block_import,
+				para_client: client.clone(),
+				para_backend: backend.clone(),
+				relay_client: relay_chain_interface,
+				code_hash_provider: move |block_hash| {
+					client_for_aura.code_at(block_hash).ok().map(|c| ValidationCode::from(c).hash())
+				},
+				keystore,
+				collator_key,
+				collator_peer_id,
+				para_id,
+				overseer_handle,
+				relay_chain_slot_duration,
+				proposer,
+				collator_service,
+				authoring_duration: Duration::from_millis(2000),
+				reinitialize: false,
+				max_pov_percentage: None,
+			};
 
-			let collator_service = CollatorService::new(
-				client.clone(),
-				Arc::new(task_manager.spawn_handle()),
-				announce_block,
-				client.clone(),
-			);
-
-			let client_for_aura = client.clone();
-
-			if use_slot_based_collator {
-				tracing::info!(target: LOG_TARGET, "Starting block authoring with slot based authoring.");
-				let params = SlotBasedParams {
-					create_inherent_data_providers: move |_, ()| async move { Ok(()) },
-					block_import,
-					para_client: client.clone(),
-					para_backend: backend.clone(),
-					relay_client: relay_chain_interface,
-					code_hash_provider: move |block_hash| {
-						client_for_aura
-							.code_at(block_hash)
-							.ok()
-							.map(|c| ValidationCode::from(c).hash())
-					},
-					keystore,
-					collator_key,
-					relay_chain_slot_duration,
-					para_id,
-					proposer,
-					collator_service,
-					authoring_duration: Duration::from_millis(2000),
-					reinitialize: false,
-					slot_offset: Duration::from_secs(1),
-					block_import_handle: slot_based_handle,
-					spawner: task_manager.spawn_handle(),
-					export_pov: None,
-					max_pov_percentage: None,
-				};
-
-				slot_based::run::<Block, AuthorityPair, _, _, _, _, _, _, _, _, _>(params);
-			} else {
-				tracing::info!(target: LOG_TARGET, "Starting block authoring with lookahead collator.");
-				let params = AuraParams {
-					create_inherent_data_providers: move |_, ()| async move { Ok(()) },
-					block_import,
-					para_client: client.clone(),
-					para_backend: backend.clone(),
-					relay_client: relay_chain_interface,
-					code_hash_provider: move |block_hash| {
-						client_for_aura
-							.code_at(block_hash)
-							.ok()
-							.map(|c| ValidationCode::from(c).hash())
-					},
-					keystore,
-					collator_key,
-					para_id,
-					overseer_handle,
-					relay_chain_slot_duration,
-					proposer,
-					collator_service,
-					authoring_duration: Duration::from_millis(2000),
-					reinitialize: false,
-					max_pov_percentage: None,
-				};
-
-				let fut = aura::run::<Block, AuthorityPair, _, _, _, _, _, _, _, _>(params);
-				task_manager.spawn_essential_handle().spawn("aura", None, fut);
-			}
+			let fut = aura::run::<Block, AuthorityPair, _, _, _, _, _, _, _, _>(params);
+			task_manager.spawn_essential_handle().spawn("aura", None, fut);
 		}
 	}
 
@@ -572,14 +638,6 @@ pub struct TestNode {
 	pub backend: Arc<Backend>,
 }
 
-#[allow(missing_docs)]
-pub enum Consensus {
-	/// Use Aura consensus.
-	Aura,
-	/// Use the null consensus that will never produce any block.
-	Null,
-}
-
 /// A builder to create a [`TestNode`].
 pub struct TestNodeBuilder {
 	para_id: ParaId,
@@ -592,7 +650,6 @@ pub struct TestNodeBuilder {
 	wrap_announce_block: Option<Box<dyn FnOnce(AnnounceBlockFn) -> AnnounceBlockFn>>,
 	storage_update_func_parachain: Option<Box<dyn Fn()>>,
 	storage_update_func_relay_chain: Option<Box<dyn Fn()>>,
-	consensus: Consensus,
 	relay_chain_mode: RelayChainMode,
 	endowed_accounts: Vec<AccountId>,
 	record_proof_during_import: bool,
@@ -617,7 +674,6 @@ impl TestNodeBuilder {
 			wrap_announce_block: None,
 			storage_update_func_parachain: None,
 			storage_update_func_relay_chain: None,
-			consensus: Consensus::Aura,
 			endowed_accounts: Default::default(),
 			relay_chain_mode: RelayChainMode::Embedded,
 			record_proof_during_import: true,
@@ -706,12 +762,6 @@ impl TestNodeBuilder {
 		self
 	}
 
-	/// Use the null consensus that will never author any block.
-	pub fn use_null_consensus(mut self) -> Self {
-		self.consensus = Consensus::Null;
-		self
-	}
-
 	/// Connect to full node via RPC.
 	pub fn use_external_relay_chain_node_at_url(mut self, network_address: Url) -> Self {
 		self.relay_chain_mode = RelayChainMode::ExternalRpc(vec![network_address]);
@@ -772,38 +822,40 @@ impl TestNodeBuilder {
 
 		let (task_manager, client, network, rpc_handlers, transaction_pool, backend) =
 			match relay_chain_config.network.network_backend {
-				sc_network::config::NetworkBackendType::Libp2p =>
+				sc_network::config::NetworkBackendType::Libp2p => {
 					start_node_impl::<_, sc_network::NetworkWorker<_, _>>(
 						parachain_config,
 						self.collator_key,
 						relay_chain_config,
-						self.para_id,
 						self.wrap_announce_block,
 						false,
+						false,
 						|_| Ok(jsonrpsee::RpcModule::new(())),
-						self.consensus,
 						collator_options,
 						self.record_proof_during_import,
 						false,
+						0,
 					)
 					.await
-					.expect("could not create Cumulus test service"),
-				sc_network::config::NetworkBackendType::Litep2p =>
+					.expect("could not create Cumulus test service")
+				},
+				sc_network::config::NetworkBackendType::Litep2p => {
 					start_node_impl::<_, sc_network::Litep2pNetworkBackend>(
 						parachain_config,
 						self.collator_key,
 						relay_chain_config,
-						self.para_id,
 						self.wrap_announce_block,
 						false,
+						false,
 						|_| Ok(jsonrpsee::RpcModule::new(())),
-						self.consensus,
 						collator_options,
 						self.record_proof_during_import,
 						false,
+						0,
 					)
 					.await
-					.expect("could not create Cumulus test service"),
+					.expect("could not create Cumulus test service")
+				},
 			};
 		let peer_id = network.local_peer_id();
 		let multiaddr = polkadot_test_service::get_listen_address(network.clone()).await;
@@ -900,11 +952,12 @@ pub fn node_config(
 			id_provider: None,
 			max_subs_per_conn: Default::default(),
 			port: 9945,
-			message_buffer_capacity: Default::default(),
+			message_buffer_capacity: sc_cli::RPC_DEFAULT_MESSAGE_CAPACITY_PER_CONN,
 			batch_config: RpcBatchRequestConfig::Unlimited,
 			rate_limit: None,
 			rate_limit_whitelisted_ips: Default::default(),
 			rate_limit_trust_proxy_headers: Default::default(),
+			request_logger_limit: 1024,
 		},
 		prometheus_config: None,
 		telemetry_endpoints: None,
@@ -942,7 +995,7 @@ impl TestNode {
 
 	/// Register a parachain at this relay chain.
 	pub async fn schedule_upgrade(&self, validation: Vec<u8>) -> Result<(), RpcTransactionError> {
-		let call = frame_system::Call::set_code { code: validation };
+		let call = frame_system::Call::<runtime::Runtime>::set_code { code: validation };
 
 		self.send_extrinsic(
 			runtime::SudoCall::sudo_unchecked_weight {
@@ -982,7 +1035,7 @@ pub fn construct_extrinsic(
 		.map(|c| c / 2)
 		.unwrap_or(2) as u64;
 	let tip = 0;
-	let tx_ext: runtime::TxExtension = (
+	let tx_ext: runtime::TxExtension = cumulus_pallet_weight_reclaim::StorageWeightReclaim::from((
 		frame_system::AuthorizeCall::<runtime::Runtime>::new(),
 		frame_system::CheckNonZeroSender::<runtime::Runtime>::new(),
 		frame_system::CheckSpecVersion::<runtime::Runtime>::new(),
@@ -994,12 +1047,13 @@ pub fn construct_extrinsic(
 		frame_system::CheckNonce::<runtime::Runtime>::from(nonce),
 		frame_system::CheckWeight::<runtime::Runtime>::new(),
 		pallet_transaction_payment::ChargeTransactionPayment::<runtime::Runtime>::from(tip),
-	)
-		.into();
+		runtime::TestTransactionExtension::<runtime::Runtime>::default(),
+	))
+	.into();
 	let raw_payload = runtime::SignedPayload::from_raw(
 		function.clone(),
 		tx_ext.clone(),
-		((), (), runtime::VERSION.spec_version, genesis_block, current_block_hash, (), (), ()),
+		((), (), runtime::VERSION.spec_version, genesis_block, current_block_hash, (), (), (), ()),
 	);
 	let signature = raw_payload.using_encoded(|e| caller.sign(e));
 	runtime::UncheckedExtrinsic::new_signed(

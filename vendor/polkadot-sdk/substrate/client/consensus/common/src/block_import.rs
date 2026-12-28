@@ -25,6 +25,7 @@ use sp_runtime::{
 };
 use std::{any::Any, borrow::Cow, collections::HashMap, sync::Arc};
 
+use sc_client_api::PrefetchedIndexedTransactions;
 use sp_consensus::{BlockOrigin, Error};
 
 /// Block import result.
@@ -122,23 +123,8 @@ pub struct BlockCheckParams<Block: BlockT> {
 pub enum StorageChanges<Block: BlockT> {
 	/// Changes coming from block execution.
 	Changes(sp_state_machine::StorageChanges<HashingFor<Block>>),
-	/// Whole new state.
-	Import(ImportedState<Block>),
-}
-
-/// Imported state data. A vector of key-value pairs that should form a trie.
-#[derive(PartialEq, Eq, Clone)]
-pub struct ImportedState<B: BlockT> {
-	/// Target block hash.
-	pub block: B::Hash,
-	/// State keys and values.
-	pub state: sp_state_machine::KeyValueStates,
-}
-
-impl<B: BlockT> std::fmt::Debug for ImportedState<B> {
-	fn fmt(&self, fmt: &mut std::fmt::Formatter) -> std::fmt::Result {
-		fmt.debug_struct("ImportedState").field("block", &self.block).finish()
-	}
+	/// State sync already wrote the state to the database, chunk by chunk, before the block.
+	Import,
 }
 
 /// Defines how a new state is computed for a given imported block.
@@ -153,6 +139,17 @@ pub enum StateAction<Block: BlockT> {
 	Skip,
 }
 
+impl<Block: BlockT> std::fmt::Debug for StateAction<Block> {
+	fn fmt(&self, fmt: &mut std::fmt::Formatter) -> std::fmt::Result {
+		match self {
+			Self::ApplyChanges(_) => fmt.write_str("ApplyChanges(..)"),
+			Self::Execute => fmt.write_str("Execute"),
+			Self::ExecuteIfPossible => fmt.write_str("ExecuteIfPossible"),
+			Self::Skip => fmt.write_str("Skip"),
+		}
+	}
+}
+
 impl<Block: BlockT> StateAction<Block> {
 	/// Check if execution checks that require runtime calls should be skipped.
 	pub fn skip_execution_checks(&self) -> bool {
@@ -162,6 +159,30 @@ impl<Block: BlockT> StateAction<Block> {
 			StateAction::ExecuteIfPossible => false,
 			StateAction::Skip => true,
 		}
+	}
+
+	/// Returns as storage changes.
+	pub fn as_storage_changes(
+		&self,
+	) -> Option<&sp_state_machine::StorageChanges<HashingFor<Block>>> {
+		match self {
+			StateAction::ApplyChanges(StorageChanges::Changes(changes)) => Some(&changes),
+			_ => None,
+		}
+	}
+}
+
+impl<Block: BlockT> From<StorageChanges<Block>> for StateAction<Block> {
+	fn from(value: StorageChanges<Block>) -> Self {
+		Self::ApplyChanges(value)
+	}
+}
+
+impl<Block: BlockT> From<sp_state_machine::StorageChanges<HashingFor<Block>>>
+	for StateAction<Block>
+{
+	fn from(value: sp_state_machine::StorageChanges<HashingFor<Block>>) -> Self {
+		Self::ApplyChanges(StorageChanges::Changes(value))
 	}
 }
 
@@ -189,8 +210,6 @@ pub struct BlockImportParams<Block: BlockT> {
 	pub post_digests: Vec<DigestItem>,
 	/// The body of the block.
 	pub body: Option<Vec<Block::Extrinsic>>,
-	/// Indexed transaction body of the block.
-	pub indexed_body: Option<Vec<Vec<u8>>>,
 	/// Specify how the new state is computed.
 	pub state_action: StateAction<Block>,
 	/// Is this block finalized already?
@@ -218,6 +237,9 @@ pub struct BlockImportParams<Block: BlockT> {
 	pub create_gap: bool,
 	/// Cached full header hash (with post-digests applied).
 	pub post_hash: Option<Block::Hash>,
+	/// Indexed-transaction data attached by upstream block-import wrappers.
+	/// See [`PrefetchedIndexedTransactions`].
+	pub prefetched_indexed_transactions: PrefetchedIndexedTransactions,
 }
 
 impl<Block: BlockT> BlockImportParams<Block> {
@@ -229,15 +251,26 @@ impl<Block: BlockT> BlockImportParams<Block> {
 			justifications: None,
 			post_digests: Vec::new(),
 			body: None,
-			indexed_body: None,
-			state_action: StateAction::Execute,
+			// Warp sync blocks are already verified, skip execution.
+			state_action: if origin == BlockOrigin::WarpSync {
+				StateAction::Skip
+			} else {
+				StateAction::Execute
+			},
 			finalized: false,
 			intermediates: HashMap::new(),
 			auxiliary: Vec::new(),
 			fork_choice: None,
 			import_existing: false,
-			create_gap: true,
+			// Never create gaps for warp sync imported blocks.
+			// Warp sync downloads only session blocks. Gap sync to work needs one gap even if
+			// between gap start and gap end some blocks are existing. If each warp sync block
+			// created a gap, every new block import would override the previous gap, losing the
+			// real gap start. In case of warp sync a gap is created separately when the target
+			// block with state is imported.
+			create_gap: origin != BlockOrigin::WarpSync,
 			post_hash: None,
+			prefetched_indexed_transactions: PrefetchedIndexedTransactions::default(),
 		}
 	}
 
@@ -299,7 +332,7 @@ impl<Block: BlockT> BlockImportParams<Block> {
 
 	/// Check if this block contains state import action
 	pub fn with_state(&self) -> bool {
-		matches!(self.state_action, StateAction::ApplyChanges(StorageChanges::Import(_)))
+		matches!(self.state_action, StateAction::ApplyChanges(StorageChanges::Import))
 	}
 }
 

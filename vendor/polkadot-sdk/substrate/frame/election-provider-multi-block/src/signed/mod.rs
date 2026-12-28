@@ -22,7 +22,10 @@
 //!
 //! Each submission must put a deposit down. This is parameterize-able by the runtime, and might be
 //! a constant, linear or exponential value. See [`signed::Config::DepositPerPage`] and
-//! [`signed::Config::DepositBase`].
+//! [`signed::Config::DepositBase`]. The base deposit is charged once, at
+//! [`signed::Call::register`], and stored with the submission. The deposit held is that base plus
+//! the per-page deposit of the stored pages, at the current per-page price. Accounts in
+//! [`signed::Invulnerables`] have no per-page part.
 //!
 //! During the queuing time, if the queue is full, and a better solution comes in, the weakest
 //! deposit is said to be **Ejected**. Ejected solutions get [`signed::Config::EjectGraceRatio`] of
@@ -34,26 +37,22 @@
 //!
 //! 1. **Rewarded**: If they are the first correct solution (and consequently the best one, since we
 //!    start evaluating from the best claim), they are rewarded. Rewarded solutions always get both
-//!    their deposit and transaction fee back.
+//!    their deposit and transaction fee back, the latter up to [`signed::Config::MaxFeeRefund`].
 //! 2. **Slashed**: Any invalid solution that wasted valuable blockchain time gets slashed for their
 //!    deposit.
 //! 3. **Discarded**: Any solution after the first correct solution is eligible to be peacefully
 //!    discarded. But, to delete their data, they have to call
-//!    [`signed::Call::clear_old_round_data`]. Once done, they get their full deposit back. Their
-//!    tx-fee is not refunded.
+//!    [`signed::Call::clear_old_round_data`]. Once done, they get their full deposit back. Accounts
+//!    in [`signed::Invulnerables`] also get their tx-fee back, up to
+//!    [`signed::Config::MaxFeeRefund`]. Other submitters' tx-fees are not refunded.
 //!
 //! ## Future Plans:
 //!
-//! **Lazy deletion**:
-//! Overall, this pallet can avoid the need to delete any storage item, by:
-//! 1. outsource the storage of solution data to some other pallet.
-//! 2. keep it here, but make everything be also a map of the round number, so that we can keep old
-//!    storage, and it is ONLY EVER removed, when after that round number is over. This can happen
-//!    for more or less free by the submitter itself, and by anyone else as well, in which case they
-//!    get a share of the the sum deposit. The share increases as times goes on.
+//! **Lazy Deletion In Eject**: While most deletion ops of the signed phase are now lazy, if someone
+//! is ejected from the list, we still remove their data in sync.
+//!
 //! **Metadata update**: imagine you mis-computed your score.
-//! **whitelisted accounts**: who will not pay deposits are needed. They can still be ejected, but
-//! for free.
+//!
 //! **Permissionless `clear_old_round_data`**: Anyone can clean anyone else's data, and get a part
 //! of their deposit.
 
@@ -61,17 +60,20 @@ use crate::{
 	types::SolutionOf,
 	verifier::{AsynchronousVerifier, SolutionDataProvider, Status, VerificationResult},
 };
+use alloc::{boxed::Box, vec::Vec};
 use codec::{Decode, Encode, MaxEncodedLen};
 use frame_election_provider_support::PageIndex;
 use frame_support::{
-	dispatch::DispatchResultWithPostInfo,
+	dispatch::{DispatchResultWithPostInfo, GetDispatchInfo},
 	pallet_prelude::{StorageDoubleMap, ValueQuery, *},
 	traits::{
 		tokens::{
-			fungible::{Inspect, Mutate, MutateHold},
-			Fortitude, Precision,
+			fungible::{
+				BalancedHold, Credit as FungibleCredit, Inspect, Mutate, MutateHold, Unbalanced,
+			},
+			Imbalance, Precision, Preservation,
 		},
-		Defensive, DefensiveSaturating, EstimateCallFee,
+		Defensive, DefensiveSaturating, EstimateCallFee, EstimateFee, OnUnbalanced,
 	},
 	BoundedVec, Twox64Concat,
 };
@@ -79,8 +81,10 @@ use frame_system::{ensure_signed, pallet_prelude::*};
 use scale_info::TypeInfo;
 use sp_io::MultiRemovalResults;
 use sp_npos_elections::ElectionScore;
-use sp_runtime::{traits::Saturating, Perbill};
-use sp_std::prelude::*;
+use sp_runtime::{
+	traits::{Saturating, Zero},
+	Perbill,
+};
 
 /// Explore all weights
 pub use crate::weights::traits::pallet_election_provider_multi_block_signed::*;
@@ -89,6 +93,7 @@ pub use pallet::*;
 
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
+pub mod migrations;
 
 pub(crate) type SignedWeightsOf<T> = <T as crate::signed::Config>::WeightInfo;
 
@@ -114,23 +119,77 @@ pub struct SubmissionMetadata<T: Config> {
 	claimed_score: ElectionScore,
 	/// A bounded-bool-vec of pages that have been submitted so far.
 	pages: BoundedVec<bool, T::Pages>,
+	/// The base deposit charged at registration, included in `deposit`.
+	base: BalanceOf<T>,
+}
+
+/// Maximum number of entries in [`UnpaidRewards`].
+///
+/// Deferrals require a depleted pot and at most one entry is created per round, so a small fixed
+/// bound suffices for every runtime. When full, the oldest entry is evicted.
+pub const MAX_UNPAID_REWARDS: u32 = 16;
+
+/// A round-winner reward that failed to pay, pending a permissionless claim via
+/// [`Pallet::claim_unpaid_reward`]. Rewards only, not fee refunds, so `round` is a unique key.
+#[derive(Encode, Decode, MaxEncodedLen, TypeInfo, Clone, DebugNoBound)]
+#[cfg_attr(test, derive(frame_support::PartialEqNoBound, frame_support::EqNoBound))]
+#[codec(mel_bound(T: Config))]
+#[scale_info(skip_type_params(T))]
+pub struct UnpaidReward<T: Config> {
+	/// The round the reward was owed for; unique among [`UnpaidRewards`] entries.
+	round: u32,
+	/// The winner the reward is owed to.
+	who: T::AccountId,
+	/// The amount owed.
+	amount: BalanceOf<T>,
+}
+
+impl<T: Config> crate::types::SignedInterface for Pallet<T> {
+	fn has_leader(round: u32) -> bool {
+		Submissions::<T>::has_leader(round)
+	}
 }
 
 impl<T: Config> SolutionDataProvider for Pallet<T> {
 	type Solution = SolutionOf<T::MinerConfig>;
 
-	fn get_page(page: PageIndex) -> Option<Self::Solution> {
-		// note: a non-existing page will still be treated as merely an empty page. This could be
-		// re-considered.
+	// `get_page` should only be called when a leader exists.
+	// The verifier only transitions to `Status::Ongoing` when a leader is confirmed to exist.
+	// During verification, the leader should remain unchanged - it's only removed when
+	// verification fails (which immediately stops the verifier) or completes successfully.
+	fn get_page(page: PageIndex) -> Self::Solution {
 		let current_round = Self::current_round();
-		Submissions::<T>::leader(current_round).map(|(who, _score)| {
-			sublog!(info, "signed", "returning page {} of {:?}'s submission as leader.", page, who);
-			Submissions::<T>::get_page_of(current_round, &who, page).unwrap_or_default()
-		})
+		Submissions::<T>::leader(current_round)
+			.defensive()
+			.and_then(|(who, _score)| {
+				sublog!(
+					debug,
+					"signed",
+					"returning page {} of {:?}'s submission as leader.",
+					page,
+					who
+				);
+				Submissions::<T>::get_page_of(current_round, &who, page)
+			})
+			.unwrap_or_default()
 	}
 
-	fn get_score() -> Option<ElectionScore> {
-		Submissions::<T>::leader(Self::current_round()).map(|(_who, score)| score)
+	// `get_score` should only be called when a leader exists.
+	fn get_score() -> ElectionScore {
+		let current_round = Self::current_round();
+		Submissions::<T>::leader(current_round)
+			.defensive()
+			.inspect(|(_who, score)| {
+				sublog!(
+					debug,
+					"signed",
+					"returning score {:?} of current leader for round {}.",
+					score,
+					current_round
+				);
+			})
+			.map(|(_who, score)| score)
+			.unwrap_or_default()
 	}
 
 	fn report_result(result: crate::verifier::VerificationResult) {
@@ -146,14 +205,9 @@ impl<T: Config> SolutionDataProvider for Pallet<T> {
 					Submissions::<T>::take_leader_with_data(Self::current_round()).defensive()
 				{
 					// first, let's give them their reward.
-					let reward = metadata.reward.saturating_add(metadata.fee);
-					let _r = T::Currency::mint_into(&winner, reward);
-					debug_assert!(_r.is_ok());
-					Self::deposit_event(Event::<T>::Rewarded(
-						current_round,
-						winner.clone(),
-						reward,
-					));
+					let reward =
+						metadata.reward.saturating_add(metadata.fee.min(T::MaxFeeRefund::get()));
+					Self::pay_reward(current_round, &winner, reward);
 
 					// then, unreserve their deposit
 					let _res = T::Currency::release(
@@ -166,36 +220,7 @@ impl<T: Config> SolutionDataProvider for Pallet<T> {
 				}
 			},
 			VerificationResult::Rejected => {
-				// defensive: if there is a result to be reported, then we must have had some
-				// leader.
-				if let Some((loser, metadata)) =
-					Submissions::<T>::take_leader_with_data(Self::current_round()).defensive()
-				{
-					// first, let's slash their deposit.
-					let slash = metadata.deposit;
-					let _res = T::Currency::burn_held(
-						&HoldReason::SignedSubmission.into(),
-						&loser,
-						slash,
-						Precision::BestEffort,
-						Fortitude::Force,
-					);
-					debug_assert_eq!(_res, Ok(slash));
-					Self::deposit_event(Event::<T>::Slashed(current_round, loser.clone(), slash));
-
-					// inform the verifier that they can now try again, if we're still in the signed
-					// validation phase.
-					if crate::Pallet::<T>::current_phase().is_signed_validation() &&
-						Submissions::<T>::has_leader(current_round)
-					{
-						// defensive: verifier just reported back a result, it must be in clear
-						// state.
-						let _ = <T::Verifier as AsynchronousVerifier>::start().defensive();
-					}
-				}
-			},
-			VerificationResult::DataUnavailable => {
-				unreachable!("TODO")
+				Self::handle_solution_rejection(current_round);
 			},
 		}
 	}
@@ -220,13 +245,90 @@ impl<Balance, G: Get<Balance>> CalculateBaseDeposit<Balance> for G {
 /// A blanket impl allows for any `Get` to be used as-is, which will always return the said balance
 /// as deposit **per page**.
 pub trait CalculatePageDeposit<Balance> {
-	fn calculate_page_deposit(existing_submitters: usize, page_size: usize) -> Balance;
+	fn calculate_page_deposit(page_size: usize) -> Balance;
 }
 
 impl<Balance: From<u32> + Saturating, G: Get<Balance>> CalculatePageDeposit<Balance> for G {
-	fn calculate_page_deposit(_existing_submitters: usize, page_size: usize) -> Balance {
+	fn calculate_page_deposit(page_size: usize) -> Balance {
 		let page_size: Balance = (page_size as u32).into();
 		G::get().saturating_mul(page_size)
+	}
+}
+
+/// Provides the account that reward payments and invulnerable fee refunds are drawn from.
+///
+/// `None` mints directly. `Some(account)` transfers from `account`, followed by a call to
+/// [`Self::paid`] for any bookkeeping the source needs to perform after a successful payout.
+pub trait RewardSource<AccountId, Balance> {
+	/// The pot account to draw the reward from, or `None` to mint directly.
+	fn account() -> Option<AccountId>;
+
+	/// Called after `amount` has been successfully transferred out of the pot.
+	fn paid(amount: Balance);
+}
+
+/// A [`RewardSource`] drawing from the account in `P`, with no issuance reactivation.
+///
+/// Correct only for pots holding *active* funds. A pot holding deactivated issuance, such as a
+/// DAP buffer, must use a source that reactivates in [`RewardSource::paid`].
+pub struct ActivePot<P>(core::marker::PhantomData<P>);
+
+impl<AccountId, Balance, P: Get<Option<AccountId>>> RewardSource<AccountId, Balance>
+	for ActivePot<P>
+{
+	fn account() -> Option<AccountId> {
+		P::get()
+	}
+
+	fn paid(_amount: Balance) {}
+}
+
+/// A [`RewardSource`] drawing from the account in `P`, reactivating the paid amount in
+/// `Currency` afterwards.
+///
+/// For pots holding previously-deactivated issuance, such as a DAP buffer.
+pub struct ReactivatingPot<P, Currency>(core::marker::PhantomData<(P, Currency)>);
+
+impl<AccountId, Balance, P, Currency> RewardSource<AccountId, Balance>
+	for ReactivatingPot<P, Currency>
+where
+	P: Get<Option<AccountId>>,
+	Currency: Unbalanced<AccountId, Balance = Balance>,
+{
+	fn account() -> Option<AccountId> {
+		P::get()
+	}
+
+	fn paid(amount: Balance) {
+		Currency::reactivate(amount);
+	}
+}
+
+/// A [`Config::MaxFeeRefund`] that is the fee of a full submission: one [`Pallet::register`], plus
+/// [`crate::Config::Pages`] [`Pallet::submit_page`] calls, each carrying a maximum-size solution
+/// page.
+///
+/// `F` is the fee model of the runtime, typically `pallet_transaction_payment::Pallet`. This is
+/// derived from the same inputs the pallet accrues from, so it follows any change to the page
+/// count, the solution type, or the fee model.
+pub struct FullSubmissionFee<T, F>(PhantomData<(T, F)>);
+
+impl<T: Config, F: EstimateFee<BalanceOf<T>>> Get<BalanceOf<T>> for FullSubmissionFee<T, F> {
+	fn get() -> BalanceOf<T> {
+		// top the length up with the largest page that `maybe_solution` could have carried.
+		let page_call = Call::<T>::submit_page { page: 0, maybe_solution: None };
+		let page_len = page_call
+			.encoded_size()
+			.saturating_add(SolutionOf::<T::MinerConfig>::max_encoded_len());
+		let per_page = F::estimate_fee(page_len as u32, &page_call.get_dispatch_info());
+
+		let register_call = Call::<T>::register { claimed_score: Default::default() };
+		let register = F::estimate_fee(
+			register_call.encoded_size() as u32,
+			&register_call.get_dispatch_info(),
+		);
+
+		register.saturating_add(per_page.saturating_mul(T::Pages::get().into()))
 	}
 }
 
@@ -240,13 +342,17 @@ pub mod pallet {
 		/// Handler to the currency.
 		type Currency: Inspect<Self::AccountId>
 			+ Mutate<Self::AccountId>
-			+ MutateHold<Self::AccountId, Reason = Self::RuntimeHoldReason>;
+			+ MutateHold<Self::AccountId, Reason: From<HoldReason>>
+			+ BalancedHold<Self::AccountId>;
 
 		/// Base deposit amount for a submission.
 		type DepositBase: CalculateBaseDeposit<BalanceOf<Self>>;
 
 		/// Extra deposit per-page.
 		type DepositPerPage: CalculatePageDeposit<BalanceOf<Self>>;
+
+		/// The fixed deposit charged upon [`Pallet::register`] from [`Invulnerables`].
+		type InvulnerableDeposit: Get<BalanceOf<Self>>;
 
 		/// Base reward that is given to the winner.
 		type RewardBase: Get<BalanceOf<Self>>;
@@ -272,8 +378,23 @@ pub mod pallet {
 		/// submitter for the winner.
 		type EstimateCallFee: EstimateCallFee<Call<Self>, BalanceOf<Self>>;
 
-		/// Overarching hold reason.
-		type RuntimeHoldReason: From<HoldReason>;
+		/// Handler for slashed deposits. Use `()` to burn them, or redirect them elsewhere.
+		type Slash: OnUnbalanced<FungibleCredit<Self::AccountId, Self::Currency>>;
+
+		/// Source account for reward payments. `Some(pot)` transfers from that account; `None`
+		/// mints directly into the winner's account.
+		type RewardSource: RewardSource<Self::AccountId, BalanceOf<Self>>;
+
+		/// Ceiling on the transaction fee that is refunded to a submitter.
+		///
+		/// Each call that stores part of a submission accrues its transaction fee. That total is
+		/// refunded to the winner on top of [`Config::RewardBase`], and to an invulnerable whose
+		/// submission is discarded. This ceiling keeps that refund bounded by config.
+		///
+		/// Should cover one [`Pallet::register`] plus [`crate::Config::Pages`]
+		/// [`Pallet::submit_page`] calls at the maximum encoded page size. A smaller value
+		/// under-refunds a submitter that stores all of their pages.
+		type MaxFeeRefund: Get<BalanceOf<Self>>;
 
 		/// Provided weights of this pallet.
 		type WeightInfo: WeightInfo;
@@ -286,6 +407,30 @@ pub mod pallet {
 		#[codec(index = 0)]
 		SignedSubmission,
 	}
+
+	/// Accounts whitelisted by governance to always submit their solutions.
+	///
+	/// They are different in that:
+	///
+	/// * They always pay a fixed deposit for submission, specified by
+	///   [`Config::InvulnerableDeposit`]. They pay no page deposit.
+	/// * If _ejected_ by better solution from [`SortedScores`], they will get their full deposit
+	///   back.
+	/// * They always get their tx-fee back even if they are _discarded_, up to
+	///   [`Config::MaxFeeRefund`].
+	#[pallet::storage]
+	pub type Invulnerables<T: Config> =
+		StorageValue<_, BoundedVec<T::AccountId, ConstU32<16>>, ValueQuery>;
+
+	/// Round-winner rewards that failed to pay out of [`Config::RewardSource`], pending a
+	/// permissionless claim via [`Pallet::claim_unpaid_reward`].
+	///
+	/// Expected to stay empty in normal operation; only grows when the pot is depleted. Bounded
+	/// to [`MAX_UNPAID_REWARDS`] entries, pushed in round order, so if full, the oldest one is
+	/// evicted (see [`Pallet::pay_reward`]).
+	#[pallet::storage]
+	pub type UnpaidRewards<T: Config> =
+		StorageValue<_, BoundedVec<UnpaidReward<T>, ConstU32<MAX_UNPAID_REWARDS>>, ValueQuery>;
 
 	/// Wrapper type for signed submissions.
 	///
@@ -321,10 +466,10 @@ pub mod pallet {
 	///
 	/// No particular invariant exists between data that related to different rounds. They are
 	/// purely independent.
-	pub(crate) struct Submissions<T: Config>(sp_std::marker::PhantomData<T>);
+	pub(crate) struct Submissions<T: Config>(core::marker::PhantomData<T>);
 
 	#[pallet::storage]
-	type SortedScores<T: Config> = StorageMap<
+	pub type SortedScores<T: Config> = StorageMap<
 		_,
 		Twox64Concat,
 		u32,
@@ -350,7 +495,7 @@ pub mod pallet {
 	/// invariant: for any Key1 of type `AccountId` in [`Submissions`], this storage map also has a
 	/// value.
 	#[pallet::storage]
-	type SubmissionMetadataStorage<T: Config> =
+	pub(super) type SubmissionMetadataStorage<T: Config> =
 		StorageDoubleMap<_, Twox64Concat, u32, Twox64Concat, T::AccountId, SubmissionMetadata<T>>;
 
 	impl<T: Config> Submissions<T> {
@@ -448,13 +593,13 @@ pub mod pallet {
 		) -> Result<bool, DispatchError> {
 			let mut sorted_scores = SortedScores::<T>::get(round);
 
-			let discarded = if let Some(_) = sorted_scores.iter().position(|(x, _)| x == who) {
+			let did_eject = if let Some(_) = sorted_scores.iter().position(|(x, _)| x == who) {
 				return Err(Error::<T>::Duplicate.into());
 			} else {
 				// must be new.
 				debug_assert!(!SubmissionMetadataStorage::<T>::contains_key(round, who));
 
-				let pos = match sorted_scores
+				let insert_idx = match sorted_scores
 					.binary_search_by_key(&metadata.claimed_score, |(_, y)| *y)
 				{
 					// an equal score exists, unlikely, but could very well happen. We just put them
@@ -464,10 +609,23 @@ pub mod pallet {
 					Err(pos) => pos,
 				};
 
-				let record = (who.clone(), metadata.claimed_score);
-				match sorted_scores.force_insert_keep_right(pos, record) {
-					Ok(None) => false,
-					Ok(Some((discarded, _score))) => {
+				let mut record = (who.clone(), metadata.claimed_score);
+				if sorted_scores.is_full() {
+					let remove_idx = sorted_scores
+						.iter()
+						.position(|(x, _)| !Pallet::<T>::is_invulnerable(x))
+						.ok_or(Error::<T>::QueueFull)?;
+					if insert_idx > remove_idx {
+						// we have a better solution
+						core::mem::swap(&mut sorted_scores[remove_idx], &mut record);
+						// slicing safety note:
+						// - `insert_idx` is at most `sorted_scores.len()`, obtained from
+						//   `binary_search_by_key`, valid for the upper bound of slicing.
+						// - `remove_idx` is a valid index, less then `insert_idx`, obtained from
+						//   `.iter().position()`
+						sorted_scores[remove_idx..insert_idx].rotate_left(1);
+
+						let discarded = record.0;
 						let maybe_metadata =
 							SubmissionMetadataStorage::<T>::take(round, &discarded).defensive();
 						// Note: safe to remove unbounded, as at most `Pages` pages are stored.
@@ -480,6 +638,7 @@ pub mod pallet {
 
 						if let Some(metadata) = maybe_metadata {
 							Pallet::<T>::settle_deposit(
+								round,
 								&discarded,
 								metadata.deposit,
 								T::EjectGraceRatio::get(),
@@ -488,14 +647,21 @@ pub mod pallet {
 
 						Pallet::<T>::deposit_event(Event::<T>::Ejected(round, discarded));
 						true
-					},
-					Err(_) => return Err(Error::<T>::QueueFull.into()),
+					} else {
+						// we don't have a better solution
+						return Err(Error::<T>::QueueFull.into());
+					}
+				} else {
+					sorted_scores
+						.try_insert(insert_idx, record)
+						.expect("length checked above; qed");
+					false
 				}
 			};
 
 			SortedScores::<T>::insert(round, sorted_scores);
 			SubmissionMetadataStorage::<T>::insert(round, who, metadata);
-			Ok(discarded)
+			Ok(did_eject)
 		}
 
 		/// Submit a page of `solution` to the `page` index of `who`'s submission.
@@ -517,12 +683,27 @@ pub mod pallet {
 		}
 
 		/// Get the deposit of a registration with the given number of pages.
-		fn deposit_for(pages: usize) -> BalanceOf<T> {
-			let round = Pallet::<T>::current_round();
-			let queue_size = Self::submitters_count(round);
-			let base = T::DepositBase::calculate_base_deposit(queue_size);
-			let pages = T::DepositPerPage::calculate_page_deposit(queue_size, pages);
-			base.saturating_add(pages)
+		fn deposit_for(who: &T::AccountId, pages: usize) -> BalanceOf<T> {
+			Self::base_deposit_for(who).saturating_add(Self::page_deposit_for(who, pages))
+		}
+
+		/// Get the base deposit of a registration made now.
+		fn base_deposit_for(who: &T::AccountId) -> BalanceOf<T> {
+			if Pallet::<T>::is_invulnerable(who) {
+				T::InvulnerableDeposit::get()
+			} else {
+				let queue_size = Self::submitters_count(Pallet::<T>::current_round());
+				T::DepositBase::calculate_base_deposit(queue_size)
+			}
+		}
+
+		/// Get the per-page deposit for the given number of pages. Invulnerables have none.
+		fn page_deposit_for(who: &T::AccountId, pages: usize) -> BalanceOf<T> {
+			if Pallet::<T>::is_invulnerable(who) {
+				Zero::zero()
+			} else {
+				T::DepositPerPage::calculate_page_deposit(pages)
+			}
 		}
 
 		fn try_mutate_page_inner(
@@ -535,15 +716,18 @@ pub mod pallet {
 				SubmissionMetadataStorage::<T>::get(round, who).ok_or(Error::<T>::NotRegistered)?;
 			ensure!(page < T::Pages::get(), Error::<T>::BadPageIndex);
 
+			let was_set = metadata.pages.get(page as usize).copied().unwrap_or_default();
+
 			// defensive only: we resize `meta.pages` once to be `T::Pages` elements once, and never
 			// resize it again; `page` is checked here to be in bound; element must exist; qed.
 			if let Some(page_bit) = metadata.pages.get_mut(page as usize).defensive() {
 				*page_bit = maybe_solution.is_some();
 			}
 
-			// update deposit.
+			// update deposit: the base charged at registration plus the per-page deposit of the
+			// stored pages. Invulnerables have no per-page part.
 			let new_pages = metadata.pages.iter().filter(|x| **x).count();
-			let new_deposit = Self::deposit_for(new_pages);
+			let new_deposit = metadata.base.saturating_add(Self::page_deposit_for(who, new_pages));
 			let old_deposit = metadata.deposit;
 			if new_deposit > old_deposit {
 				let to_reserve = new_deposit - old_deposit;
@@ -562,8 +746,10 @@ pub mod pallet {
 
 			// If a page is being added, we record the fee as well. For removals, we ignore the fee
 			// as it is negligible, and we don't want to encourage anyone to submit and remove
-			// anyways. Note that fee is only refunded for the winner anyways.
-			if maybe_solution.is_some() {
+			// anyways. For pages that are already stored, we ignore it too: the refund covers the
+			// cost of storing a submission once. Note that fee is only refunded for the winner
+			// anyways.
+			if maybe_solution.is_some() && !was_set {
 				let fee = T::EstimateCallFee::estimate_call_fee(
 					&Call::submit_page { page, maybe_solution: maybe_solution.clone() },
 					None.into(),
@@ -667,7 +853,7 @@ pub mod pallet {
 
 		/// Perform all the sanity checks of this storage item group at the given round.
 		pub(crate) fn sanity_check_round(round: u32) -> DispatchResult {
-			use sp_std::collections::btree_set::BTreeSet;
+			use alloc::collections::btree_set::BTreeSet;
 			let sorted_scores = SortedScores::<T>::get(round);
 			assert_eq!(
 				sorted_scores.clone().into_iter().map(|(x, _)| x).collect::<BTreeSet<_>>().len(),
@@ -688,6 +874,7 @@ pub mod pallet {
 
 					let (_, score) = matches.pop().expect("checked; qed");
 					ensure!(score == meta.claimed_score, "score mismatch");
+					ensure!(meta.deposit >= meta.base, "deposit below the registration base");
 					Ok(())
 				})
 				.collect::<Result<Vec<_>, &'static str>>()?;
@@ -712,7 +899,11 @@ pub mod pallet {
 		}
 	}
 
+	/// The in-code storage version.
+	const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
+
 	#[pallet::pallet]
+	#[pallet::storage_version(STORAGE_VERSION)]
 	pub struct Pallet<T>(PhantomData<T>);
 
 	#[pallet::event]
@@ -724,6 +915,14 @@ pub mod pallet {
 		Stored(u32, T::AccountId, PageIndex),
 		/// The given account has been rewarded with the given amount.
 		Rewarded(u32, T::AccountId, BalanceOf<T>),
+		/// A reward payout failed and has been queued in [`UnpaidRewards`]; claimable via
+		/// [`Pallet::claim_unpaid_reward`] once the pot is refilled.
+		RewardPaymentDeferred(u32, T::AccountId, BalanceOf<T>),
+		/// [`UnpaidRewards`] was full, so this (the oldest) entry was evicted to make room for a
+		/// new deferral; no funds moved, the reward is now unrecoverable.
+		UnpaidRewardEvicted(u32, T::AccountId, BalanceOf<T>),
+		/// An invulnerable's transaction fee refund failed; no funds moved, no recovery.
+		FeeRefundFailed(u32, T::AccountId, BalanceOf<T>),
 		/// The given account has been slashed with the given amount.
 		Slashed(u32, T::AccountId, BalanceOf<T>),
 		/// The given solution, for the given round, was ejected.
@@ -752,6 +951,12 @@ pub mod pallet {
 		RoundNotOver,
 		/// Bad witness data provided.
 		BadWitnessData,
+		/// Too many invulnerable accounts are provided,
+		TooManyInvulnerables,
+		/// No [`UnpaidRewards`] entry exists for the caller in the given round.
+		NoUnpaidReward,
+		/// The [`Config::RewardSource`] pot is still insufficient to pay the unpaid reward.
+		PotStillDepleted,
 	}
 
 	#[pallet::call]
@@ -769,7 +974,7 @@ pub mod pallet {
 			// note: we could already check if this is a duplicate here, but prefer keeping the code
 			// simple for now.
 
-			let deposit = Submissions::<T>::deposit_for(0);
+			let deposit = Submissions::<T>::base_deposit_for(&who);
 			let reward = T::RewardBase::get();
 			let fee = T::EstimateCallFee::estimate_call_fee(
 				&Call::register { claimed_score },
@@ -778,7 +983,8 @@ pub mod pallet {
 			let mut pages = BoundedVec::<_, _>::with_bounded_capacity(T::Pages::get() as usize);
 			pages.bounded_resize(T::Pages::get() as usize, false);
 
-			let new_metadata = SubmissionMetadata { claimed_score, deposit, reward, fee, pages };
+			let new_metadata =
+				SubmissionMetadata { claimed_score, deposit, base: deposit, reward, fee, pages };
 
 			T::Currency::hold(&HoldReason::SignedSubmission.into(), &who, deposit)?;
 			let round = Self::current_round();
@@ -799,8 +1005,9 @@ pub mod pallet {
 		///
 		/// `maybe_solution` can be set to `None` to erase the page.
 		///
-		/// Collects deposits from the signed origin based on [`Config::DepositBase`] and
-		/// [`Config::DepositPerPage`].
+		/// The held deposit becomes the base deposit charged at [`Pallet::register`] plus the
+		/// [`Config::DepositPerPage`] deposit of the stored pages. Invulnerables have no per-page
+		/// part.
 		#[pallet::weight(SignedWeightsOf::<T>::submit_page())]
 		#[pallet::call_index(1)]
 		pub fn submit_page(
@@ -826,7 +1033,7 @@ pub mod pallet {
 
 		/// Retract a submission.
 		///
-		/// A portion of the deposit may be returned, based on the [`Config::BailoutGraceRatio`].
+		/// A portion of the deposit may be returned, based on the [`Config::EjectGraceRatio`].
 		///
 		/// This will fully remove the solution from storage.
 		#[pallet::weight(SignedWeightsOf::<T>::bail())]
@@ -839,7 +1046,7 @@ pub mod pallet {
 				.ok_or(Error::<T>::NoSubmission)?;
 
 			let deposit = metadata.deposit;
-			Self::settle_deposit(&who, deposit, T::BailoutGraceRatio::get());
+			Self::settle_deposit(round, &who, deposit, T::BailoutGraceRatio::get());
 			Self::deposit_event(Event::<T>::Bailed(round, who));
 
 			Ok(None.into())
@@ -879,57 +1086,72 @@ pub mod pallet {
 				Precision::BestEffort,
 			);
 			debug_assert_eq!(_res, Ok(metadata.deposit));
-			Self::deposit_event(Event::<T>::Discarded(current_round, discarded));
+
+			// maybe give back their fees
+			if Self::is_invulnerable(&discarded) {
+				Self::refund_fee(round, &discarded, metadata.fee.min(T::MaxFeeRefund::get()));
+			}
+
+			Self::deposit_event(Event::<T>::Discarded(round, discarded));
 
 			// IFF all good, this is free of charge.
 			Ok(None.into())
+		}
+
+		/// Set the invulnerable list.
+		///
+		/// Dispatch origin must the the same as [`crate::Config::AdminOrigin`].
+		#[pallet::call_index(4)]
+		#[pallet::weight(T::DbWeight::get().writes(1))]
+		pub fn set_invulnerables(origin: OriginFor<T>, inv: Vec<T::AccountId>) -> DispatchResult {
+			<T as crate::Config>::AdminOrigin::ensure_origin(origin)?;
+			let bounded: BoundedVec<_, ConstU32<16>> =
+				inv.try_into().map_err(|_| Error::<T>::TooManyInvulnerables)?;
+			Invulnerables::<T>::set(bounded);
+			Ok(())
+		}
+
+		/// Pay out a round's [`UnpaidRewards`] entry to its winner. Permissionless: anyone may
+		/// call it for any round. Free on success, normal fee on failure to discourage spam.
+		#[pallet::call_index(5)]
+		#[pallet::weight(SignedWeightsOf::<T>::claim_unpaid_reward())]
+		pub fn claim_unpaid_reward(origin: OriginFor<T>, round: u32) -> DispatchResultWithPostInfo {
+			let _ = ensure_signed(origin)?;
+			let mut unpaid = UnpaidRewards::<T>::get();
+			let idx = unpaid
+				.iter()
+				.position(|entry| entry.round == round)
+				.ok_or(Error::<T>::NoUnpaidReward)?;
+			let entry = unpaid[idx].clone();
+
+			Self::transfer_or_mint(&entry.who, entry.amount)
+				.map_err(|_| Error::<T>::PotStillDepleted)?;
+
+			unpaid.remove(idx);
+			UnpaidRewards::<T>::put(unpaid);
+			Self::deposit_event(Event::<T>::Rewarded(entry.round, entry.who, entry.amount));
+
+			Ok(Pays::No.into())
 		}
 	}
 
 	#[pallet::view_functions]
 	impl<T: Config> Pallet<T> {
-		/// Get the deposit amount that will be held for a solution of `pages`.
+		/// Get the deposit `who` would hold if it registered now and then submitted `pages` pages.
 		///
-		/// This allows an offchain application to know what [`Config::DepositPerPage`] and
-		/// [`Config::DepositBase`] are doing under the hood.
-		pub fn deposit_for(pages: u32) -> BalanceOf<T> {
-			Submissions::<T>::deposit_for(pages as usize)
+		/// The base part is priced from the number of submitters currently registered, so the
+		/// result only matches what `who` would pay if it has not registered in this round yet. A
+		/// submitter that already registered holds the base charged at its registration, plus the
+		/// per-page deposit of the pages it has stored.
+		///
+		/// It also takes into account whether `who` is in [`Invulnerables`].
+		pub fn deposit_for(who: T::AccountId, pages: u32) -> BalanceOf<T> {
+			Submissions::<T>::deposit_for(&who, pages as usize)
 		}
 	}
 
 	#[pallet::hooks]
 	impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
-		fn on_initialize(_: BlockNumberFor<T>) -> Weight {
-			// this code is only called when at the boundary of phase transition, which is already
-			// captured by the parent pallet. No need for weight.
-			let weight_taken_into_account: Weight = Default::default();
-
-			if crate::Pallet::<T>::current_phase().is_signed_validation_opened_now() {
-				let maybe_leader = Submissions::<T>::leader(Self::current_round());
-				sublog!(
-					info,
-					"signed",
-					"signed validation started, sending validation start signal? {:?}",
-					maybe_leader.is_some()
-				);
-
-				// start an attempt to verify our best thing.
-				if maybe_leader.is_some() {
-					// defensive: signed phase has just began, verifier should be in a clear state
-					// and ready to accept a solution.
-					let _ = <T::Verifier as AsynchronousVerifier>::start().defensive();
-				}
-			}
-
-			if crate::Pallet::<T>::current_phase().is_unsigned_opened_now() {
-				// signed validation phase just ended, make sure you stop any ongoing operation.
-				sublog!(info, "signed", "signed validation ended, sending validation stop signal",);
-				<T::Verifier as AsynchronousVerifier>::stop();
-			}
-
-			weight_taken_into_account
-		}
-
 		#[cfg(feature = "try-runtime")]
 		fn try_state(n: BlockNumberFor<T>) -> Result<(), sp_runtime::TryRuntimeError> {
 			Self::do_try_state(n)
@@ -947,7 +1169,72 @@ impl<T: Config> Pallet<T> {
 		crate::Pallet::<T>::round()
 	}
 
-	fn settle_deposit(who: &T::AccountId, deposit: BalanceOf<T>, grace: Perbill) {
+	fn is_invulnerable(who: &T::AccountId) -> bool {
+		Invulnerables::<T>::get().contains(who)
+	}
+
+	/// Transfer `amount` from [`Config::RewardSource`] pot to `to`, or mint if `None`.
+	fn transfer_or_mint(to: &T::AccountId, amount: BalanceOf<T>) -> Result<(), ()> {
+		if let Some(source) = T::RewardSource::account() {
+			T::Currency::transfer(&source, to, amount, Preservation::Preserve).map_err(|_| ())?;
+			T::RewardSource::paid(amount);
+		} else {
+			let _r = T::Currency::mint_into(to, amount);
+			debug_assert!(_r.is_ok());
+		}
+		Ok(())
+	}
+
+	/// Pay the round's winner. On success emits `Rewarded`. On failure, always defers into
+	/// [`UnpaidRewards`] (`RewardPaymentDeferred`), evicting the oldest entry first
+	/// (`UnpaidRewardEvicted`) if it's already full.
+	fn pay_reward(round: u32, to: &T::AccountId, amount: BalanceOf<T>) {
+		if Self::transfer_or_mint(to, amount).is_ok() {
+			Self::deposit_event(Event::<T>::Rewarded(round, to.clone(), amount));
+			return;
+		}
+
+		sublog!(
+			warn,
+			"signed",
+			"reward pot insufficient; deferring {:?} to {:?} for round {}",
+			amount,
+			to,
+			round
+		);
+		let entry = UnpaidReward { round, who: to.clone(), amount };
+		UnpaidRewards::<T>::mutate(|unpaid| {
+			if unpaid.is_full() {
+				// Entries are pushed in round order, so index 0 is the oldest.
+				let evicted = unpaid.remove(0);
+				Self::deposit_event(Event::<T>::UnpaidRewardEvicted(
+					evicted.round,
+					evicted.who,
+					evicted.amount,
+				));
+			}
+			let _ = unpaid.try_push(entry).defensive_proof("an element was just evicted; qed");
+		});
+		Self::deposit_event(Event::<T>::RewardPaymentDeferred(round, to.clone(), amount));
+	}
+
+	/// Refund an invulnerable's tx fee on discard. Unlike `pay_reward`, a failure is not
+	/// deferred: it is out of scope for [`UnpaidRewards`] (see its doc for why) and simply emits
+	/// `FeeRefundFailed`, never `Rewarded`.
+	fn refund_fee(round: u32, to: &T::AccountId, amount: BalanceOf<T>) {
+		if Self::transfer_or_mint(to, amount).is_err() {
+			sublog!(
+				warn,
+				"signed",
+				"reward pot insufficient; fee refund of {:?} to {:?} not paid",
+				amount,
+				to
+			);
+			Self::deposit_event(Event::<T>::FeeRefundFailed(round, to.clone(), amount));
+		}
+	}
+
+	fn settle_deposit(round: u32, who: &T::AccountId, deposit: BalanceOf<T>, grace: Perbill) {
 		let to_refund = grace * deposit;
 		let to_slash = deposit.defensive_saturating_sub(to_refund);
 
@@ -960,14 +1247,69 @@ impl<T: Config> Pallet<T> {
 		.defensive();
 		debug_assert_eq!(_res, Ok(to_refund));
 
-		let _res = T::Currency::burn_held(
-			&HoldReason::SignedSubmission.into(),
-			who,
-			to_slash,
-			Precision::BestEffort,
-			Fortitude::Force,
-		)
-		.defensive();
-		debug_assert_eq!(_res, Ok(to_slash));
+		let (credit, remainder) =
+			T::Currency::slash(&HoldReason::SignedSubmission.into(), who, to_slash);
+		debug_assert!(remainder.is_zero(), "the full deposit was held; slash must not be partial");
+		let slashed = credit.peek();
+		T::Slash::on_unbalanced(credit);
+		if !slashed.is_zero() {
+			Self::deposit_event(Event::<T>::Slashed(round, who.clone(), slashed));
+		}
+	}
+
+	/// Common logic for handling solution rejection - slash the submitter and try next solution
+	fn handle_solution_rejection(current_round: u32) {
+		if let Some((loser, metadata)) =
+			Submissions::<T>::take_leader_with_data(current_round).defensive()
+		{
+			// Slash the deposit.
+			// Note that an invulnerable is not expelled from the list despite the slashing.
+			// Removal should occur only through governance, not automatically. An operational or
+			// network issue that leads to an incomplete submission is much more likely than a bad
+			// faith action from an invulnerable.
+			let slash = metadata.deposit;
+			let (credit, remainder) =
+				T::Currency::slash(&HoldReason::SignedSubmission.into(), &loser, slash);
+			debug_assert!(
+				remainder.is_zero(),
+				"the full deposit was held; slash must not be partial"
+			);
+			let slashed = credit.peek();
+			T::Slash::on_unbalanced(credit);
+			if !slashed.is_zero() {
+				Self::deposit_event(Event::<T>::Slashed(current_round, loser.clone(), slashed));
+			}
+
+			// Try to start verification again if we still have submissions
+			if let crate::types::Phase::SignedValidation(remaining_blocks) =
+				crate::Pallet::<T>::current_phase()
+			{
+				// Only start verification if there are sufficient blocks remaining
+				// Note: SignedValidation(N) means N+1 blocks remaining in the phase
+				if remaining_blocks >= T::Pages::get().into() {
+					if Submissions::<T>::has_leader(current_round) {
+						// defensive: verifier just reported back a result, it must be in clear
+						// state.
+						let _ = <T::Verifier as AsynchronousVerifier>::start().defensive();
+					}
+				} else {
+					sublog!(
+						warn,
+						"signed",
+						"SignedValidation phase has {:?} blocks remaining, which are insufficient for {} pages",
+						remaining_blocks,
+						T::Pages::get()
+					);
+				}
+			}
+		} else {
+			// No leader to slash; nothing to do.
+			sublog!(
+				warn,
+				"signed",
+				"Tried to slash but no leader was present for round {}",
+				current_round
+			);
+		}
 	}
 }

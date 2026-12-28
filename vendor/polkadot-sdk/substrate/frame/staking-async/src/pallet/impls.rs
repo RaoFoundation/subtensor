@@ -24,9 +24,9 @@ use crate::{
 	session_rotation::{self, Eras, Rotator},
 	slashing::OffenceRecord,
 	weights::WeightInfo,
-	BalanceOf, Exposure, Forcing, LedgerIntegrityState, MaxNominationsOf, Nominations,
-	NominationsQuota, PositiveImbalanceOf, RewardDestination, SnapshotStatus, StakingLedger,
-	ValidatorPrefs, STAKING_ID,
+	BalanceOf, EraRewardPoints, Exposure, Forcing, LedgerIntegrityState, MaxNominationsOf,
+	Nominations, NominationsQuota, PositiveImbalanceOf, PotAccountProvider, RewardDestination,
+	RewardKind, RewardPoint, RewardPot, SnapshotStatus, StakingLedger, ValidatorPrefs, STAKING_ID,
 };
 use alloc::{boxed::Box, vec, vec::Vec};
 use frame_election_provider_support::{
@@ -38,10 +38,11 @@ use frame_support::{
 	dispatch::WithPostDispatchInfo,
 	pallet_prelude::*,
 	traits::{
-		Defensive, DefensiveSaturating, Get, Imbalance, InspectLockableCurrency, LockableCurrency,
-		OnUnbalanced,
+		fungible::Mutate as FunMutate, tokens::Preservation, Defensive, DefensiveSaturating, Get,
+		Imbalance, InspectLockableCurrency, LockableCurrency, OnUnbalanced,
 	},
 	weights::Weight,
+	StorageDoubleMap,
 };
 use frame_system::{pallet_prelude::BlockNumberFor, RawOrigin};
 use pallet_staking_async_rc_client::{self as rc_client};
@@ -51,7 +52,7 @@ use sp_runtime::{
 };
 use sp_staking::{
 	currency_to_vote::CurrencyToVote,
-	EraIndex, OnStakingUpdate, Page, SessionIndex, Stake,
+	EraIndex, OnStakingUpdate, Page, ServiceKind, SessionIndex, Stake, StakerRewardCalculator,
 	StakingAccount::{self, Controller, Stash},
 	StakingInterface,
 };
@@ -84,14 +85,12 @@ impl<T: Config> Pallet<T> {
 			.max(asset::existential_deposit::<T>())
 	}
 
-	/// Returns the minimum required bond for validators, defaulting to `MinNominatorBond` if not
-	/// set or less than `MinNominatorBond`.
+	/// Returns the minimum required bond for participation in staking as a validator account.
 	pub(crate) fn min_validator_bond() -> BalanceOf<T> {
-		MinValidatorBond::<T>::get().max(Self::min_nominator_bond())
+		MinValidatorBond::<T>::get().max(asset::existential_deposit::<T>())
 	}
 
-	/// Returns the minimum required bond for nominators, considering the chain’s existential
-	/// deposit.
+	/// Returns the minimum required bond for participation in staking as a nominator account.
 	pub(crate) fn min_nominator_bond() -> BalanceOf<T> {
 		MinNominatorBond::<T>::get().max(asset::existential_deposit::<T>())
 	}
@@ -132,7 +131,7 @@ impl<T: Config> Pallet<T> {
 		})?;
 
 		match Ledger::<T>::get(controller) {
-			Some(ledger) =>
+			Some(ledger) => {
 				if ledger.stash != *stash {
 					Ok(LedgerIntegrityState::Corrupted)
 				} else {
@@ -141,7 +140,8 @@ impl<T: Config> Pallet<T> {
 					} else {
 						Ok(LedgerIntegrityState::Ok)
 					}
-				},
+				}
+			},
 			None => Ok(LedgerIntegrityState::CorruptedKilled),
 		}
 	}
@@ -179,6 +179,23 @@ impl<T: Config> Pallet<T> {
 		Self::slashable_balance_of_vote_weight(who, issuance)
 	}
 
+	/// Calculates the offence era from the slash application era.
+	pub(crate) fn offence_era_of(application_era: EraIndex) -> EraIndex {
+		application_era.saturating_sub(T::SlashDeferDuration::get())
+	}
+
+	/// Checks if a slash has been cancelled for the given era and slash parameters.
+	pub(crate) fn check_slash_cancelled(
+		era: EraIndex,
+		validator: &T::AccountId,
+		slash_fraction: Perbill,
+	) -> bool {
+		let cancelled_slashes = CancelledSlashes::<T>::get(&era);
+		cancelled_slashes.iter().any(|(cancelled_validator, cancel_fraction)| {
+			*cancelled_validator == *validator && *cancel_fraction >= slash_fraction
+		})
+	}
+
 	pub(super) fn do_bond_extra(stash: &T::AccountId, additional: BalanceOf<T>) -> DispatchResult {
 		let mut ledger = Self::ledger(StakingAccount::Stash(stash.clone()))?;
 
@@ -209,30 +226,86 @@ impl<T: Config> Pallet<T> {
 		Ok(())
 	}
 
+	/// Calculate the earliest era that withdrawals are allowed for, considering:
+	/// - The current active era
+	/// - Any unprocessed offences in the queue
+	fn calculate_earliest_withdrawal_era(active_era: EraIndex) -> EraIndex {
+		// get lowest era for which all offences are processed and withdrawals can be allowed.
+		let earliest_unlock_era_by_offence_queue = OffenceQueueEras::<T>::get()
+			.as_ref()
+			.and_then(|eras| eras.first())
+			.copied()
+			// if nothing in queue, use the active era.
+			.unwrap_or(active_era)
+			// above returns earliest era for which offences are NOT processed yet, so we subtract
+			// one from it which gives us the oldest era for which all offences are processed.
+			.saturating_sub(1)
+			// Unlock chunks are keyed by the era they were initiated plus their unbond duration.
+			// We use full BondingDuration (validator duration) here because:
+			// - For validators: this is their actual unbond duration
+			// - For nominators: when slashable, they use full duration; when not slashable, their
+			//   chunks already have shorter unlock eras (set during unbond), so this calculation
+			//   still correctly allows their withdrawals.
+			.saturating_add(T::BondingDuration::get());
+
+		// If there are unprocessed offences older than the active era, withdrawals are only
+		// allowed up to the last era for which offences have been processed.
+		// Note: This situation is extremely unlikely, since offences have `SlashDeferDuration` eras
+		// to be processed. If it ever occurs, it likely indicates offence spam and that we're
+		// struggling to keep up with processing.
+		active_era.min(earliest_unlock_era_by_offence_queue)
+	}
+
 	pub(super) fn do_withdraw_unbonded(controller: &T::AccountId) -> Result<Weight, DispatchError> {
 		let mut ledger = Self::ledger(Controller(controller.clone()))?;
 		let (stash, old_total) = (ledger.stash.clone(), ledger.total);
-		if let Some(current_era) = CurrentEra::<T>::get() {
-			ledger = ledger.consolidate_unlocked(current_era)
+		let active_era = Rotator::<T>::active_era();
+
+		// Ensure slashes of the last and the active era are applied. Else we block the
+		// withdrawals.
+		if active_era > 1 {
+			Self::ensure_era_slashes_applied(active_era.saturating_sub(1))?;
 		}
+		ensure!(
+			!UnappliedSlashes::<T>::contains_prefix(active_era),
+			Error::<T>::UnappliedSlashesInActiveEra
+		);
+
+		let earliest_era_to_withdraw = Self::calculate_earliest_withdrawal_era(active_era);
+
+		log!(
+			debug,
+			"Withdrawing unbonded stake. Active_era is: {:?} | \
+			Earliest era we can allow withdrawing: {:?}",
+			active_era,
+			earliest_era_to_withdraw
+		);
+
+		// withdraw unbonded balance from the ledger until earliest_era_to_withdraw.
+		ledger = ledger.consolidate_unlocked(earliest_era_to_withdraw);
+
 		let new_total = ledger.total;
+		debug_assert!(
+			new_total <= old_total,
+			"consolidate_unlocked should never increase the total balance of the ledger"
+		);
 
-		let used_weight = if ledger.unlocking.is_empty() &&
-			(ledger.active < Self::min_chilled_bond() || ledger.active.is_zero())
-		{
-			// This account must have called `unbond()` with some value that caused the active
-			// portion to fall below existential deposit + will have no more unlocking chunks
-			// left. We can now safely remove all staking-related information.
-			Self::kill_stash(&ledger.stash)?;
+		let ed = asset::existential_deposit::<T>();
+		let used_weight =
+			if ledger.unlocking.is_empty() && (ledger.active < ed || ledger.active.is_zero()) {
+				// This account must have called `unbond()` with some value that caused the active
+				// portion to fall below the existential deposit + will have no more unlocking
+				// chunks left. We can now safely remove all staking-related information.
+				Self::kill_stash(&ledger.stash)?;
 
-			T::WeightInfo::withdraw_unbonded_kill()
-		} else {
-			// This was the consequence of a partial unbond. just update the ledger and move on.
-			ledger.update()?;
+				T::WeightInfo::withdraw_unbonded_kill()
+			} else {
+				// This was the consequence of a partial unbond. just update the ledger and move on.
+				ledger.update()?;
 
-			// This is only an update, so we use less overall weight.
-			T::WeightInfo::withdraw_unbonded_update()
-		};
+				// This is only an update, so we use less overall weight.
+				T::WeightInfo::withdraw_unbonded_update()
+			};
 
 		// `old_total` should never be less than the new total because
 		// `consolidate_unlocked` strictly subtracts balance.
@@ -246,6 +319,14 @@ impl<T: Config> Pallet<T> {
 		}
 
 		Ok(used_weight)
+	}
+
+	fn ensure_era_slashes_applied(era: EraIndex) -> Result<(), DispatchError> {
+		ensure!(
+			!UnappliedSlashes::<T>::contains_prefix(era),
+			Error::<T>::UnappliedSlashesInPreviousEra
+		);
+		Ok(())
 	}
 
 	pub(super) fn do_payout_stakers(
@@ -284,7 +365,7 @@ impl<T: Config> Pallet<T> {
 		);
 
 		// Note: if era has no reward to be claimed, era may be future.
-		let era_payout = Eras::<T>::get_validators_reward(era).ok_or_else(|| {
+		let era_payout = Eras::<T>::get_stakers_reward(era).ok_or_else(|| {
 			Error::<T>::InvalidEraToReward
 				.with_weight(T::WeightInfo::payout_stakers_alive_staked(0))
 		})?;
@@ -304,7 +385,7 @@ impl<T: Config> Pallet<T> {
 
 		if Eras::<T>::is_rewards_claimed(era, &stash, page) {
 			return Err(Error::<T>::AlreadyClaimed
-				.with_weight(T::WeightInfo::payout_stakers_alive_staked(0)))
+				.with_weight(T::WeightInfo::payout_stakers_alive_staked(0)));
 		}
 
 		Eras::<T>::set_rewards_as_claimed(era, &stash, page);
@@ -316,13 +397,6 @@ impl<T: Config> Pallet<T> {
 
 		// Input data seems good, no errors allowed after this point
 
-		// Get Era reward points. It has TOTAL and INDIVIDUAL
-		// Find the fraction of the era reward that belongs to the validator
-		// Take that fraction of the eras rewards to split to nominator and validator
-		//
-		// Then look at the validator, figure out the proportion of their reward
-		// which goes to them and each of their nominators.
-
 		let era_reward_points = Eras::<T>::get_reward_points(era);
 		let total_reward_points = era_reward_points.total;
 		let validator_reward_points =
@@ -330,7 +404,7 @@ impl<T: Config> Pallet<T> {
 
 		// Nothing to do if they have no reward points.
 		if validator_reward_points.is_zero() {
-			return Ok(Some(T::WeightInfo::payout_stakers_alive_staked(0)).into())
+			return Ok(Some(T::WeightInfo::payout_stakers_alive_staked(0)).into());
 		}
 
 		// This is the fraction of the total reward that the validator and the
@@ -339,20 +413,27 @@ impl<T: Config> Pallet<T> {
 			Perbill::from_rational(validator_reward_points, total_reward_points);
 
 		// This is how much validator + nominators are entitled to.
-		let validator_total_payout = validator_total_reward_part * era_payout;
+		let validator_total_payout = validator_total_reward_part.mul_floor(era_payout);
 
 		let validator_commission = Eras::<T>::get_validator_commission(era, &ledger.stash);
-		// total commission validator takes across all nominator pages
-		let validator_total_commission_payout = validator_commission * validator_total_payout;
 
-		let validator_leftover_payout =
-			validator_total_payout.defensive_saturating_sub(validator_total_commission_payout);
-		// Now let's calculate how this is split to the validator.
-		let validator_exposure_part = Perbill::from_rational(exposure.own(), exposure.total());
-		let validator_staking_payout = validator_exposure_part * validator_leftover_payout;
+		// Use the overview's own-stake (not the page's, which is zeroed on pages > 0)
+		// so the calculator sees the full validator self-stake for reward computation.
+		let overview_own =
+			ErasStakersOverview::<T>::get(era, &stash).map(|o| o.own).unwrap_or_default();
+
+		let reward_split = T::StakerRewardCalculator::calculate_staker_reward(
+			validator_total_payout,
+			validator_commission,
+			overview_own,
+			exposure.total(),
+		);
+
+		// Prorate the validator's reward (commission + own-stake share) across pages
+		// proportional to each page's stake relative to total.
 		let page_stake_part = Perbill::from_rational(exposure.page_total(), exposure.total());
-		// validator commission is paid out in fraction across pages proportional to the page stake.
-		let validator_commission_payout = page_stake_part * validator_total_commission_payout;
+		let validator_staker_payout_for_page =
+			page_stake_part.mul_floor(reward_split.validator_payout);
 
 		Self::deposit_event(Event::<T>::PayoutStarted {
 			era_index: era,
@@ -361,45 +442,369 @@ impl<T: Config> Pallet<T> {
 			next: Eras::<T>::get_next_claimable_page(era, &stash),
 		});
 
-		let mut total_imbalance = PositiveImbalanceOf::<T>::zero();
-		// We can now make total validator payout:
-		if let Some((imbalance, dest)) =
-			Self::make_payout(&stash, validator_staking_payout + validator_commission_payout)
+		// Pay validator incentive bonus from the separate incentive pot.
+		// Emits `ValidatorIncentivePaid` event inside `transfer_validator_incentive`.
+		if let Some(incentive) = Self::calculate_validator_incentive_for_page(
+			era,
+			&stash,
+			page_stake_part,
+			&era_reward_points,
+		) {
+			Self::transfer_validator_incentive(era, &stash, incentive);
+		}
+
+		// Determine whether to use dap payout or legacy path.
+		let use_dap_payout =
+			DisableMintingGuard::<T>::get().is_some_and(|guard_era| era >= guard_era);
+
+		let nominator_payout_count: u32 = if use_dap_payout {
+			Self::payout_from_provider(
+				era,
+				&stash,
+				validator_staker_payout_for_page,
+				&exposure,
+				overview_own,
+				reward_split.nominator_payout,
+			)
+		} else {
+			Self::payout_legacy_mint(
+				era,
+				&stash,
+				validator_staker_payout_for_page,
+				&exposure,
+				overview_own,
+				reward_split.nominator_payout,
+			)
+		};
+
+		debug_assert!(nominator_payout_count <= T::MaxExposurePageSize::get());
+
+		Ok(Some(T::WeightInfo::payout_stakers_alive_staked(nominator_payout_count)).into())
+	}
+
+	/// Payout stakers from an era reward pot (transfer-based, no minting).
+	fn payout_from_provider(
+		era: EraIndex,
+		stash: &T::AccountId,
+		validator_payout: BalanceOf<T>,
+		exposure: &crate::PagedExposure<T::AccountId, BalanceOf<T>>,
+		overview_own: BalanceOf<T>,
+		total_nominator_payout: BalanceOf<T>,
+	) -> u32 {
+		let mut nominator_payout_count: u32 = 0;
+
+		if let Some((amount, dest)) = Self::make_payout_from_provider(era, stash, validator_payout)
 		{
-			Self::deposit_event(Event::<T>::Rewarded { stash, dest, amount: imbalance.peek() });
+			Self::deposit_event(Event::<T>::Rewarded { stash: stash.clone(), dest, amount });
+		}
+
+		let total_nominator_stake = exposure.total().saturating_sub(overview_own);
+		for nominator in exposure.others().iter() {
+			let nominator_exposure_part =
+				Perbill::from_rational(nominator.value, total_nominator_stake);
+			let nominator_reward: BalanceOf<T> =
+				nominator_exposure_part.mul_floor(total_nominator_payout);
+
+			if let Some((amount, dest)) =
+				Self::make_payout_from_provider(era, &nominator.who, nominator_reward)
+			{
+				nominator_payout_count.saturating_inc();
+				Self::deposit_event(Event::<T>::Rewarded {
+					stash: nominator.who.clone(),
+					dest,
+					amount,
+				});
+			}
+		}
+
+		nominator_payout_count
+	}
+
+	/// Legacy mint-based payout for pre-upgrade eras.
+	fn payout_legacy_mint(
+		era: EraIndex,
+		stash: &T::AccountId,
+		validator_payout: BalanceOf<T>,
+		exposure: &crate::PagedExposure<T::AccountId, BalanceOf<T>>,
+		overview_own: BalanceOf<T>,
+		total_nominator_payout: BalanceOf<T>,
+	) -> u32 {
+		let mut nominator_payout_count: u32 = 0;
+		let mut total_imbalance = PositiveImbalanceOf::<T>::zero();
+
+		if let Some((imbalance, dest)) = Self::make_payout_legacy(era, stash, validator_payout) {
+			Self::deposit_event(Event::<T>::Rewarded {
+				stash: stash.clone(),
+				dest,
+				amount: imbalance.peek(),
+			});
 			total_imbalance.subsume(imbalance);
 		}
 
-		// Track the number of payout ops to nominators. Note:
-		// `WeightInfo::payout_stakers_alive_staked` always assumes at least a validator is paid
-		// out, so we do not need to count their payout op.
-		let mut nominator_payout_count: u32 = 0;
-
-		// Lets now calculate how this is split to the nominators.
-		// Reward only the clipped exposures. Note this is not necessarily sorted.
+		let total_nominator_stake = exposure.total().saturating_sub(overview_own);
 		for nominator in exposure.others().iter() {
-			let nominator_exposure_part = Perbill::from_rational(nominator.value, exposure.total());
-
+			let nominator_exposure_part =
+				Perbill::from_rational(nominator.value, total_nominator_stake);
 			let nominator_reward: BalanceOf<T> =
-				nominator_exposure_part * validator_leftover_payout;
-			// We can now make nominator payout:
-			if let Some((imbalance, dest)) = Self::make_payout(&nominator.who, nominator_reward) {
-				// Note: this logic does not count payouts for `RewardDestination::None`.
-				nominator_payout_count += 1;
-				let e = Event::<T>::Rewarded {
+				nominator_exposure_part.mul_floor(total_nominator_payout);
+
+			if let Some((imbalance, dest)) =
+				Self::make_payout_legacy(era, &nominator.who, nominator_reward)
+			{
+				nominator_payout_count.saturating_inc();
+				Self::deposit_event(Event::<T>::Rewarded {
 					stash: nominator.who.clone(),
 					dest,
 					amount: imbalance.peek(),
-				};
-				Self::deposit_event(e);
+				});
 				total_imbalance.subsume(imbalance);
 			}
 		}
 
 		T::Reward::on_unbalanced(total_imbalance);
-		debug_assert!(nominator_payout_count <= T::MaxExposurePageSize::get());
+		nominator_payout_count
+	}
 
-		Ok(Some(T::WeightInfo::payout_stakers_alive_staked(nominator_payout_count)).into())
+	/// Determine the payout account from a reward destination.
+	fn payout_account_for_dest(
+		stash: &T::AccountId,
+		dest: &RewardDestination<T::AccountId>,
+	) -> Option<T::AccountId> {
+		match dest {
+			RewardDestination::Stash | RewardDestination::Staked => Some(stash.clone()),
+			RewardDestination::Account(ref dest_account) => Some(dest_account.clone()),
+			RewardDestination::None => None,
+			#[allow(deprecated)]
+			RewardDestination::Controller => Self::bonded(stash),
+		}
+	}
+
+	/// Make a payment to a staker from an era reward pot (transfer, not mint).
+	fn make_payout_from_provider(
+		era: EraIndex,
+		stash: &T::AccountId,
+		amount: BalanceOf<T>,
+	) -> Option<(BalanceOf<T>, RewardDestination<T::AccountId>)> {
+		if amount.is_zero() {
+			return None;
+		}
+
+		let dest = match Self::payee(Stash(stash.clone())) {
+			Some(d) => d,
+			None => {
+				Self::deposit_event(Event::<T>::Unexpected(UnexpectedKind::MissingPayee {
+					era,
+					stash: stash.clone(),
+				}));
+				return None;
+			},
+		};
+
+		let payout_account = Self::payout_account_for_dest(stash, &dest)?;
+
+		let staker_rewards_pot =
+			T::RewardPots::pot_account(RewardPot::Era(era, RewardKind::StakerRewards));
+		if let Err(e) = T::Currency::transfer(
+			&staker_rewards_pot,
+			&payout_account,
+			amount,
+			Preservation::Expendable,
+		) {
+			log!(
+				error,
+				"Failed to transfer reward from pot for era {:?}, stash {:?}: {:?}",
+				era,
+				stash,
+				e
+			);
+			return None;
+		}
+
+		// For Staked destination, update ledger.
+		if matches!(dest, RewardDestination::Staked) {
+			if let Ok(mut ledger) = Self::ledger(Stash(stash.clone())) {
+				ledger.active += amount;
+				ledger.total += amount;
+				let _ = ledger
+					.update()
+					.defensive_proof("ledger fetched from storage, so it exists; qed.");
+			}
+		}
+
+		Some((amount, dest))
+	}
+
+	/// Legacy: make a payment to a staker by minting new tokens.
+	fn make_payout_legacy(
+		era: EraIndex,
+		stash: &T::AccountId,
+		amount: BalanceOf<T>,
+	) -> Option<(PositiveImbalanceOf<T>, RewardDestination<T::AccountId>)> {
+		if amount.is_zero() {
+			return None;
+		}
+		let dest = match Self::payee(StakingAccount::Stash(stash.clone())) {
+			Some(d) => d,
+			None => {
+				Self::deposit_event(Event::<T>::Unexpected(UnexpectedKind::MissingPayee {
+					era,
+					stash: stash.clone(),
+				}));
+				return None;
+			},
+		};
+
+		let maybe_imbalance = match dest {
+			RewardDestination::Stash => asset::mint_into_existing::<T>(stash, amount),
+			RewardDestination::Staked => Self::ledger(Stash(stash.clone()))
+				.and_then(|mut ledger| {
+					ledger.active += amount;
+					ledger.total += amount;
+					let r = asset::mint_into_existing::<T>(stash, amount);
+					let _ = ledger
+						.update()
+						.defensive_proof("ledger fetched from storage, so it exists; qed.");
+					Ok(r)
+				})
+				.unwrap_or_default(),
+			RewardDestination::Account(ref dest_account) => {
+				Some(asset::mint_creating::<T>(dest_account, amount))
+			},
+			RewardDestination::None => None,
+			#[allow(deprecated)]
+			RewardDestination::Controller => Self::bonded(stash).map(|controller| {
+				defensive!("Paying out controller as reward destination which is deprecated.");
+				asset::mint_creating::<T>(&controller, amount)
+			}),
+		};
+		maybe_imbalance.map(|imbalance| (imbalance, dest))
+	}
+
+	/// Calculate the validator incentive amount for a single page.
+	///
+	/// Computes the validator's slice of the era incentive budget for one payout page:
+	/// `share × budget × page_stake_part`.
+	///
+	/// The share formula is the weighted-points share
+	/// `(weight_stash · ep_stash) / Σ_v(weight_v · ep_v)`, with the denominator read from
+	/// [`ErasSumWeightedPoints`]. Pre-cutoff eras instead use the legacy stake-only share
+	/// `weight_stash / Σ weight`; see [`Eras::uses_weighted_points`] for which eras fall on
+	/// which side and why.
+	///
+	/// Returns `None` if the validator has no incentive weight, no era points, or the
+	/// computed amount rounds to zero.
+	fn calculate_validator_incentive_for_page(
+		era: EraIndex,
+		stash: &T::AccountId,
+		page_stake_part: Perbill,
+		era_reward_points: &EraRewardPoints<T>,
+	) -> Option<BalanceOf<T>> {
+		let era_incentive_budget = Eras::<T>::get_validator_incentive_budget(era);
+		if era_incentive_budget.is_zero() {
+			return None;
+		}
+
+		let validator_weight = match ErasValidatorIncentiveWeight::<T>::get(era, stash) {
+			// No incentive weight (e.g. own-stake was zero at election) means no share.
+			Some(w) if !w.is_zero() => w,
+			_ => return None,
+		};
+
+		// Branch on the cutoff: legacy formula for eras whose denominator was never
+		// maintained, new weighted-points formula otherwise.
+		let share_part = if Eras::<T>::uses_weighted_points(era) {
+			// This validator has non-zero weight (checked above) and reached this point only
+			// with non-zero reward points (gated by the caller), so it must have contributed
+			// to the denominator. A zero denominator with a live budget is therefore a storage
+			// inconsistency and is surfaced rather than silently paying nothing.
+			let sum_weighted_points = ErasSumWeightedPoints::<T>::get(era);
+			if sum_weighted_points.is_zero() {
+				log!(warn, "Sum of weighted points is zero but budget exists for era {}", era);
+				Self::deposit_event(Event::<T>::Unexpected(
+					UnexpectedKind::ValidatorIncentiveWeightMismatch { era },
+				));
+				return None;
+			}
+			let validator_points: RewardPoint =
+				era_reward_points.individual.get(stash).copied().unwrap_or(0);
+			let numerator = validator_weight.saturating_mul(BalanceOf::<T>::from(validator_points));
+			Perbill::from_rational(numerator, sum_weighted_points)
+		} else {
+			// Legacy stake-only share, denominated by the total incentive weight across all
+			// elected validators. A zero denominator with a non-zero budget is a storage
+			// inconsistency, so it is surfaced rather than silently paying nothing.
+			let total_weight = ErasSumValidatorIncentiveWeight::<T>::get(era);
+			if total_weight.is_zero() {
+				log!(
+					warn,
+					"Total validator incentive weight is zero but budget exists for era {}",
+					era
+				);
+				Self::deposit_event(Event::<T>::Unexpected(
+					UnexpectedKind::ValidatorIncentiveWeightMismatch { era },
+				));
+				return None;
+			}
+			Perbill::from_rational(validator_weight, total_weight)
+		};
+
+		if share_part.is_zero() {
+			return None;
+		}
+
+		let validator_total_incentive = share_part.mul_floor(era_incentive_budget);
+		let validator_incentive_for_page = page_stake_part.mul_floor(validator_total_incentive);
+
+		if validator_incentive_for_page.is_zero() {
+			return None;
+		}
+
+		Some(validator_incentive_for_page)
+	}
+
+	/// Transfer validator incentive from era pot to the validator's payout account.
+	///
+	/// This is a direct liquid transfer. Future PRs may introduce vesting via a trait.
+	fn transfer_validator_incentive(era: EraIndex, stash: &T::AccountId, amount: BalanceOf<T>) {
+		let Some(dest) = Self::payee(Stash(stash.clone())) else {
+			Self::deposit_event(Event::<T>::Unexpected(UnexpectedKind::MissingPayee {
+				era,
+				stash: stash.clone(),
+			}));
+			return;
+		};
+		let Some(payout_account) = Self::payout_account_for_dest(stash, &dest) else {
+			// Destination is `None`; intentional opt-out.
+			return;
+		};
+
+		let incentive_pot = T::RewardPots::pot_account(crate::RewardPot::Era(
+			era,
+			crate::RewardKind::ValidatorSelfStake,
+		));
+
+		match T::Currency::transfer(
+			&incentive_pot,
+			&payout_account,
+			amount,
+			Preservation::Expendable,
+		) {
+			Ok(_) => {
+				Self::deposit_event(Event::<T>::ValidatorIncentivePaid {
+					era,
+					validator_stash: stash.clone(),
+					dest,
+					amount,
+				});
+			},
+			Err(e) => {
+				log!(warn, "Failed to transfer liquid incentive: {:?}", e);
+				Self::deposit_event(Event::<T>::Unexpected(
+					UnexpectedKind::ValidatorIncentiveTransferFailed { era },
+				));
+				defensive!("Validator incentive liquid transfer failed");
+			},
+		}
 	}
 
 	/// Chill a stash account.
@@ -411,55 +816,14 @@ impl<T: Config> Pallet<T> {
 		}
 	}
 
-	/// Actually make a payment to a staker. This uses the currency's reward function
-	/// to pay the right payee for the given staker account.
-	fn make_payout(
-		stash: &T::AccountId,
-		amount: BalanceOf<T>,
-	) -> Option<(PositiveImbalanceOf<T>, RewardDestination<T::AccountId>)> {
-		// noop if amount is zero
-		if amount.is_zero() {
-			return None
-		}
-		let dest = Self::payee(StakingAccount::Stash(stash.clone()))?;
-
-		let maybe_imbalance = match dest {
-			RewardDestination::Stash => asset::mint_into_existing::<T>(stash, amount),
-			RewardDestination::Staked => Self::ledger(Stash(stash.clone()))
-				.and_then(|mut ledger| {
-					ledger.active += amount;
-					ledger.total += amount;
-					let r = asset::mint_into_existing::<T>(stash, amount);
-
-					let _ = ledger
-						.update()
-						.defensive_proof("ledger fetched from storage, so it exists; qed.");
-
-					Ok(r)
-				})
-				.unwrap_or_default(),
-			RewardDestination::Account(ref dest_account) =>
-				Some(asset::mint_creating::<T>(&dest_account, amount)),
-			RewardDestination::None => None,
-			#[allow(deprecated)]
-			RewardDestination::Controller => Self::bonded(stash)
-					.map(|controller| {
-						defensive!("Paying out controller as reward destination which is deprecated and should be migrated.");
-						// This should never happen once payees with a `Controller` variant have been migrated.
-						// But if it does, just pay the controller account.
-						asset::mint_creating::<T>(&controller, amount)
-		}),
-		};
-		maybe_imbalance.map(|imbalance| (imbalance, dest))
-	}
-
 	/// Remove all associated data of a stash account from the staking system.
 	///
 	/// Assumes storage is upgraded before calling.
 	///
 	/// This is called:
 	/// - after a `withdraw_unbonded()` call that frees all of a stash's bonded balance.
-	/// - through `reap_stash()` if the balance has fallen to zero (through slashing).
+	/// - through `reap_stash()` if the balance has fallen below the existential deposit (through
+	///   slashing or full unbond).
 	pub(crate) fn kill_stash(stash: &T::AccountId) -> DispatchResult {
 		// removes controller from `Bonded` and staking ledger from `Ledger`, as well as reward
 		// setting of the stash in `Payee`.
@@ -468,12 +832,50 @@ impl<T: Config> Pallet<T> {
 		Self::do_remove_validator(&stash);
 		Self::do_remove_nominator(&stash);
 
+		// Clean up validator history tracking.
+		LastValidatorEra::<T>::remove(&stash);
+
 		Ok(())
 	}
 
 	#[cfg(test)]
 	pub(crate) fn reward_by_ids(validators_points: impl IntoIterator<Item = (T::AccountId, u32)>) {
-		Eras::<T>::reward_active_era(validators_points)
+		Eras::<T>::reward_active_era(ServiceKind::RelayConsensus, validators_points)
+	}
+
+	/// Credit `points` earned for `service`, a service other than relay chain consensus, to the
+	/// active era.
+	///
+	/// Accounts not exposed in the active era are dropped, since their points would count in the
+	/// era's total without a claimable share. Without an active era nothing is credited and no
+	/// event is emitted. An account listed more than once is credited for every entry.
+	/// [`ServiceKind::RelayConsensus`] is refused: those points arrive with the relay
+	/// chain session report.
+	pub(crate) fn reward_service_points(
+		service: ServiceKind,
+		points: impl IntoIterator<Item = (T::AccountId, RewardPoint)>,
+	) {
+		if service == ServiceKind::RelayConsensus {
+			defensive!("relay consensus points come only from the relay chain session report");
+			return;
+		}
+		let Some(era) = ActiveEra::<T>::get().map(|active| active.index) else {
+			log!(warn, "no active era, dropping {:?} points", service);
+			return;
+		};
+		let (exposed, dropped): (Vec<_>, Vec<_>) = points
+			.into_iter()
+			.partition(|(who, _)| Eras::<T>::was_validator_exposed(era, who));
+		let credited = exposed.len() as u32;
+		if credited > 0 {
+			Eras::<T>::reward_active_era(service, exposed);
+		}
+		Self::deposit_event(Event::<T>::ServicePointsCredited {
+			service,
+			era,
+			credited,
+			dropped: dropped.len() as u32,
+		});
 	}
 
 	/// Helper to set a new `ForceEra` mode.
@@ -552,7 +954,7 @@ impl<T: Config> Pallet<T> {
 			// if voter weight is zero, do not consider this voter for the snapshot.
 			if voter_weight.is_zero() {
 				log!(debug, "voter's active balance is 0. skip this voter.");
-				continue
+				continue;
 			}
 
 			if let Some(Nominations { targets, .. }) = <Nominators<T>>::get(&voter) {
@@ -567,7 +969,7 @@ impl<T: Config> Pallet<T> {
 						Self::deposit_event(Event::<T>::SnapshotVotersSizeExceeded {
 							size: voters_size_tracker.size as u32,
 						});
-						break
+						break;
 					}
 
 					all_voters.push(voter);
@@ -593,7 +995,7 @@ impl<T: Config> Pallet<T> {
 					Self::deposit_event(Event::<T>::SnapshotVotersSizeExceeded {
 						size: voters_size_tracker.size as u32,
 					});
-					break
+					break;
 				}
 				all_voters.push(self_vote);
 				validators_taken.saturating_inc();
@@ -655,7 +1057,7 @@ impl<T: Config> Pallet<T> {
 				Self::deposit_event(Event::<T>::SnapshotTargetsSizeExceeded {
 					size: targets_size_tracker.size as u32,
 				});
-				break
+				break;
 			}
 
 			if Validators::<T>::contains_key(&target) {
@@ -663,7 +1065,7 @@ impl<T: Config> Pallet<T> {
 			}
 		}
 
-		log!(info, "[bounds {:?}] generated {} npos targets", bounds, all_targets.len());
+		log!(debug, "[bounds {:?}] generated {} npos targets", bounds, all_targets.len());
 
 		all_targets
 	}
@@ -683,11 +1085,6 @@ impl<T: Config> Pallet<T> {
 				.defensive_unwrap_or_default();
 		}
 		Nominators::<T>::insert(who, nominations);
-
-		debug_assert_eq!(
-			Nominators::<T>::count() + Validators::<T>::count(),
-			T::VoterList::count()
-		);
 	}
 
 	/// This function will remove a nominator from the `Nominators` storage map,
@@ -707,11 +1104,6 @@ impl<T: Config> Pallet<T> {
 			false
 		};
 
-		debug_assert_eq!(
-			Nominators::<T>::count() + Validators::<T>::count(),
-			T::VoterList::count()
-		);
-
 		outcome
 	}
 
@@ -728,11 +1120,6 @@ impl<T: Config> Pallet<T> {
 			let _ = T::VoterList::on_insert(who.clone(), Self::weight_of(who));
 		}
 		Validators::<T>::insert(who, prefs);
-
-		debug_assert_eq!(
-			Nominators::<T>::count() + Validators::<T>::count(),
-			T::VoterList::count()
-		);
 	}
 
 	/// This function will remove a validator from the `Validators` storage map.
@@ -746,15 +1133,11 @@ impl<T: Config> Pallet<T> {
 		let outcome = if Validators::<T>::contains_key(who) {
 			Validators::<T>::remove(who);
 			let _ = T::VoterList::on_remove(who);
+			LastValidatorEra::<T>::insert(who, Rotator::<T>::planned_era());
 			true
 		} else {
 			false
 		};
-
-		debug_assert_eq!(
-			Nominators::<T>::count() + Validators::<T>::count(),
-			T::VoterList::count()
-		);
 
 		outcome
 	}
@@ -854,7 +1237,7 @@ impl<T: Config> Pallet<T> {
 		// dec provider
 		let _ = frame_system::Pallet::<T>::dec_providers(&stash)?;
 
-		return Ok(())
+		return Ok(());
 	}
 }
 
@@ -923,11 +1306,13 @@ impl<T: Config> ElectionDataProvider for Pallet<T> {
 
 		log!(
 			debug,
-			"[page {}, (next) status {:?}, bounds {:?}] generated {} npos voters",
+			"[page {}, (next) status {:?}, bounds {:?}] generated {} npos voters [first: {:?}, last: {:?}]",
 			page,
 			status,
 			bounds,
 			voters.len(),
+			voters.first().map(|(x, y, _)| (x, y)),
+			voters.last().map(|(x, y, _)| (x, y)),
 		);
 
 		match status {
@@ -958,10 +1343,8 @@ impl<T: Config> ElectionDataProvider for Pallet<T> {
 		}
 
 		let targets = Self::get_npos_targets(bounds);
-		// We can't handle this case yet -- return an error. WIP to improve handling this case in
-		// <https://github.com/paritytech/substrate/pull/13195>.
 		if bounds.exhausted(None, CountBound(targets.len() as u32).into()) {
-			return Err("Target snapshot too big")
+			return Err("Target snapshot too big");
 		}
 
 		debug_assert!(!bounds.slice_exhausted(&targets));
@@ -1056,6 +1439,16 @@ impl<T: Config> ElectionDataProvider for Pallet<T> {
 	}
 }
 
+impl<T: Config> sp_staking::RewardPoints<T::AccountId> for Pallet<T> {
+	fn reward(service: ServiceKind, points: Vec<(T::AccountId, RewardPoint)>) {
+		Self::reward_service_points(service, points);
+	}
+
+	fn weight(entries: u32) -> Weight {
+		T::WeightInfo::reward_service_points(entries)
+	}
+}
+
 impl<T: Config> rc_client::AHStakingInterface for Pallet<T> {
 	type AccountId = T::AccountId;
 	type MaxValidatorSet = T::MaxValidatorSet;
@@ -1068,9 +1461,8 @@ impl<T: Config> rc_client::AHStakingInterface for Pallet<T> {
 	/// 3. Activate Next Era: When we receive an activation timestamp in the session report, it
 	/// implies a new validator set has been applied, and we must increment the active era to keep
 	/// the systems in sync.
-	fn on_relay_session_report(report: rc_client::SessionReport<Self::AccountId>) {
-		log!(debug, "session report received: {}", report,);
-		let consumed_weight = T::WeightInfo::rc_on_session_report();
+	fn on_relay_session_report(report: rc_client::SessionReport<Self::AccountId>) -> Weight {
+		log!(debug, "Received session report: {}", report,);
 
 		let rc_client::SessionReport {
 			end_index,
@@ -1080,26 +1472,47 @@ impl<T: Config> rc_client::AHStakingInterface for Pallet<T> {
 		} = report;
 		debug_assert!(!leftover);
 
-		Eras::<T>::reward_active_era(validator_points.into_iter());
-		session_rotation::Rotator::<T>::end_session(end_index, activation_timestamp);
-		// NOTE: we might want to either return these weights so that they are registered in the
-		// rc-client pallet, or directly benchmarked there, such that we can use them in the
-		// "pre-dispatch" fashion. That said, since these are all `Mandatory` weights, it doesn't
-		// make that big of a difference.
-		Self::register_weight(consumed_weight);
+		let validator_count = validator_points.len() as u32;
+		// note: weight for `reward_active_era` is taken care of inside `end_session`
+		Eras::<T>::reward_active_era(ServiceKind::RelayConsensus, validator_points.into_iter());
+		session_rotation::Rotator::<T>::end_session(
+			end_index,
+			activation_timestamp,
+			validator_count,
+		)
 	}
 
+	fn weigh_on_relay_session_report(report: &rc_client::SessionReport<Self::AccountId>) -> Weight {
+		let era_start = if report.activation_timestamp.is_some() && !report.leftover {
+			session_rotation::Rotator::<T>::notify_era_start_max_weight()
+		} else {
+			Weight::zero()
+		};
+		T::WeightInfo::rc_on_session_report(report.validator_points.len() as u32)
+			.saturating_add(era_start)
+	}
+
+	/// Accepts offences only if they are from era `active_era - (SlashDeferDuration - 1)` or newer.
+	///
+	/// Slashes for offences are applied `SlashDeferDuration` eras after the offence occurred.
+	/// Accepting offences older than this range would not leave enough time for slashes to be
+	/// applied.
+	///
+	/// Note: The validator set report that we send to the relay chain contains the pruning
+	/// information for a relay chain, but we conservatively keep some extra sessions, so it is
+	/// possible that an offence report is created for a session between SlashDeferDuration and
+	/// BondingDuration eras before the active era. But they will be dropped here.
 	fn on_new_offences(
 		slash_session: SessionIndex,
 		offences: Vec<rc_client::Offence<T::AccountId>>,
-	) {
+	) -> Weight {
 		log!(debug, "🦹 on_new_offences: {:?}", offences);
-		let consumed_weight = T::WeightInfo::rc_on_offence(offences.len() as u32);
+		let weight = T::WeightInfo::rc_on_offence(offences.len() as u32);
 
 		// Find the era to which offence belongs.
 		let Some(active_era) = ActiveEra::<T>::get() else {
 			log!(warn, "🦹 on_new_offences: no active era; ignoring offence");
-			return
+			return T::WeightInfo::rc_on_offence(0);
 		};
 
 		let active_era_start_session = Rotator::<T>::active_era_start_session_index();
@@ -1120,22 +1533,39 @@ impl<T: Config> rc_client::AHStakingInterface for Pallet<T> {
 					// defensive: this implies offence is for a discarded era, and should already be
 					// filtered out.
 					log!(warn, "🦹 on_offence: no era found for slash_session; ignoring offence");
-					return
+					return T::WeightInfo::rc_on_offence(0);
 				},
 			}
 		};
 
-		let invulnerables = Invulnerables::<T>::get();
+		let oldest_reportable_offence_era = if T::SlashDeferDuration::get() == 0 {
+			// this implies that slashes are applied immediately, so we can accept any offence up to
+			// bonding duration old.
+			// Align with the SlashDeferDuration > 0 branch: accept offences from at most
+			// BondingDuration - 1 distinct eras, ensuring the count fits within the
+			// OffenceQueueEras bound.
+			active_era.index.saturating_sub(T::BondingDuration::get().saturating_sub(2))
+		} else {
+			// slashes are deffered, so we only accept offences that are not older than the
+			// defferal duration.
+			active_era.index.saturating_sub(T::SlashDeferDuration::get().saturating_sub(1))
+		};
 
 		for o in offences {
 			let slash_fraction = o.slash_fraction;
 			let validator: <T as frame_system::Config>::AccountId = o.offender.into();
-			// Skip if the validator is invulnerable.
-			if invulnerables.contains(&validator) {
-				log!(debug, "🦹 on_offence: {:?} is invulnerable; ignoring offence", validator);
-				continue
-			}
 
+			// ignore offence if too old to report.
+			if offence_era < oldest_reportable_offence_era {
+				log!(warn, "🦹 on_new_offences: offence era {:?} too old; Can only accept offences from era {:?} or newer", offence_era, oldest_reportable_offence_era);
+				Self::deposit_event(Event::<T>::OffenceTooOld {
+					validator: validator.clone(),
+					fraction: slash_fraction,
+					offence_era,
+				});
+				// will emit an event for each validator in the report.
+				continue;
+			}
 			let Some(exposure_overview) = <ErasStakersOverview<T>>::get(&offence_era, &validator)
 			else {
 				// defensive: this implies offence is for a discarded era, and should already be
@@ -1224,7 +1654,7 @@ impl<T: Config> rc_client::AHStakingInterface for Pallet<T> {
 							)
 						});
 					} else {
-						let mut eras = BoundedVec::default();
+						let mut eras = WeakBoundedVec::default();
 						log!(debug, "🦹 inserting offence era {} into empty queue", offence_era);
 						let _ = eras
 							.try_push(offence_era)
@@ -1251,7 +1681,19 @@ impl<T: Config> rc_client::AHStakingInterface for Pallet<T> {
 			}
 		}
 
-		Self::register_weight(consumed_weight);
+		weight
+	}
+
+	fn weigh_on_new_offences(offence_count: u32) -> Weight {
+		T::WeightInfo::rc_on_offence(offence_count)
+	}
+
+	fn active_era_start_session_index() -> SessionIndex {
+		Rotator::<T>::active_era_start_session_index()
+	}
+
+	fn is_validator(who: &Self::AccountId) -> bool {
+		Validators::<T>::contains_key(who)
 	}
 }
 
@@ -1260,12 +1702,20 @@ impl<T: Config> ScoreProvider<T::AccountId> for Pallet<T> {
 
 	fn score(who: &T::AccountId) -> Option<Self::Score> {
 		Self::ledger(Stash(who.clone()))
-			.map(|l| l.active)
+			.ok()
+			.and_then(|l| {
+				if Nominators::<T>::contains_key(&l.stash) ||
+					Validators::<T>::contains_key(&l.stash)
+				{
+					Some(l.active)
+				} else {
+					None
+				}
+			})
 			.map(|a| {
 				let issuance = asset::total_issuance::<T>();
 				T::CurrencyToVote::to_vote(a, issuance)
 			})
-			.ok()
 	}
 
 	#[cfg(feature = "runtime-benchmarks")]
@@ -1281,6 +1731,9 @@ impl<T: Config> ScoreProvider<T::AccountId> for Pallet<T> {
 
 		<Ledger<T>>::insert(who, ledger);
 		<Bonded<T>>::insert(who, who);
+		// we also need to appoint this staker to be validator or nominator, such that their score
+		// is actually there. Note that `fn score` above checks the role.
+		<Validators<T>>::insert(who, ValidatorPrefs::default());
 
 		// also, we play a trick to make sure that a issuance based-`CurrencyToVote` behaves well:
 		// This will make sure that total issuance is zero, thus the currency to vote will be a 1-1
@@ -1294,7 +1747,7 @@ impl<T: Config> ScoreProvider<T::AccountId> for Pallet<T> {
 
 /// A simple sorted list implementation that does not require any additional pallets. Note, this
 /// does not provide validators in sorted order. If you desire nominators in a sorted order take
-/// a look at [`pallet-bags-list`].
+/// a look at `pallet-bags-list`.
 pub struct UseValidatorsMap<T>(core::marker::PhantomData<T>);
 impl<T: Config> SortedListProvider<T::AccountId> for UseValidatorsMap<T> {
 	type Score = BalanceOf<T>;
@@ -1362,7 +1815,7 @@ impl<T: Config> SortedListProvider<T::AccountId> for UseValidatorsMap<T> {
 
 /// A simple voter list implementation that does not require any additional pallets. Note, this
 /// does not provided nominators in sorted ordered. If you desire nominators in a sorted order take
-/// a look at [`pallet-bags-list].
+/// a look at `pallet-bags-list`.
 pub struct UseNominatorsAndValidatorsMap<T>(core::marker::PhantomData<T>);
 impl<T: Config> SortedListProvider<T::AccountId> for UseNominatorsAndValidatorsMap<T> {
 	type Error = ();
@@ -1462,12 +1915,39 @@ impl<T: Config> StakingInterface for Pallet<T> {
 			.map_err(|e| e.into())
 	}
 
+	/// Returns the bonding duration for validators.
+	///
+	/// Validators always need to wait the full [`Config::BondingDuration`] before withdrawing
+	/// unbonded funds, as they may be subject to slashing for offences reported during this period.
 	fn bonding_duration() -> EraIndex {
 		T::BondingDuration::get()
 	}
 
+	/// Returns the bonding duration for pure nominators.
+	///
+	/// This returns the *potential* fast unbonding duration that pure nominators can use:
+	/// - When [`AreNominatorsSlashable`] is `true`, returns full [`Config::BondingDuration`]
+	/// - When [`AreNominatorsSlashable`] is `false`, returns
+	///   [`Config::NominatorFastUnbondDuration`]
+	///
+	/// **Important**: The actual unbonding duration for a specific account is determined in
+	/// `unbond()` based on validator history (see [`LastValidatorEra`]):
+	/// - Validators always use full [`Config::BondingDuration`]
+	/// - Nominators who were validators in recent eras (within [`Config::BondingDuration`]) use
+	///   full [`Config::BondingDuration`] to ensure they can be slashed for past offences
+	/// - Pure nominators use the value returned by this function
+	fn nominator_bonding_duration() -> EraIndex {
+		if AreNominatorsSlashable::<T>::get() {
+			T::BondingDuration::get()
+		} else {
+			T::NominatorFastUnbondDuration::get()
+		}
+	}
+
 	fn current_era() -> EraIndex {
-		CurrentEra::<T>::get().unwrap_or(Zero::zero())
+		// Named current_era for legacy interface compatibility, but returns active_era.
+		// Active era should be used for all non-election staking logic.
+		Rotator::<T>::active_era()
 	}
 
 	fn stake(who: &Self::AccountId) -> Result<Stake<BalanceOf<T>>, DispatchError> {
@@ -1561,7 +2041,7 @@ impl<T: Config> StakingInterface for Pallet<T> {
 		who: &Self::AccountId,
 	) -> Result<sp_staking::StakerStatus<Self::AccountId>, DispatchError> {
 		if !StakingLedger::<T>::is_bonded(StakingAccount::Stash(who.clone())) {
-			return Err(Error::<T>::NotStash.into())
+			return Err(Error::<T>::NotStash.into());
 		}
 
 		let is_validator = Validators::<T>::contains_key(&who);
@@ -1612,12 +2092,16 @@ impl<T: Config> StakingInterface for Pallet<T> {
 			Eras::<T>::upsert_exposure(*current_era, stash, exposure);
 		}
 
-		fn set_current_era(era: EraIndex) {
-			CurrentEra::<T>::put(era);
-		}
-
 		fn max_exposure_page_size() -> Page {
 			T::MaxExposurePageSize::get()
+		}
+	}
+
+	sp_staking::std_or_benchmarks_enabled! {
+		fn set_era(era: EraIndex) {
+			ActiveEra::<T>::put(crate::ActiveEraInfo { index: era, start: None });
+			// Simulate prod behaviour where current era is always ahead of active era by 1.
+			CurrentEra::<T>::put(era.saturating_add(1));
 		}
 	}
 }
@@ -1638,7 +2122,7 @@ impl<T: Config> sp_staking::StakingUnchecked for Pallet<T> {
 		payee: &Self::AccountId,
 	) -> DispatchResult {
 		if StakingLedger::<T>::is_bonded(StakingAccount::Stash(keyless_who.clone())) {
-			return Err(Error::<T>::AlreadyBonded.into())
+			return Err(Error::<T>::AlreadyBonded.into());
 		}
 
 		// check if payee not same as who.
@@ -1669,6 +2153,12 @@ impl<T: Config> sp_staking::StakingUnchecked for Pallet<T> {
 #[cfg(any(test, feature = "try-runtime"))]
 impl<T: Config> Pallet<T> {
 	pub(crate) fn do_try_state(_now: BlockNumberFor<T>) -> Result<(), TryRuntimeError> {
+		// If the pallet is not initialized (both ActiveEra and CurrentEra are None),
+		// there's nothing to check, so return early.
+		if ActiveEra::<T>::get().is_none() && CurrentEra::<T>::get().is_none() {
+			return Ok(());
+		}
+
 		session_rotation::Rotator::<T>::do_try_state()?;
 		session_rotation::Eras::<T>::do_try_state()?;
 
@@ -1682,7 +2172,50 @@ impl<T: Config> Pallet<T> {
 		Self::check_payees()?;
 		Self::check_paged_exposures()?;
 		Self::check_count()?;
+		Self::check_slash_health()?;
+		Self::check_reward_mode_consistency()?;
 
+		Ok(())
+	}
+
+	/// Checks consistency of the reward mode configuration and storage.
+	///
+	/// - If `DisableMintingGuard` is set, `DisableMinting` must be `true` (irreversible).
+	/// - In non-minting mode, all eras >= guard within `HistoryDepth` should have pots.
+	fn check_reward_mode_consistency() -> Result<(), TryRuntimeError> {
+		// If the guard is set, DisableMinting must be true. Catching "switched back" misconfig.
+		if DisableMintingGuard::<T>::get().is_some() {
+			ensure!(
+				T::DisableMinting::get(),
+				"DisableMintingGuard is set but DisableMinting is false. \
+				 Switching from non-minting back to legacy mode is not supported."
+			);
+		}
+
+		if T::DisableMinting::get() {
+			if let Some(guard_era) = DisableMintingGuard::<T>::get() {
+				let active_era = crate::session_rotation::Rotator::<T>::active_era();
+				let history_depth = T::HistoryDepth::get();
+				let oldest = active_era.saturating_sub(history_depth);
+				for era in oldest..active_era {
+					if era >= guard_era {
+						ensure!(
+							crate::reward::EraRewardManager::<T>::has_staker_rewards_pot(era),
+							"Era pot missing for guarded era. Rewards cannot be paid."
+						);
+					}
+				}
+			} else {
+				// TODO: convert to `ensure!` once deployed and the first era has been
+				// snapshotted. Before deployment this is expected (guard is set on first
+				// successful DAP snapshot in end_era_dap).
+				log!(
+					warn,
+					"DisableMinting=true but DisableMintingGuard is not set. \
+					 Expected only before the first era boundary after migration."
+				);
+			}
+		}
 		Ok(())
 	}
 
@@ -1715,9 +2248,11 @@ impl<T: Config> Pallet<T> {
 				// if stash == controller, it means that the ledger has migrated to
 				// post-controller. If no migration happened, we expect that the (stash,
 				// controller) pair has only one associated ledger.
+				{
 					if stash != controller {
 						count_double += 1;
-					},
+					}
+				},
 				(None, None) => {
 					count_none += 1;
 				},
@@ -1763,16 +2298,20 @@ impl<T: Config> Pallet<T> {
 	}
 
 	/// Invariants:
-	/// * Number of voters in `VoterList` match that of the number of Nominators and Validators in
-	/// the system (validator is both voter and target).
 	/// * Number of targets in `TargetList` matches the number of validators in the system.
 	/// * Current validator count is bounded by the election provider's max winners.
 	fn check_count() -> Result<(), TryRuntimeError> {
-		ensure!(
-			<T as Config>::VoterList::count() ==
-				Nominators::<T>::count() + Validators::<T>::count(),
-			"wrong external count"
+		// When the bags list is locked, nominators and validators may be temporarily
+		// missing from the voter set. If `PendingRebag` is enabled, it will later
+		// reconcile the mismatch.
+		crate::log!(
+			debug,
+			"VoterList count: {}, Nominators count: {}, Validators count: {}",
+			<T as Config>::VoterList::count(),
+			Nominators::<T>::count(),
+			Validators::<T>::count()
 		);
+
 		ensure!(
 			<T as Config>::TargetList::count() == Validators::<T>::count(),
 			"wrong external count"
@@ -1795,8 +2334,17 @@ impl<T: Config> Pallet<T> {
 	/// * For virtual stakers, locked funds should be zero and payee should be non-stash account.
 	/// * Staking ledger and bond are not corrupted.
 	fn check_ledgers() -> Result<(), TryRuntimeError> {
+		let mut chilled_undermin: Vec<T::AccountId> = Vec::new();
+		let mut chilled_total: u32 = 0;
+		let mut nominator_undermin: Vec<T::AccountId> = Vec::new();
+		let mut nominator_total: u32 = 0;
+		let mut validator_undermin: Vec<T::AccountId> = Vec::new();
+		let mut validator_total: u32 = 0;
+		let mut total_ledgers: u32 = 0;
+
 		Bonded::<T>::iter()
 			.map(|(stash, ctrl)| {
+				total_ledgers += 1;
 				// ensure locks consistency.
 				if VirtualStakers::<T>::contains_key(stash.clone()) {
 					ensure!(
@@ -1827,88 +2375,280 @@ impl<T: Config> Pallet<T> {
 						));
 					}
 				} else {
-					ensure!(
-						Self::inspect_bond_state(&stash) == Ok(LedgerIntegrityState::Ok),
-						"bond, ledger and/or staking hold inconsistent for a bonded stash."
-					);
+					let integrity = Self::inspect_bond_state(&stash);
+					if integrity != Ok(LedgerIntegrityState::Ok) {
+						// NOTE: not using defensive! since we test these cases and it panics them
+						log!(
+							error,
+							"defensive: bonded stash {:?} has inconsistent ledger state: {:?}",
+							stash,
+							integrity
+						);
+					}
 				}
 
-				// ensure ledger consistency.
-				Self::ensure_ledger_consistent(ctrl)
+				Self::ensure_ledger_consistent(&ctrl)?;
+				Self::collect_min_bond_violations(
+					&ctrl,
+					&mut chilled_undermin,
+					&mut chilled_total,
+					&mut nominator_undermin,
+					&mut nominator_total,
+					&mut validator_undermin,
+					&mut validator_total,
+				)?;
+				Ok(())
 			})
 			.collect::<Result<Vec<_>, _>>()?;
+
+		if chilled_total > 0 {
+			log!(
+				warn,
+				"{} chilled stashes (out of {} total ledgers) have less stake than minimum role bond ({:?}). Examples: {:?}",
+				chilled_total,
+				total_ledgers,
+				Self::min_chilled_bond(),
+				chilled_undermin,
+			);
+		}
+		if nominator_total > 0 {
+			log!(
+				warn,
+				"{} nominators (out of {} total ledgers) have less stake than minimum role bond ({:?}). Examples: {:?}",
+				nominator_total,
+				total_ledgers,
+				Self::min_nominator_bond(),
+				nominator_undermin,
+			);
+		}
+		if validator_total > 0 {
+			log!(
+				warn,
+				"{} validators (out of {} total ledgers) have less stake than minimum role bond ({:?}). Examples: {:?}",
+				validator_total,
+				total_ledgers,
+				Self::min_validator_bond(),
+				validator_undermin,
+			);
+		}
+
 		Ok(())
 	}
 
 	/// Invariants:
-	/// * For each paged era exposed validator, check if the exposure total is sane (exposure.total
-	/// = exposure.own + exposure.own).
-	/// * Paged exposures metadata (`ErasStakersOverview`) matches the paged exposures state.
+	/// Nothing to do if ActiveEra is not set.
+	/// For each page in `ErasStakersPaged`, `page_total` must be set.
+	/// For each metadata:
+	/// 	* page_count is correct
+	/// 	* nominator_count is correct
+	/// 	* total is own + sum of pages
+	/// `ErasTotalStake`` must be correct
+	/// For each validator in `ErasStakersOverview`, `LastValidatorEra` should be set to the active
+	/// era.
 	fn check_paged_exposures() -> Result<(), TryRuntimeError> {
-		use alloc::collections::btree_map::BTreeMap;
-		use sp_staking::PagedExposureMetadata;
-
-		// Sanity check for the paged exposure of the active era.
-		let mut exposures: BTreeMap<T::AccountId, PagedExposureMetadata<BalanceOf<T>>> =
-			BTreeMap::new();
-		let era = ActiveEra::<T>::get().unwrap().index;
-		let accumulator_default = PagedExposureMetadata {
-			total: Zero::zero(),
-			own: Zero::zero(),
-			nominator_count: 0,
-			page_count: 0,
-		};
-
-		ErasStakersPaged::<T>::iter_prefix((era,))
-			.map(|((validator, _page), expo)| {
-				ensure!(
-					expo.page_total ==
-						expo.others.iter().map(|e| e.value).fold(Zero::zero(), |acc, x| acc + x),
-					"wrong total exposure for the page.",
-				);
-
-				let metadata = exposures.get(&validator).unwrap_or(&accumulator_default);
-				exposures.insert(
-					validator,
-					PagedExposureMetadata {
-						total: metadata.total + expo.page_total,
-						own: metadata.own,
-						nominator_count: metadata.nominator_count + expo.others.len() as u32,
-						page_count: metadata.page_count + 1,
-					},
-				);
-
-				Ok(())
-			})
-			.collect::<Result<(), TryRuntimeError>>()?;
-
-		exposures
-			.iter()
+		let Some(era) = ActiveEra::<T>::get().map(|a| a.index) else { return Ok(()) };
+		let overview_and_pages = ErasStakersOverview::<T>::iter_prefix(era)
 			.map(|(validator, metadata)| {
-				let actual_overview = ErasStakersOverview::<T>::get(era, validator);
+				let last_validator_era = LastValidatorEra::<T>::get(&validator).unwrap_or_default();
+				// If election for next era is finished, last_validator_era is set to next era.
+				if last_validator_era != era && last_validator_era != era + 1 {
+					log!(
+						error,
+						"Validator {:?} has incorrect LastValidatorEra (expected {:?} or {:?}, got {:?})",
+						validator,
+						era,
+						era + 1,
+						last_validator_era
+					);
+				}
 
-				ensure!(actual_overview.is_some(), "No overview found for a paged exposure");
-				let actual_overview = actual_overview.unwrap();
-
-				ensure!(
-					actual_overview.total == metadata.total + actual_overview.own,
-					"Exposure metadata does not have correct total exposed stake."
-				);
-				ensure!(
-					actual_overview.nominator_count == metadata.nominator_count,
-					"Exposure metadata does not have correct count of nominators."
-				);
-				ensure!(
-					actual_overview.page_count == metadata.page_count,
-					"Exposure metadata does not have correct count of pages."
-				);
-
-				Ok(())
+				let pages = ErasStakersPaged::<T>::iter_prefix((era, validator))
+					.map(|(_idx, page)| page)
+					.collect::<Vec<_>>();
+				(metadata, pages)
 			})
-			.collect::<Result<(), TryRuntimeError>>()
+			.collect::<Vec<_>>();
+
+		ensure!(
+			overview_and_pages.iter().flat_map(|(_m, pages)| pages).all(|page| {
+				let expected = page
+					.others
+					.iter()
+					.map(|e| e.value)
+					.fold(BalanceOf::<T>::zero(), |acc, x| acc + x);
+				page.page_total == expected
+			}),
+			"found wrong page_total"
+		);
+
+		ensure!(
+			overview_and_pages.iter().all(|(metadata, pages)| {
+				let page_count_good = metadata.page_count == pages.len() as u32;
+				let nominator_count_good = metadata.nominator_count ==
+					pages.iter().map(|p| p.others.len() as u32).fold(0u32, |acc, x| acc + x);
+				let total_good = metadata.total ==
+					metadata.own +
+						pages
+							.iter()
+							.fold(BalanceOf::<T>::zero(), |acc, page| acc + page.page_total);
+
+				page_count_good && nominator_count_good && total_good
+			}),
+			"found bad metadata"
+		);
+
+		ensure!(
+			overview_and_pages
+				.iter()
+				.map(|(metadata, _pages)| metadata.total)
+				.fold(BalanceOf::<T>::zero(), |acc, x| acc + x) ==
+				ErasTotalStake::<T>::get(era),
+			"found bad eras total stake"
+		);
+
+		Ok(())
 	}
 
-	fn ensure_ledger_consistent(ctrl: T::AccountId) -> Result<(), TryRuntimeError> {
+	/// Ensures offence pipeline and slashing is in a healthy state.
+	fn check_slash_health() -> Result<(), TryRuntimeError> {
+		// (1) Ensure offence queue is sorted
+		let offence_queue_eras = OffenceQueueEras::<T>::get().unwrap_or_default().into_inner();
+		let mut sorted_offence_queue_eras = offence_queue_eras.clone();
+		sorted_offence_queue_eras.sort();
+		ensure!(
+			sorted_offence_queue_eras == offence_queue_eras,
+			"Offence queue eras are not sorted"
+		);
+		drop(sorted_offence_queue_eras);
+
+		// (2) Ensure oldest offence queue era is old enough.
+		let active_era = Rotator::<T>::active_era();
+		let oldest_unprocessed_offence_era =
+			offence_queue_eras.first().cloned().unwrap_or(active_era);
+
+		// how old is the oldest unprocessed offence era?
+		// given bonding duration = 28, the ideal value is between 0 and 2 eras.
+		// anything close to bonding duration is terrible.
+		let oldest_unprocessed_offence_age =
+			active_era.saturating_sub(oldest_unprocessed_offence_era);
+
+		// warn if less than 26 eras old.
+		if oldest_unprocessed_offence_age > 2.min(T::BondingDuration::get()) {
+			log!(
+				warn,
+				"Offence queue has unprocessed offences from older than 2 eras: oldest offence era in queue {:?} (active era: {:?})",
+				oldest_unprocessed_offence_era,
+				active_era
+			);
+		}
+
+		// error if the oldest unprocessed offence era closer to bonding duration.
+		ensure!(
+			oldest_unprocessed_offence_age < T::BondingDuration::get() - 1,
+			"offences from era less than 3 eras old from active era not processed yet"
+		);
+
+		// (3) Report count of offences in the queue.
+		for e in offence_queue_eras {
+			let count = OffenceQueue::<T>::iter_prefix(e).count();
+			ensure!(count > 0, "Offence queue is empty for era listed in offence queue eras");
+			log!(info, "Offence queue for era {:?} has {:?} offences queued", e, count);
+		}
+
+		// (4) Ensure all slashes older than (active era - 1) are applied.
+		// We will look at all eras before the active era as it can take 1 era for slashes
+		// to be applied.
+		for era in (active_era.saturating_sub(T::BondingDuration::get()))..(active_era) {
+			// all unapplied slashes are expected to be applied until the active era. If this is not
+			// the case, then we need to use a permissionless call to apply all of them.
+			// See `Call::apply_slash` for more details.
+			Self::ensure_era_slashes_applied(era)?;
+		}
+
+		// (5) Ensure no canceled slashes exist in the past eras.
+		for (era, _) in CancelledSlashes::<T>::iter() {
+			ensure!(era >= active_era, "Found cancelled slashes for era before active era");
+		}
+
+		Ok(())
+	}
+
+	/// Checks if a ledger's stash has less stake than the minimum for its role and collects
+	/// violations into the provided accumulators (up to `MAX_EXAMPLES` examples per role).
+	fn collect_min_bond_violations(
+		ctrl: &T::AccountId,
+		chilled_undermin: &mut Vec<T::AccountId>,
+		chilled_total: &mut u32,
+		nominator_undermin: &mut Vec<T::AccountId>,
+		nominator_total: &mut u32,
+		validator_undermin: &mut Vec<T::AccountId>,
+		validator_total: &mut u32,
+	) -> Result<(), TryRuntimeError> {
+		const MAX_EXAMPLES: usize = 10;
+		let ledger = Self::ledger(StakingAccount::Controller(ctrl.clone()))?;
+		let stash = ledger.stash;
+
+		let is_nominator = Nominators::<T>::contains_key(&stash);
+		let is_validator = Validators::<T>::contains_key(&stash);
+
+		match (is_nominator, is_validator) {
+			(false, false) => {
+				if ledger.active < Self::min_chilled_bond() && !ledger.active.is_zero() {
+					// chilled accounts allow to go to zero and fully unbond ^^^^^^^^^
+					*chilled_total += 1;
+					if chilled_undermin.len() < MAX_EXAMPLES {
+						chilled_undermin.push(stash.clone());
+					}
+					log!(
+						trace,
+						"Chilled stash {:?} has less stake ({:?}) than minimum role bond ({:?})",
+						stash,
+						ledger.active,
+						Self::min_chilled_bond()
+					);
+				}
+				// is chilled
+			},
+			(true, false) => {
+				// Nominators must have a minimum bond.
+				if ledger.active < Self::min_nominator_bond() {
+					*nominator_total += 1;
+					if nominator_undermin.len() < MAX_EXAMPLES {
+						nominator_undermin.push(stash.clone());
+					}
+					log!(
+						trace,
+						"Nominator {:?} has less stake ({:?}) than minimum role bond ({:?})",
+						stash,
+						ledger.active,
+						Self::min_nominator_bond()
+					);
+				}
+			},
+			(false, true) => {
+				// Validators must have a minimum bond.
+				if ledger.active < Self::min_validator_bond() {
+					*validator_total += 1;
+					if validator_undermin.len() < MAX_EXAMPLES {
+						validator_undermin.push(stash.clone());
+					}
+					log!(
+						trace,
+						"Validator {:?} has less stake ({:?}) than minimum role bond ({:?})",
+						stash,
+						ledger.active,
+						Self::min_validator_bond()
+					);
+				}
+			},
+			(true, true) => {
+				ensure!(false, "Stash cannot be both nominator and validator");
+			},
+		}
+		Ok(())
+	}
+
+	fn ensure_ledger_consistent(ctrl: &T::AccountId) -> Result<(), TryRuntimeError> {
 		// ensures ledger.total == ledger.active + sum(ledger.unlocking).
 		let ledger = Self::ledger(StakingAccount::Controller(ctrl.clone()))?;
 

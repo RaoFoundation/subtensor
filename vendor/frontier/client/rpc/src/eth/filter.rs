@@ -42,7 +42,7 @@ use fp_rpc::{EthereumRuntimeRPCApi, TransactionStatus};
 
 use crate::{cache::EthBlockDataCacheTask, frontier_backend_client, internal_err};
 
-pub struct EthFilter<B: BlockT, C, BE, P> {
+pub struct EthFilter<B: BlockT, C, BE, P: ?Sized> {
 	client: Arc<C>,
 	backend: Arc<dyn fc_api::Backend<B>>,
 	graph: Arc<P>,
@@ -53,7 +53,7 @@ pub struct EthFilter<B: BlockT, C, BE, P> {
 	_marker: PhantomData<BE>,
 }
 
-impl<B: BlockT, C, BE, P: TransactionPool> EthFilter<B, C, BE, P> {
+impl<B: BlockT, C, BE, P: TransactionPool + ?Sized> EthFilter<B, C, BE, P> {
 	pub fn new(
 		client: Arc<C>,
 		backend: Arc<dyn fc_api::Backend<B>>,
@@ -76,7 +76,7 @@ impl<B: BlockT, C, BE, P: TransactionPool> EthFilter<B, C, BE, P> {
 	}
 }
 
-impl<B, C, BE, P> EthFilter<B, C, BE, P>
+impl<B, C, BE, P: ?Sized> EthFilter<B, C, BE, P>
 where
 	B: BlockT,
 	C: ProvideRuntimeApi<B>,
@@ -144,7 +144,7 @@ where
 }
 
 #[async_trait]
-impl<B, C, BE, P> EthFilterApiServer for EthFilter<B, C, BE, P>
+impl<B, C, BE, P: ?Sized> EthFilterApiServer for EthFilter<B, C, BE, P>
 where
 	B: BlockT,
 	C: ProvideRuntimeApi<B>,

@@ -66,7 +66,9 @@ where
     >>::Pre;
 
     fn implicit(&self) -> Result<Self::Implicit, TransactionValidityError> {
-        CheckNonZeroSenderSubstrate::<T>::new().implicit()
+        <CheckNonZeroSenderSubstrate<T> as TransactionExtension<
+            <T as frame_system::Config>::RuntimeCall,
+        >>::implicit(&CheckNonZeroSenderSubstrate::<T>::new())
     }
 
     fn weight(&self, call: &<T as frame_system::Config>::RuntimeCall) -> sp_weights::Weight {

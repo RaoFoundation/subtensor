@@ -68,7 +68,7 @@ pub fn expand_outer_dispatch(
 			#scrate::__private::codec::Decode,
 			#scrate::__private::codec::DecodeWithMemTracking,
 			#scrate::__private::scale_info::TypeInfo,
-			#scrate::__private::RuntimeDebug,
+			#scrate::__private::Debug,
 		)]
 		pub enum RuntimeCall {
 			#variant_defs
@@ -243,6 +243,12 @@ pub fn expand_outer_dispatch(
 				}
 			}
 		)*
+
+		impl From<#scrate::dispatch::CachedCall<RuntimeCall>> for RuntimeCall {
+			fn from(call: #scrate::dispatch::CachedCall<RuntimeCall>) -> Self {
+				call.into_inner()
+			}
+		}
 
 		impl #scrate::traits::Authorize for RuntimeCall {
 			fn authorize(

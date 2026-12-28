@@ -22,6 +22,7 @@
 use std::{
 	fs,
 	io::{self, Write},
+	num::NonZeroU32,
 	path::PathBuf,
 	sync::Arc,
 };
@@ -290,9 +291,10 @@ pub struct RunCmd {
 
 	/// Creates a less resource-hungry node that retrieves relay chain data from an RPC endpoint.
 	///
-	/// The provided URLs should point to RPC endpoints of the relay chain.
-	/// This node connects to the remote nodes following the order they were specified in. If the
-	/// connection fails, it attempts to connect to the next endpoint in the list.
+	/// The provided URLs should point to RPC endpoints of the relay chain and are used in order of
+	/// preference. The node connects to the first endpoint it can reach and, if that connection
+	/// fails, to the next one in the list. While on a later endpoint, it periodically checks the
+	/// earlier ones and switches back to the first that is reachable and has caught up.
 	///
 	/// Note: This option doesn't stop the node from connecting to the relay chain network but
 	/// reduces bandwidth use.
@@ -303,11 +305,6 @@ pub struct RunCmd {
 		alias = "relay-chain-rpc-url"
 	)]
 	pub relay_chain_rpc_urls: Vec<Url>,
-
-	/// EXPERIMENTAL: Embed a light client for the relay chain. Only supported for full-nodes.
-	/// Will use the specified relay chain chainspec.
-	#[arg(long, conflicts_with_all = ["relay_chain_rpc_urls", "collator"])]
-	pub relay_chain_light_client: bool,
 
 	/// EXPERIMENTAL: This is meant to be used only if collator is overshooting the PoV size, and
 	/// building blocks that do not fit in the max_pov_size. It is a percentage of the max_pov_size
@@ -343,12 +340,11 @@ impl RunCmd {
 
 	/// Create [`CollatorOptions`] representing options only relevant to parachain collator nodes
 	pub fn collator_options(&self) -> CollatorOptions {
-		let relay_chain_mode =
-			match (self.relay_chain_light_client, !self.relay_chain_rpc_urls.is_empty()) {
-				(true, _) => RelayChainMode::LightClient,
-				(_, true) => RelayChainMode::ExternalRpc(self.relay_chain_rpc_urls.clone()),
-				_ => RelayChainMode::Embedded,
-			};
+		let relay_chain_mode = if self.relay_chain_rpc_urls.is_empty() {
+			RelayChainMode::Embedded
+		} else {
+			RelayChainMode::ExternalRpc(self.relay_chain_rpc_urls.clone())
+		};
 
 		CollatorOptions {
 			relay_chain_mode,
@@ -365,8 +361,6 @@ pub enum RelayChainMode {
 	Embedded,
 	/// Connect to remote relay chain node via websocket RPC
 	ExternalRpc(Vec<Url>),
-	/// Spawn embedded relay chain light client
-	LightClient,
 }
 
 /// Options only relevant for collator/parachain nodes
@@ -484,7 +478,7 @@ impl sc_cli::CliConfiguration for NormalizedRunCmd {
 		self.base.rpc_max_subscriptions_per_connection()
 	}
 
-	fn rpc_buffer_capacity_per_connection(&self) -> sc_cli::Result<u32> {
+	fn rpc_buffer_capacity_per_connection(&self) -> sc_cli::Result<NonZeroU32> {
 		Ok(self.base.rpc_params.rpc_message_buffer_capacity_per_connection)
 	}
 

@@ -72,7 +72,6 @@ pub mod pallet {
 ///
 /// This extension must wrap all the transaction extensions:
 #[doc = docify::embed!("./src/tests.rs", Tx)]
-///
 /// This extension checks the size of the node-side storage proof before and after executing a given
 /// extrinsic using the proof size host function. The difference between benchmarked and used weight
 /// is reclaimed.
@@ -113,9 +112,14 @@ impl<T, S: core::fmt::Debug> core::fmt::Debug for StorageWeightReclaim<T, S> {
 	}
 }
 
-impl<T: Config + Send + Sync, S: TransactionExtension<T::RuntimeCall>>
-	TransactionExtension<T::RuntimeCall> for StorageWeightReclaim<T, S>
+impl<Call, T: Config + Send + Sync, S: TransactionExtension<Call>> TransactionExtension<Call>
+	for StorageWeightReclaim<T, S>
 where
+	Call: Dispatchable<
+		RuntimeOrigin = <T as frame_system::Config>::RuntimeOrigin,
+		Info = DispatchInfo,
+		PostInfo = PostDispatchInfo,
+	>,
 	T::RuntimeCall: Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
 {
 	const IDENTIFIER: &'static str = "StorageWeightReclaim<Use `metadata()`!>";
@@ -142,15 +146,15 @@ where
 		inner
 	}
 
-	fn weight(&self, call: &T::RuntimeCall) -> Weight {
+	fn weight(&self, call: &Call) -> Weight {
 		T::WeightInfo::storage_weight_reclaim().saturating_add(self.0.weight(call))
 	}
 
 	fn validate(
 		&self,
 		origin: T::RuntimeOrigin,
-		call: &T::RuntimeCall,
-		info: &DispatchInfoOf<T::RuntimeCall>,
+		call: &Call,
+		info: &DispatchInfoOf<Call>,
 		len: usize,
 		self_implicit: Self::Implicit,
 		inherited_implication: &impl Implication,
@@ -167,8 +171,8 @@ where
 		self,
 		val: Self::Val,
 		origin: &T::RuntimeOrigin,
-		call: &T::RuntimeCall,
-		info: &DispatchInfoOf<T::RuntimeCall>,
+		call: &Call,
+		info: &DispatchInfoOf<Call>,
 		len: usize,
 	) -> Result<Self::Pre, TransactionValidityError> {
 		let (proof_size, inner_val) = val;
@@ -177,8 +181,8 @@ where
 
 	fn post_dispatch_details(
 		pre: Self::Pre,
-		info: &DispatchInfoOf<T::RuntimeCall>,
-		post_info: &PostDispatchInfoOf<T::RuntimeCall>,
+		info: &DispatchInfoOf<Call>,
+		post_info: &PostDispatchInfoOf<Call>,
 		len: usize,
 		result: &DispatchResult,
 	) -> Result<Weight, TransactionValidityError> {
@@ -203,7 +207,7 @@ where
 		let Some(proof_size_after_dispatch) = get_proof_size().defensive_proof(
 			"Proof recording enabled during prepare, now disabled. This should not happen.",
 		) else {
-			return Ok(inner_refund)
+			return Ok(inner_refund);
 		};
 
 		// The consumed proof size as measured by the host.
@@ -226,7 +230,7 @@ where
 		} else {
 			log::trace!(
 				target: LOG_TARGET,
-				"Reclaiming storage weight. benchmarked: {benchmarked_actual_proof_size},
+				"Reclaiming storage weight. benchmarked: {benchmarked_actual_proof_size}, \
 				consumed: {measured_proof_size}"
 			);
 		}
@@ -242,8 +246,8 @@ where
 			// If we encounter a situation where the node-side proof size is already higher than
 			// what we have in the runtime bookkeeping, we add the difference to the `BlockWeight`.
 			// This prevents that the proof size grows faster than the runtime proof size.
-			let extrinsic_len = frame_system::AllExtrinsicsLen::<T>::get().unwrap_or(0);
-			let node_side_pov_size = proof_size_after_dispatch.saturating_add(extrinsic_len.into());
+			let block_size = frame_system::BlockSize::<T>::get().unwrap_or(0);
+			let node_side_pov_size = proof_size_after_dispatch.saturating_add(block_size.into());
 			let block_weight_proof_size = current_weight.total().proof_size();
 			let pov_size_missing_from_node =
 				node_side_pov_size.saturating_sub(block_weight_proof_size);
@@ -251,7 +255,7 @@ where
 				log::warn!(
 					target: LOG_TARGET,
 					"Node-side PoV size higher than runtime proof size weight. node-side: \
-					{node_side_pov_size} extrinsic_len: {extrinsic_len} runtime: \
+					{node_side_pov_size} block_size: {block_size} runtime: \
 					{block_weight_proof_size}, missing: {pov_size_missing_from_node}. Setting to \
 					node-side proof size."
 				);
@@ -278,24 +282,24 @@ where
 	}
 
 	fn bare_validate(
-		call: &T::RuntimeCall,
-		info: &DispatchInfoOf<T::RuntimeCall>,
+		call: &Call,
+		info: &DispatchInfoOf<Call>,
 		len: usize,
 	) -> frame_support::pallet_prelude::TransactionValidity {
 		S::bare_validate(call, info, len)
 	}
 
 	fn bare_validate_and_prepare(
-		call: &T::RuntimeCall,
-		info: &DispatchInfoOf<T::RuntimeCall>,
+		call: &Call,
+		info: &DispatchInfoOf<Call>,
 		len: usize,
 	) -> Result<(), TransactionValidityError> {
 		S::bare_validate_and_prepare(call, info, len)
 	}
 
 	fn bare_post_dispatch(
-		info: &DispatchInfoOf<T::RuntimeCall>,
-		post_info: &mut PostDispatchInfoOf<T::RuntimeCall>,
+		info: &DispatchInfoOf<Call>,
+		post_info: &mut PostDispatchInfoOf<Call>,
 		len: usize,
 		result: &DispatchResult,
 	) -> Result<(), TransactionValidityError> {

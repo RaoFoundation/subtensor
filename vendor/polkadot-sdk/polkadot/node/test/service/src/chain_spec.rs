@@ -18,7 +18,7 @@
 
 use pallet_staking::Forcing;
 use polkadot_primitives::{
-	node_features, AccountId, AssignmentId, NodeFeatures, SchedulerParams, ValidatorId,
+	node_features, vstaging::SchedulerParams, AccountId, AssignmentId, NodeFeatures, ValidatorId,
 	MAX_CODE_SIZE, MAX_POV_SIZE,
 };
 use polkadot_service::chain_spec::Extensions;
@@ -121,7 +121,14 @@ fn polkadot_testnet_genesis(
 
 	serde_json::json!({
 		"balances": {
-			"balances": endowed_accounts.iter().map(|k| (k.clone(), ENDOWMENT)).collect::<Vec<_>>(),
+			"balances": endowed_accounts
+				.iter()
+				.map(|k| (k.clone(), ENDOWMENT))
+				.chain(core::iter::once((
+					polkadot_test_runtime::Xcm::trap_account().expect("the trap location converts to an account; qed"),
+					polkadot_test_runtime::ExistentialDeposit::get()
+				)))
+				.collect::<Vec<_>>(),
 		},
 		"session": {
 			"keys": initial_authorities

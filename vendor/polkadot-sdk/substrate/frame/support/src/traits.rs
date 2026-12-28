@@ -33,12 +33,11 @@ pub use tokens::{
 };
 
 mod members;
-#[allow(deprecated)]
-pub use members::{AllowAll, DenyAll, Filter};
 pub use members::{
-	AsContains, ChangeMembers, Contains, ContainsLengthBound, ContainsPair, Equals, Everything,
-	EverythingBut, FromContains, FromContainsPair, InitializeMembers, InsideBoth, IsInVec, Nothing,
-	RankedMembers, RankedMembersSwapHandler, SortedMembers, TheseExcept,
+	AsContains, ChangeMembers, Contains, ContainsCallVariant, ContainsLengthBound, ContainsPair,
+	Equals, Everything, EverythingBut, FromContains, FromContainsPair, InitializeMembers,
+	InsideBoth, IsInVec, Nothing, RankedMembers, RankedMembersSwapHandler, SortedMembers,
+	TheseExcept,
 };
 
 mod validation;
@@ -60,15 +59,16 @@ pub use misc::{
 	AccountTouch, Backing, ConstBool, ConstI128, ConstI16, ConstI32, ConstI64, ConstI8, ConstInt,
 	ConstU128, ConstU16, ConstU32, ConstU64, ConstU8, ConstUint, DefensiveMax, DefensiveMin,
 	DefensiveSaturating, DefensiveTruncateFrom, DefensiveTruncateInto, EqualPrivilegeOnly,
-	EstimateCallFee, ExecuteBlock, Get, GetBacking, GetDefault, HandleLifetime, InherentBuilder,
-	IsInherent, IsSubType, IsType, Len, OffchainWorker, OnKilledAccount, OnNewAccount,
-	PrivilegeCmp, RewardsReporter, SameOrOther, SignedTransactionBuilder, Time, TryCollect,
-	TryDrop, TypedGet, UnixTime, VariantCount, VariantCountOf, WrapperKeepOpaque, WrapperOpaque,
+	EstimateCallFee, EstimateFee, ExecuteBlock, Get, GetBacking, GetDefault, HandleLifetime,
+	InherentBuilder, IsInherent, IsSubType, IsType, Len, OffchainWorker, OnKilledAccount,
+	OnNewAccount, PrivilegeCmp, SameOrOther, SignedTransactionBuilder, Time, TryCollect, TryDrop,
+	TypedGet, UnixTime, VariantCount, VariantCountOf, WrapperKeepOpaque, WrapperOpaque,
 };
 #[allow(deprecated)]
 pub use misc::{PreimageProvider, PreimageRecipient};
 #[doc(hidden)]
 pub use misc::{DEFENSIVE_OP_INTERNAL_ERROR, DEFENSIVE_OP_PUBLIC_ERROR};
+pub use sp_staking::RewardsReporter;
 
 mod stored_map;
 pub use stored_map::{StorageMapShim, StoredMap};
@@ -84,8 +84,6 @@ pub use metadata::{
 };
 
 mod hooks;
-#[allow(deprecated)]
-pub use hooks::GenesisBuild;
 pub use hooks::{
 	BeforeAllRuntimeMigrations, BuildGenesisConfig, Hooks, IntegrityTest, OnFinalize, OnGenesis,
 	OnIdle, OnInitialize, OnPoll, OnRuntimeUpgrade, OnTimestampSet, PostInherents,
@@ -94,17 +92,13 @@ pub use hooks::{
 
 pub mod schedule;
 mod storage;
-#[cfg(feature = "experimental")]
-pub use storage::MaybeConsideration;
 pub use storage::{
 	Consideration, ConstantStoragePrice, Disabled, Footprint, Incrementable, Instance,
-	LinearStoragePrice, PartialStorageInfoTrait, StorageInfo, StorageInfoTrait, StorageInstance,
-	TrackedStorageKey, WhitelistedStorageKeys,
+	LinearStoragePrice, MaybeConsideration, NoDrop, PartialStorageInfoTrait, StorageInfo,
+	StorageInfoTrait, StorageInstance, SuppressedDrop, TrackedStorageKey, WhitelistedStorageKeys,
 };
 
 mod dispatch;
-#[allow(deprecated)]
-pub use dispatch::EnsureOneOf;
 pub use dispatch::{
 	AsEnsureOriginWithArg, Authorize, CallerTrait, DispatchExtension, EitherOf, EitherOfDiverse,
 	EnsureOrigin, EnsureOriginEqualOrHigherPrivilege, EnsureOriginWithArg, ExtendedDispatchable,
@@ -138,6 +132,9 @@ pub use tasks::Task;
 
 mod proving;
 pub use proving::*;
+
+mod rewards;
+pub use rewards::RewardsPool;
 
 #[cfg(feature = "try-runtime")]
 mod try_runtime;

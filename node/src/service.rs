@@ -20,7 +20,6 @@ use sc_service::{Configuration, PartialComponents, TaskManager, error::Error as 
 use sc_telemetry::{Telemetry, TelemetryHandle, TelemetryWorker, log};
 use sc_transaction_pool::TransactionPoolHandle;
 use sc_transaction_pool_api::OffchainTransactionPoolFactory;
-use sc_transaction_pool_api::TransactionPool as _;
 use sp_core::H256;
 use sp_core::crypto::KeyTypeId;
 use sp_keystore::Keystore;
@@ -95,7 +94,7 @@ pub type BIQ<'a> = Box<
             &TaskManager,
             Option<TelemetryHandle>,
             GrandpaBlockImport,
-            Arc<TransactionPoolHandle<Block, FullClient>>,
+            Arc<TransactionPoolHandle<Block>>,
         ) -> Result<(BasicQueue<Block>, BoxBlockImport<Block>), sc_service::Error>
         + 'a,
 >;
@@ -111,7 +110,7 @@ pub fn new_partial(
         FullBackend,
         FullSelectChain,
         BasicQueue<Block>,
-        TransactionPoolHandle<Block, FullClient>,
+        TransactionPoolHandle<Block>,
         (
             Option<Telemetry>,
             BoxBlockImport<Block>,
@@ -140,6 +139,7 @@ pub fn new_partial(
             config,
             telemetry.as_ref().map(|(_, telemetry)| telemetry.handle()),
             executor,
+            vec![Arc::new(sc_consensus_grandpa::GrandpaPruningFilter)],
         )?;
     let _pq_keystore = Arc::new(crate::pq_keystore::PqKeystore::new(
         keystore_container.local_keystore(),
@@ -228,16 +228,14 @@ pub fn new_partial(
         }
     };
 
-    let transaction_pool = Arc::from(
-        sc_transaction_pool::Builder::new(
-            task_manager.spawn_essential_handle(),
-            client.clone(),
-            config.role.is_authority().into(),
-        )
-        .with_options(config.transaction_pool.clone())
-        .with_prometheus(config.prometheus_registry())
-        .build(),
-    );
+    let transaction_pool = sc_transaction_pool::Builder::new(
+        task_manager.spawn_essential_handle(),
+        client.clone(),
+        config.role.is_authority().into(),
+    )
+    .with_options(config.transaction_pool.clone())
+    .with_prometheus(config.prometheus_registry())
+    .build();
 
     let (import_queue, block_import) = build_import_queue(
         client.clone(),
@@ -279,7 +277,7 @@ pub fn build_manual_seal_import_queue(
     task_manager: &TaskManager,
     _telemetry: Option<TelemetryHandle>,
     grandpa_block_import: GrandpaBlockImport,
-    _transaction_pool_handle: Arc<TransactionPoolHandle<Block, FullClient>>,
+    _transaction_pool_handle: Arc<TransactionPoolHandle<Block>>,
 ) -> Result<(BasicQueue<Block>, BoxBlockImport<Block>), ServiceError> {
     let conditional_block_import =
         crate::conditional_evm_block_import::ConditionalEVMBlockImport::new(
@@ -374,7 +372,7 @@ where
     CM: ConsensusMechanism,
 {
     // Substrate doesn't seem to support fast sync option in our configuration.
-    if matches!(config.network.sync_mode, SyncMode::LightState { .. }) {
+    if matches!(config.network.sync_mode, SyncMode::LightState) {
         log::error!(
             "Supported sync modes: full, warp. Provided: {:?}",
             config.network.sync_mode
@@ -450,18 +448,20 @@ where
         ))
     };
 
-    let (network, system_rpc_tx, tx_handler_controller, sync_service) =
+    let (network, system_rpc_tx, tx_handler_controller, sync_service, _bitswap_handle) =
         sc_service::build_network(sc_service::BuildNetworkParams {
             config: &config,
             net_config,
             client: client.clone(),
             transaction_pool: transaction_pool.clone(),
             spawn_handle: task_manager.spawn_handle(),
+            spawn_essential_handle: task_manager.spawn_essential_handle(),
             import_queue,
             block_announce_validator_builder: None,
             warp_sync_config,
             block_relay: None,
             metrics,
+            gap_sync_body_policy: None,
         })?;
 
     consensus_mechanism.spawn_essential_handles(
@@ -676,6 +676,7 @@ where
         tx_handler_controller,
         sync_service: sync_service.clone(),
         telemetry: telemetry.as_mut(),
+        tracing_execute_block: None,
     })?;
 
     spawn_frontier_tasks(
@@ -890,7 +891,7 @@ type SealStream = std::pin::Pin<
 fn run_manual_seal_authorship(
     sealing: Sealing,
     client: Arc<FullClient>,
-    transaction_pool: Arc<TransactionPoolHandle<Block, FullClient>>,
+    transaction_pool: Arc<TransactionPoolHandle<Block>>,
     select_chain: FullSelectChain,
     block_import: BoxBlockImport<Block>,
     task_manager: &TaskManager,

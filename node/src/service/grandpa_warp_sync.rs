@@ -1,7 +1,10 @@
 use node_subtensor_runtime::opaque::Block;
 use sc_chain_spec::ChainType;
-use sc_consensus_grandpa::{AuthoritySetHardFork, warp_proof::HardForks};
-use sc_network_sync::strategy::warp::{EncodedProof, VerificationResult, WarpSyncProvider};
+use sc_consensus_grandpa::{
+    AuthoritySetHardFork,
+    warp_proof::{HardForks, NetworkProvider},
+};
+use sc_network_sync::strategy::warp::{EncodedProof, Verifier, WarpSyncProvider};
 use sp_consensus_grandpa::{AuthorityId, AuthorityList, SetId};
 use sp_core::H256;
 
@@ -98,9 +101,9 @@ impl<P> InitialSetIdProvider<P> {
     }
 }
 
-impl<P> WarpSyncProvider<Block> for InitialSetIdProvider<P>
+impl<Backend> WarpSyncProvider<Block> for InitialSetIdProvider<NetworkProvider<Block, Backend>>
 where
-    P: WarpSyncProvider<Block>,
+    Backend: sc_client_api::Backend<Block> + 'static,
 {
     fn generate(
         &self,
@@ -109,24 +112,11 @@ where
         self.inner.generate(start)
     }
 
-    fn verify(
-        &self,
-        proof: &EncodedProof,
-        set_id: SetId,
-        authorities: AuthorityList,
-    ) -> Result<VerificationResult<Block>, Box<dyn std::error::Error + Send + Sync>> {
-        // Warp sync starts from set 0. Apply the configured historical correction there, then
-        // resume subsequent messages with the authenticated set ID returned by the last proof.
-        let set_id = if set_id == 0 {
-            self.initial_set_id
-        } else {
-            set_id
-        };
-        self.inner.verify(proof, set_id, authorities)
-    }
-
-    fn current_authorities(&self) -> AuthorityList {
-        self.inner.current_authorities()
+    fn create_verifier(&self) -> Box<dyn Verifier<Block>> {
+        // Warp sync starts from set 0. Apply the configured historical correction once at
+        // verifier creation, then resume subsequent messages with the authenticated set ID.
+        self.inner
+            .create_verifier_with_initial_set_id(self.initial_set_id)
     }
 }
 
@@ -175,19 +165,18 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    #[allow(dead_code)]
+    enum VerificationResult<B: sp_runtime::traits::Block> {
+        Partial(SetId, AuthorityList, B::Hash),
+        Complete(SetId, AuthorityList, B::Header),
+    }
+
     #[derive(Default)]
     struct RecordingProvider {
         set_id: AtomicU64,
     }
 
-    impl WarpSyncProvider<Block> for RecordingProvider {
-        fn generate(
-            &self,
-            _start: H256,
-        ) -> Result<EncodedProof, Box<dyn std::error::Error + Send + Sync>> {
-            Ok(EncodedProof(Vec::new()))
-        }
-
+    impl RecordingProvider {
         fn verify(
             &self,
             _proof: &EncodedProof,
@@ -201,9 +190,21 @@ mod tests {
                 H256::zero(),
             ))
         }
+    }
 
-        fn current_authorities(&self) -> AuthorityList {
-            Vec::new()
+    impl InitialSetIdProvider<RecordingProvider> {
+        fn verify(
+            &self,
+            proof: &EncodedProof,
+            set_id: SetId,
+            authorities: AuthorityList,
+        ) -> Result<VerificationResult<Block>, Box<dyn std::error::Error + Send + Sync>> {
+            let set_id = if set_id == 0 {
+                self.initial_set_id
+            } else {
+                set_id
+            };
+            self.inner.verify(proof, set_id, authorities)
         }
     }
 

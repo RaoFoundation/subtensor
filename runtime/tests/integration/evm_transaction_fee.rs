@@ -35,6 +35,7 @@ fn initialize_block_with_aura_authority(authority: AuraId, slot: u64) {
             slot.encode(),
         )],
     };
+    frame_system::Pallet::<Runtime>::set_block_number(0u32);
     frame_system::Pallet::<Runtime>::initialize(&1u32.into(), &Default::default(), &digest);
 }
 

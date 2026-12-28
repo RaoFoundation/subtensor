@@ -38,12 +38,18 @@ use sp_weights::Weight;
 /// functionality that traditionally signed transactions had with the implicit signature checking
 /// implemented in [`Checkable`](sp_runtime::traits::Checkable). It is meant to be placed ahead of
 /// any other extensions that do authorization work in the [`TransactionExtension`] pipeline.
-#[derive(Encode, Decode, DecodeWithMemTracking, Clone, Eq, PartialEq, TypeInfo)]
+///
+/// The variants are ordered so that the [`Disabled`](Self::Disabled) (passthrough) state encodes
+/// as the SCALE byte `0x00`, which is compatible with current signers and wallets.
+#[derive(Encode, Decode, DecodeWithMemTracking, Clone, Eq, PartialEq, TypeInfo, Default)]
 #[scale_info(skip_type_params(T))]
 pub enum VerifySignature<T>
 where
 	T: Config + Send + Sync,
 {
+	/// The extension is disabled and will be passthrough.
+	#[default]
+	Disabled,
 	/// The extension will verify the signature and, if successful, authorize a traditionally
 	/// signed transaction.
 	Signed {
@@ -52,8 +58,6 @@ where
 		/// The account that signed the payload.
 		account: T::AccountId,
 	},
-	/// The extension is disabled and will be passthrough.
-	Disabled,
 }
 
 impl<T> core::fmt::Debug for VerifySignature<T>
@@ -86,17 +90,18 @@ where
 	}
 }
 
-impl<T> TransactionExtension<T::RuntimeCall> for VerifySignature<T>
+impl<Call, T> TransactionExtension<Call> for VerifySignature<T>
 where
+	Call: Dispatchable<RuntimeOrigin = <T as frame_system::Config>::RuntimeOrigin>,
 	T: Config + Send + Sync,
-	<T::RuntimeCall as Dispatchable>::RuntimeOrigin: AsTransactionAuthorizedOrigin,
+	<Call as Dispatchable>::RuntimeOrigin: AsTransactionAuthorizedOrigin,
 {
 	const IDENTIFIER: &'static str = "VerifyMultiSignature";
 	type Implicit = ();
 	type Val = ();
 	type Pre = ();
 
-	fn weight(&self, _call: &T::RuntimeCall) -> Weight {
+	fn weight(&self, _call: &Call) -> Weight {
 		match &self {
 			// The benchmarked weight of the payload construction and signature checking.
 			Self::Signed { .. } => T::WeightInfo::verify_signature(),
@@ -107,15 +112,15 @@ where
 
 	fn validate(
 		&self,
-		mut origin: <T::RuntimeCall as Dispatchable>::RuntimeOrigin,
-		_call: &T::RuntimeCall,
-		_info: &DispatchInfoOf<T::RuntimeCall>,
+		mut origin: <Call as Dispatchable>::RuntimeOrigin,
+		_call: &Call,
+		_info: &DispatchInfoOf<Call>,
 		_len: usize,
 		_: (),
 		inherited_implication: &impl Encode,
 		_source: TransactionSource,
 	) -> Result<
-		(ValidTransaction, Self::Val, <T::RuntimeCall as Dispatchable>::RuntimeOrigin),
+		(ValidTransaction, Self::Val, <Call as Dispatchable>::RuntimeOrigin),
 		TransactionValidityError,
 	> {
 		// If the extension is disabled, return early.
@@ -154,5 +159,5 @@ where
 		Ok((ValidTransaction::default(), (), origin))
 	}
 
-	impl_tx_ext_default!(T::RuntimeCall; prepare);
+	impl_tx_ext_default!(Call; prepare);
 }

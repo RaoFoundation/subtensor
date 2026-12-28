@@ -167,10 +167,12 @@ fn wire_roundtrip_preserves_legacy_and_rejects_unknown_pipeline() {
             UncheckedExtrinsic::Legacy(old.clone()).encode(),
             old.encode()
         );
-        let general: LegacyUnchecked = sp_runtime::generic::UncheckedExtrinsic {
-            preamble: sp_runtime::generic::Preamble::General(0, extra(0).into()),
-            function: call(),
-        }
+        let general: LegacyUnchecked = sp_runtime::generic::UncheckedExtrinsic::from_parts(
+            call(),
+            sp_runtime::generic::Preamble::General(sp_runtime::traits::ExtensionVariant::V0(
+                extra(0).into(),
+            )),
+        )
         .into();
         assert_eq!(
             UncheckedExtrinsic::decode(&mut &general.encode()[..]).unwrap(),
@@ -190,17 +192,14 @@ fn wire_prefixes() -> [(&'static str, Vec<u8>); 5] {
 
     let bare = |version| {
         UncheckedExtrinsic::Legacy(
-            sp_runtime::generic::UncheckedExtrinsic {
-                preamble: Preamble::Bare(version),
-                function: call(),
-            }
-            .into(),
+            sp_runtime::generic::UncheckedExtrinsic::from_parts(call(), Preamble::Bare(version))
+                .into(),
         )
     };
-    let general: LegacyUnchecked = sp_runtime::generic::UncheckedExtrinsic {
-        preamble: Preamble::General(0, extra(0).into()),
-        function: call(),
-    }
+    let general: LegacyUnchecked = sp_runtime::generic::UncheckedExtrinsic::from_parts(
+        call(),
+        Preamble::General(sp_runtime::traits::ExtensionVariant::V0(extra(0).into())),
+    )
     .into();
     [
         ("signed v4", legacy(&pair(1), call())),

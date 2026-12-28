@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 use subtensor_runtime_common::Hash;
 
 /// Extra dependencies for Ethereum compatibility.
-pub struct EthDeps<P, CT, CIDP> {
+pub struct EthDeps<P: ?Sized, CT, CIDP> {
     /// The client instance to use.
     pub client: Arc<FullClient>,
     /// Transaction pool instance.
@@ -84,7 +84,7 @@ impl fc_rpc::EthConfig<Block, FullClient> for DefaultEthConfig {
 }
 
 /// Full client dependencies.
-pub struct FullDeps<P, CT, CIDP> {
+pub struct FullDeps<P: ?Sized, CT, CIDP> {
     /// The client instance to use.
     pub client: Arc<FullClient>,
     /// Transaction pool instance.
@@ -110,7 +110,8 @@ pub fn create_full<P, CT, CIDP>(
     other_methods: Vec<Methods>,
 ) -> Result<RpcModule<()>, Box<dyn std::error::Error + Send + Sync>>
 where
-    P: TransactionPool<
+    P: ?Sized
+        + TransactionPool<
             Block = Block,
             Hash = <sp_runtime::generic::Block<
                 sp_runtime::generic::Header<u32, BlakeTwo256>,

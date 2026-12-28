@@ -309,6 +309,7 @@ impl Pair for AuraPair {
 	type Public = sp_consensus_aura::sr25519::AuthorityId;
 	type Seed = <SrPair as Pair>::Seed;
 	type Signature = sp_consensus_aura::sr25519::AuthoritySignature;
+	type ProofOfPossession = sp_consensus_aura::sr25519::AuthoritySignature;
 
 	fn derive<Iter: Iterator<Item = DeriveJunction>>(
 		&self,

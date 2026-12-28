@@ -73,62 +73,47 @@ pub use polkadot_service::{FullBackend, GetLastTimestamp};
 use sc_service::config::{ExecutorConfiguration, RpcConfiguration};
 
 /// Create a new full node.
-#[sc_tracing::logging::prefix_logs_with(config.network.node_name.as_str())]
+#[sc_tracing::logging::prefix_logs_with(custom_log_prefix.unwrap_or(config.network.node_name.as_str()))]
 pub fn new_full<OverseerGenerator: OverseerGen>(
 	config: Configuration,
 	is_parachain_node: IsParachainNode,
 	workers_path: Option<PathBuf>,
 	overseer_gen: OverseerGenerator,
+	custom_log_prefix: Option<&'static str>,
 ) -> Result<NewFull, Error> {
 	let workers_path = Some(workers_path.unwrap_or_else(get_relative_workers_path_for_test));
 
+	let params = polkadot_service::NewFullParams {
+		is_parachain_node,
+		enable_beefy: true,
+		force_authoring_backoff: false,
+		telemetry_worker_handle: None,
+		node_version: None,
+		secure_validator_mode: false,
+		workers_path,
+		workers_names: None,
+		overseer_gen,
+		overseer_message_channel_capacity_override: None,
+		malus_finality_delay: None,
+		hwbench: None,
+		execute_workers_max_num: None,
+		prepare_workers_hard_max_num: None,
+		prepare_workers_soft_max_num: None,
+		keep_finalized_for: None,
+		invulnerable_ah_collators: HashSet::new(),
+		collator_protocol_hold_off: None,
+		experimental_collator_protocol: false,
+		collator_reputation_persist_interval: None,
+		enable_pvf_logging: false,
+	};
+
 	match config.network.network_backend {
-		sc_network::config::NetworkBackendType::Libp2p =>
-			polkadot_service::new_full::<_, sc_network::NetworkWorker<_, _>>(
-				config,
-				polkadot_service::NewFullParams {
-					is_parachain_node,
-					enable_beefy: true,
-					force_authoring_backoff: false,
-					telemetry_worker_handle: None,
-					node_version: None,
-					secure_validator_mode: false,
-					workers_path,
-					workers_names: None,
-					overseer_gen,
-					overseer_message_channel_capacity_override: None,
-					malus_finality_delay: None,
-					hwbench: None,
-					execute_workers_max_num: None,
-					prepare_workers_hard_max_num: None,
-					prepare_workers_soft_max_num: None,
-					enable_approval_voting_parallel: false,
-					keep_finalized_for: None,
-				},
-			),
-		sc_network::config::NetworkBackendType::Litep2p =>
-			polkadot_service::new_full::<_, sc_network::Litep2pNetworkBackend>(
-				config,
-				polkadot_service::NewFullParams {
-					is_parachain_node,
-					enable_beefy: true,
-					force_authoring_backoff: false,
-					telemetry_worker_handle: None,
-					node_version: None,
-					secure_validator_mode: false,
-					workers_path,
-					workers_names: None,
-					overseer_gen,
-					overseer_message_channel_capacity_override: None,
-					malus_finality_delay: None,
-					hwbench: None,
-					execute_workers_max_num: None,
-					prepare_workers_hard_max_num: None,
-					prepare_workers_soft_max_num: None,
-					enable_approval_voting_parallel: false,
-					keep_finalized_for: None,
-				},
-			),
+		sc_network::config::NetworkBackendType::Libp2p => {
+			polkadot_service::new_full::<_, sc_network::NetworkWorker<_, _>>(config, params)
+		},
+		sc_network::config::NetworkBackendType::Litep2p => {
+			polkadot_service::new_full::<_, sc_network::Litep2pNetworkBackend>(config, params)
+		},
 	}
 }
 
@@ -224,11 +209,12 @@ pub fn node_config(
 			id_provider: None,
 			max_subs_per_conn: Default::default(),
 			port: 9944,
-			message_buffer_capacity: Default::default(),
+			message_buffer_capacity: sc_cli::RPC_DEFAULT_MESSAGE_CAPACITY_PER_CONN,
 			batch_config: RpcBatchRequestConfig::Unlimited,
 			rate_limit: None,
 			rate_limit_whitelisted_ips: Default::default(),
 			rate_limit_trust_proxy_headers: Default::default(),
+			request_logger_limit: 1024,
 		},
 		prometheus_config: None,
 		telemetry_endpoints: None,
@@ -283,6 +269,7 @@ pub async fn run_validator_node(
 		IsParachainNode::No,
 		worker_program_path,
 		polkadot_service::ValidatorOverseerGen,
+		None,
 	)
 	.expect("could not create Polkadot test service");
 
@@ -320,6 +307,7 @@ pub async fn run_collator_node(
 		IsParachainNode::Collator(collator_pair),
 		None,
 		polkadot_service::CollatorOverseerGen,
+		None,
 	)
 	.expect("could not create Polkadot test service");
 
@@ -355,7 +343,7 @@ impl PolkadotTestNode {
 		caller: Sr25519Keyring,
 		nonce: u32,
 	) -> Result<(), RpcTransactionError> {
-		let sudo = SudoCall::sudo { call: Box::new(call.into()) };
+		let sudo = SudoCall::sudo { call: Box::new(call.into().into()) };
 
 		let extrinsic = construct_extrinsic(&self.client, sudo, caller, nonce);
 		self.rpc_handlers.send_transaction(extrinsic.into()).await.map(drop)
@@ -412,7 +400,7 @@ impl PolkadotTestNode {
 		while let Some(notification) = import_notification_stream.next().await {
 			blocks.insert(notification.hash);
 			if blocks.len() == count {
-				break
+				break;
 			}
 		}
 	}

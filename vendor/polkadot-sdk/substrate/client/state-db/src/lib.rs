@@ -317,8 +317,9 @@ impl<BlockHash: Hash, Key: Hash, D: MetaDb> StateDbSync<BlockHash, Key, D> {
 
 		let non_canonical: NonCanonicalOverlay<BlockHash, Key> = NonCanonicalOverlay::new(&db)?;
 		let pruning: Option<RefWindow<BlockHash, Key, D>> = match mode {
-			PruningMode::Constrained(Constraints { max_blocks }) =>
-				Some(RefWindow::new(db, max_blocks.unwrap_or(0), ref_counting)?),
+			PruningMode::Constrained(Constraints { max_blocks }) => {
+				Some(RefWindow::new(db, max_blocks.unwrap_or(0), ref_counting)?)
+			},
 			PruningMode::ArchiveAll | PruningMode::ArchiveCanonical => None,
 		};
 
@@ -352,7 +353,7 @@ impl<BlockHash: Hash, Key: Hash, D: MetaDb> StateDbSync<BlockHash, Key, D> {
 		// the database atomically to keep their consistency when restarting the node
 		let mut commit = CommitSet::default();
 		if self.mode == PruningMode::ArchiveAll {
-			return Ok(commit)
+			return Ok(commit);
 		}
 		let number = self.non_canonical.canonicalize(hash, &mut commit)?;
 		if self.mode == PruningMode::ArchiveCanonical {
@@ -375,6 +376,12 @@ impl<BlockHash: Hash, Key: Hash, D: MetaDb> StateDbSync<BlockHash, Key, D> {
 				.map(LastCanonicalized::Block)
 				.unwrap_or_else(|| LastCanonicalized::None)
 		}
+	}
+
+	/// Returns `true` until the first block is inserted or canonicalized, see
+	/// [`StateDb::is_empty`].
+	fn is_empty(&self) -> bool {
+		self.mode != PruningMode::ArchiveAll && self.non_canonical.is_empty()
 	}
 
 	fn is_pruned(&self, hash: &BlockHash, number: u64) -> IsPruned {
@@ -413,17 +420,18 @@ impl<BlockHash: Hash, Key: Hash, D: MetaDb> StateDbSync<BlockHash, Key, D> {
 		{
 			loop {
 				if pruning.window_size() <= constraints.max_blocks.unwrap_or(0) as u64 {
-					break
+					break;
 				}
 
 				let pinned = &self.pinned;
 				match pruning.next_hash() {
 					// the block record is temporary unavailable, break and try next time
 					Err(Error::StateDb(StateDbError::BlockUnavailable)) => break,
-					res =>
+					res => {
 						if res?.map_or(false, |h| pinned.contains_key(&h)) {
-							break
-						},
+							break;
+						}
+					},
 				}
 				match pruning.prune_one(commit) {
 					// this branch should not reach as previous `next_hash` don't return error
@@ -442,16 +450,18 @@ impl<BlockHash: Hash, Key: Hash, D: MetaDb> StateDbSync<BlockHash, Key, D> {
 	fn revert_one(&mut self) -> Option<CommitSet<Key>> {
 		match self.mode {
 			PruningMode::ArchiveAll => Some(CommitSet::default()),
-			PruningMode::ArchiveCanonical | PruningMode::Constrained(_) =>
-				self.non_canonical.revert_one(),
+			PruningMode::ArchiveCanonical | PruningMode::Constrained(_) => {
+				self.non_canonical.revert_one()
+			},
 		}
 	}
 
 	fn remove(&mut self, hash: &BlockHash) -> Option<CommitSet<Key>> {
 		match self.mode {
 			PruningMode::ArchiveAll => Some(CommitSet::default()),
-			PruningMode::ArchiveCanonical | PruningMode::Constrained(_) =>
-				self.non_canonical.remove(hash),
+			PruningMode::ArchiveCanonical | PruningMode::Constrained(_) => {
+				self.non_canonical.remove(hash)
+			},
 		}
 	}
 
@@ -517,7 +527,7 @@ impl<BlockHash: Hash, Key: Hash, D: MetaDb> StateDbSync<BlockHash, Key, D> {
 		Q: std::hash::Hash + Eq,
 	{
 		if let Some(value) = self.non_canonical.get(key) {
-			return Ok(Some(value))
+			return Ok(Some(value));
 		}
 		db.get(key.as_ref()).map_err(Error::Db)
 	}
@@ -545,11 +555,12 @@ impl<BlockHash: Hash, Key: Hash, D: MetaDb> StateDb<BlockHash, Key, D> {
 				requested_mode.unwrap_or_default()
 			},
 
-			(false, None, _) =>
+			(false, None, _) => {
 				return Err(StateDbError::Metadata(
 					"An existing StateDb does not have PRUNING_MODE stored in its meta-data".into(),
 				)
-				.into()),
+				.into())
+			},
 
 			(false, Some(stored), None) => stored,
 
@@ -647,6 +658,16 @@ impl<BlockHash: Hash, Key: Hash, D: MetaDb> StateDb<BlockHash, Key, D> {
 		self.db.read().last_canonicalized()
 	}
 
+	/// Returns `true` until the first block is inserted or canonicalized.
+	///
+	/// State-db only knows the blocks that went through it. A state sync writes its trie nodes
+	/// straight to the database, so they do not change the answer.
+	///
+	/// Always `false` in [`PruningMode::ArchiveAll`], where state-db does not track blocks.
+	pub fn is_empty(&self) -> bool {
+		self.db.read().is_empty()
+	}
+
 	/// Check if block is pruned away.
 	pub fn is_pruned(&self, hash: &BlockHash, number: u64) -> IsPruned {
 		self.db.read().is_pruned(hash, number)
@@ -694,10 +715,12 @@ fn choose_pruning_mode(
 ) -> Result<PruningMode, StateDbError> {
 	match (stored, requested) {
 		(PruningMode::ArchiveAll, PruningMode::ArchiveAll) => Ok(PruningMode::ArchiveAll),
-		(PruningMode::ArchiveCanonical, PruningMode::ArchiveCanonical) =>
-			Ok(PruningMode::ArchiveCanonical),
-		(PruningMode::Constrained(_), PruningMode::Constrained(requested)) =>
-			Ok(PruningMode::Constrained(requested)),
+		(PruningMode::ArchiveCanonical, PruningMode::ArchiveCanonical) => {
+			Ok(PruningMode::ArchiveCanonical)
+		},
+		(PruningMode::Constrained(_), PruningMode::Constrained(requested)) => {
+			Ok(PruningMode::Constrained(requested))
+		},
 		(stored, requested) => Err(StateDbError::IncompatiblePruningModes { requested, stored }),
 	}
 }
@@ -784,6 +807,56 @@ mod tests {
 	fn canonical_archive_keeps_canonical() {
 		let (db, _) = make_test_db(PruningMode::ArchiveCanonical);
 		assert!(db.data_eq(&make_db(&[1, 21, 3, 91, 921, 922, 93, 94])));
+	}
+
+	#[test]
+	fn is_empty_until_the_first_block_except_in_archive_all() {
+		let mut db = make_db(&[]);
+		let (state_db_init, state_db) = StateDb::open(
+			db.clone(),
+			Some(PruningMode::Constrained(Constraints { max_blocks: Some(1) })),
+			false,
+			true,
+		)
+		.unwrap();
+		db.commit(&state_db_init);
+		assert!(state_db.is_empty());
+
+		db.commit(
+			&state_db
+				.insert_block(
+					&H256::from_low_u64_be(1),
+					1,
+					&H256::from_low_u64_be(0),
+					make_changeset(&[1], &[]),
+				)
+				.unwrap(),
+		);
+		assert!(!state_db.is_empty(), "a non-canonical block counts");
+
+		// The journal survives a restart.
+		let (_, reopened) = StateDb::<H256, H256, TestDb>::open(
+			db.clone(),
+			Some(PruningMode::Constrained(Constraints { max_blocks: Some(1) })),
+			false,
+			false,
+		)
+		.unwrap();
+		assert!(!reopened.is_empty());
+
+		db.commit(&state_db.canonicalize_block(&H256::from_low_u64_be(1)).unwrap());
+		assert!(!state_db.is_empty(), "a canonical block counts");
+
+		let mut db = make_db(&[]);
+		let (state_db_init, state_db) = StateDb::<H256, H256, TestDb>::open(
+			db.clone(),
+			Some(PruningMode::ArchiveAll),
+			false,
+			true,
+		)
+		.unwrap();
+		db.commit(&state_db_init);
+		assert!(!state_db.is_empty(), "archive-all never is");
 	}
 
 	#[test]

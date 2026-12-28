@@ -60,7 +60,8 @@ pub enum Subcommand {
     Key(sc_cli::KeySubcommand),
 
     // Build a chain specification.
-    BuildSpec(sc_cli::BuildSpecCmd),
+    #[command(alias = "export-chain-spec")]
+    BuildSpec(BuildSpecCmd),
 
     // Validate blocks.
     CheckBlock(sc_cli::CheckBlockCmd),
@@ -91,6 +92,75 @@ pub enum Subcommand {
     // Build a patched test chainspec from synced network state.
     #[command(name = "build-patched-spec")]
     CloneState(CloneStateCmd),
+}
+
+/// Build a chain specification (backwards-compatible `build-spec` / `export-chain-spec` command).
+#[derive(Debug, Clone, clap::Parser)]
+pub struct BuildSpecCmd {
+    /// Force raw genesis storage output.
+    #[arg(long)]
+    pub raw: bool,
+
+    /// Disable adding the default bootnode to the specification.
+    /// By default the `/ip4/127.0.0.1/tcp/30333/p2p/NODE_PEER_ID` bootnode is added to the
+    /// specification when no bootnode exists.
+    #[arg(long)]
+    pub disable_default_bootnode: bool,
+
+    /// `chain-spec` JSON file path. If omitted, prints to stdout.
+    #[arg(long)]
+    pub output: Option<PathBuf>,
+
+    #[allow(missing_docs)]
+    #[clap(flatten)]
+    pub shared_params: sc_cli::SharedParams,
+
+    #[allow(missing_docs)]
+    #[clap(flatten)]
+    pub node_key_params: sc_cli::NodeKeyParams,
+}
+
+impl BuildSpecCmd {
+    /// Run the build-spec command.
+    pub fn run(
+        &self,
+        mut spec: Box<dyn sc_service::ChainSpec>,
+        network_config: sc_service::config::NetworkConfiguration,
+    ) -> sc_cli::Result<()> {
+        log::info!("Building chain spec");
+
+        if spec.boot_nodes().is_empty() && !self.disable_default_bootnode {
+            let keys = network_config.node_key.into_keypair()?;
+            let peer_id = keys.public().to_peer_id();
+            let addr = sc_service::config::MultiaddrWithPeerId {
+                multiaddr: sc_network::config::build_multiaddr![Ip4([127, 0, 0, 1]), Tcp(30333u16)],
+                peer_id: peer_id.into(),
+            };
+            spec.add_boot_node(addr);
+        }
+
+        let json = sc_service::chain_ops::build_spec(&*spec, self.raw)?;
+        if let Some(ref path) = self.output {
+            std::fs::write(path, json)?;
+            println!("Exported chain spec to {}", path.display());
+        } else {
+            use std::io::Write;
+            if std::io::stdout().write_all(json.as_bytes()).is_err() {
+                let _ = std::io::stderr().write_all(b"Error writing to stdout\n");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl sc_cli::CliConfiguration for BuildSpecCmd {
+    fn shared_params(&self) -> &sc_cli::SharedParams {
+        &self.shared_params
+    }
+
+    fn node_key_params(&self) -> Option<&sc_cli::NodeKeyParams> {
+        Some(&self.node_key_params)
+    }
 }
 
 /// Build a patched clone chainspec by syncing state, exporting raw state, and applying test patch.

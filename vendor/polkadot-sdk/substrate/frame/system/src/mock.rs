@@ -30,9 +30,10 @@ frame_support::construct_runtime!(
 
 const NORMAL_DISPATCH_RATIO: Perbill = Perbill::from_percent(75);
 const MAX_BLOCK_WEIGHT: Weight = Weight::from_parts(1024, u64::MAX);
+const MAX_BLOCK_LENGTH: u32 = 2048;
 
 parameter_types! {
-	pub Version: RuntimeVersion = RuntimeVersion {
+	pub static Version: RuntimeVersion = RuntimeVersion {
 		spec_name: alloc::borrow::Cow::Borrowed("test"),
 		impl_name: alloc::borrow::Cow::Borrowed("system-test"),
 		authoring_version: 1,
@@ -63,8 +64,12 @@ parameter_types! {
 		})
 		.avg_block_initialization(Perbill::from_percent(0))
 		.build_or_panic();
-	pub RuntimeBlockLength: limits::BlockLength =
-		limits::BlockLength::max_with_normal_ratio(1024, NORMAL_DISPATCH_RATIO);
+	pub RuntimeBlockLength: limits::BlockLength = limits::BlockLength::builder()
+		.max_length(MAX_BLOCK_LENGTH)
+		.modify_max_length_for_class(DispatchClass::Normal, |m| {
+			*m = NORMAL_DISPATCH_RATIO * MAX_BLOCK_LENGTH
+		})
+		.build();
 }
 
 parameter_types! {
@@ -86,8 +91,15 @@ impl Get<u64> for DefaultNonceProvider {
 	}
 }
 
+parameter_types! {
+	/// Reference time of decoding one byte of an extrinsic.
+	pub static DecodeRefTimePerByte: u64 = 0;
+}
+
 #[derive_impl(frame_system::config_preludes::TestDefaultConfig)]
 impl Config for Test {
+	type ExtensionsWeightInfo =
+		frame_system::config_preludes::TestExtensionsWeight<DecodeRefTimePerByte>;
 	type BlockWeights = RuntimeBlockWeights;
 	type BlockLength = RuntimeBlockLength;
 	type Block = Block;
@@ -122,6 +134,9 @@ pub const CALL: &<Test as Config>::RuntimeCall =
 
 /// Create new externalities for `System` module tests.
 pub fn new_test_ext() -> sp_io::TestExternalities {
+	// Initialize logging
+	sp_tracing::try_init_simple();
+
 	let mut ext: sp_io::TestExternalities =
 		RuntimeGenesisConfig::default().build_storage().unwrap().into();
 	// Add to each test the initial weight of a block

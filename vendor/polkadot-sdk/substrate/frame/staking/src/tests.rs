@@ -452,7 +452,10 @@ fn staking_should_work() {
 		assert_ok!(Session::set_keys(
 			RuntimeOrigin::signed(3),
 			SessionKeys { other: 4.into() },
-			vec![]
+			SessionKeys { other: 4.into() }
+				.create_ownership_proof(&AccountId::from(3u32).encode())
+				.unwrap()
+				.encode(),
 		));
 
 		// No effects will be seen so far.
@@ -1299,7 +1302,7 @@ fn bond_extra_works() {
 		);
 
 		// Call the bond_extra function with a large number, should handle it
-		assert_ok!(Staking::bond_extra(RuntimeOrigin::signed(11), Balance::max_value()));
+		assert_ok!(Staking::bond_extra(RuntimeOrigin::signed(11), Balance::MAX));
 		// The full amount of the funds should now be in the total and active
 		assert_eq!(
 			Staking::ledger(11.into()).unwrap(),
@@ -1333,7 +1336,6 @@ fn bond_extra_controller_bad_state_works() {
 
 #[test]
 fn bond_extra_and_withdraw_unbonded_works() {
-	//
 	// * Should test
 	// * Given an account being bonded [and chosen as a validator](not mandatory)
 	// * It can add extra funds to the bonded account.
@@ -1545,7 +1547,6 @@ fn auto_withdraw_may_not_unlock_all_chunks() {
 
 #[test]
 fn rebond_works() {
-	//
 	// * Should test
 	// * Given an account being bonded [and chosen as a validator](not mandatory)
 	// * it can unbond a portion of its funds from the stash account.
@@ -2058,7 +2059,10 @@ fn switching_roles() {
 		assert_ok!(Session::set_keys(
 			RuntimeOrigin::signed(5),
 			SessionKeys { other: 6.into() },
-			vec![]
+			SessionKeys { other: 6.into() }
+				.create_ownership_proof(&AccountId::from(5u32).encode())
+				.unwrap()
+				.encode(),
 		));
 
 		mock::start_active_era(1);
@@ -2071,7 +2075,10 @@ fn switching_roles() {
 		assert_ok!(Session::set_keys(
 			RuntimeOrigin::signed(1),
 			SessionKeys { other: 2.into() },
-			vec![]
+			SessionKeys { other: 2.into() }
+				.create_ownership_proof(&AccountId::from(1u32).encode())
+				.unwrap()
+				.encode(),
 		));
 		// new stakes:
 		// 11: 1000 self vote
@@ -2180,7 +2187,10 @@ fn bond_with_little_staked_value_bounded() {
 			assert_ok!(Session::set_keys(
 				RuntimeOrigin::signed(1),
 				SessionKeys { other: 1.into() },
-				vec![]
+				SessionKeys { other: 1.into() }
+					.create_ownership_proof(&AccountId::from(1u32).encode())
+					.unwrap()
+					.encode(),
 			));
 
 			// 1 era worth of reward. BUT, we set the timestamp after on_initialize, so outdated by
@@ -2348,19 +2358,19 @@ fn phragmen_should_not_overflow() {
 		let _ = Staking::chill(RuntimeOrigin::signed(10));
 		let _ = Staking::chill(RuntimeOrigin::signed(20));
 
-		bond_validator(3, Votes::max_value() as Balance);
-		bond_validator(5, Votes::max_value() as Balance);
+		bond_validator(3, Votes::MAX as Balance);
+		bond_validator(5, Votes::MAX as Balance);
 
-		bond_nominator(7, Votes::max_value() as Balance, vec![3, 5]);
-		bond_nominator(9, Votes::max_value() as Balance, vec![3, 5]);
+		bond_nominator(7, Votes::MAX as Balance, vec![3, 5]);
+		bond_nominator(9, Votes::MAX as Balance, vec![3, 5]);
 
 		mock::start_active_era(1);
 
 		assert_eq_uvec!(validator_controllers(), vec![3, 5]);
 
 		// We can safely convert back to values within [u64, u128].
-		assert!(Staking::eras_stakers(active_era(), &3).total > Votes::max_value() as Balance);
-		assert!(Staking::eras_stakers(active_era(), &5).total > Votes::max_value() as Balance);
+		assert!(Staking::eras_stakers(active_era(), &3).total > Votes::MAX as Balance);
+		assert!(Staking::eras_stakers(active_era(), &5).total > Votes::MAX as Balance);
 	})
 }
 
@@ -5898,6 +5908,95 @@ mod sorted_list_provider {
 	}
 }
 
+mod score_provider {
+	use super::*;
+	use frame_election_provider_support::ScoreProvider;
+	use pallet_bags_list::{Error as BagsListError, ListError, NextNodeAutoRebagged};
+
+	type VoterBagsListInstance = pallet_bags_list::Instance1;
+
+	#[test]
+	fn score_only_for_nominators_and_validators() {
+		ExtBuilder::default().build_and_execute(|| {
+			// given validator 11, nominator 101, chilled staker 41 and unbonded account 777.
+			assert!(Validators::<Test>::contains_key(11));
+			assert!(Nominators::<Test>::contains_key(101));
+			assert!(
+				Ledger::<Test>::get(41).is_some() &&
+					!Validators::<Test>::contains_key(41) &&
+					!Nominators::<Test>::contains_key(41)
+			);
+			assert!(Ledger::<Test>::get(777).is_none());
+
+			// then only nominators and validators have a score.
+			for (who, score) in [(11, Some(1000)), (101, Some(500)), (41, None), (777, None)] {
+				assert_eq!(<Staking as ScoreProvider<_>>::score(&who), score, "account {who}");
+			}
+		});
+	}
+
+	#[test]
+	fn rebag_removes_stale_chilled_staker() {
+		ExtBuilder::default().build_and_execute(|| {
+			// given chilled staker 41 left in the voter list.
+			assert_ok!(<Test as Config>::VoterList::on_insert(41, 1000));
+
+			// when anyone rebags them
+			assert_ok!(VoterBagsList::rebag(RuntimeOrigin::signed(1), 41));
+
+			// then they are removed from the voter list.
+			assert!(!<Test as Config>::VoterList::contains(&41));
+		});
+	}
+
+	#[test]
+	fn rebag_cannot_reinsert_chilled_staker() {
+		ExtBuilder::default().build_and_execute(|| {
+			// given 21 chilling, which removes them from the voter list.
+			assert_ok!(Staking::chill(RuntimeOrigin::signed(21)));
+			assert!(!<Test as Config>::VoterList::contains(&21));
+
+			// when anyone tries to `rebag` them back in, it fails
+			assert_noop!(
+				VoterBagsList::rebag(RuntimeOrigin::signed(1), 21),
+				BagsListError::<Test, VoterBagsListInstance>::List(ListError::NodeNotFound)
+			);
+
+			// then 21 is still out of the voter list.
+			assert!(!<Test as Config>::VoterList::contains(&21));
+		});
+	}
+
+	#[test]
+	fn auto_rebag_cannot_reinsert_chilled_staker_at_cursor() {
+		// The auto-rebag cursor yields its account first even if it has since left the list. A
+		// staker that chills while the cursor points at them must not be put back.
+		ExtBuilder::default().build_and_execute(|| {
+			MaxAutoRebagPerBlock::set(1);
+			let on_idle = || {
+				<VoterBagsList as Hooks<BlockNumber>>::on_idle(System::block_number(), Weight::MAX)
+			};
+
+			// given the cursor pointing at validator 21.
+			for _ in 0..<Test as Config>::VoterList::count() {
+				if NextNodeAutoRebagged::<Test, VoterBagsListInstance>::get() == Some(21) {
+					break;
+				}
+				on_idle();
+			}
+			assert_eq!(NextNodeAutoRebagged::<Test, VoterBagsListInstance>::get(), Some(21));
+
+			// when 21 chills, and the auto-rebag runs in the same block.
+			assert_ok!(Staking::chill(RuntimeOrigin::signed(21)));
+			assert!(!<Test as Config>::VoterList::contains(&21));
+			on_idle();
+
+			// then 21 is still out of the voter list.
+			assert!(!<Test as Config>::VoterList::contains(&21));
+		});
+	}
+}
+
 #[test]
 fn force_apply_min_commission_works() {
 	let prefs = |c| ValidatorPrefs { commission: Perbill::from_percent(c), blocked: false };
@@ -6421,7 +6520,7 @@ fn test_legacy_claimed_rewards_is_checked_at_reward_payout() {
 		Pallet::<Test>::reward_by_ids(vec![(11, 1)]);
 		mock::start_active_era(3);
 
-		//verify rewards are not claimed
+		// verify rewards are not claimed
 		assert_eq!(
 			EraInfo::<Test>::is_rewards_claimed_with_legacy_fallback(
 				1,
@@ -7969,7 +8068,7 @@ mod ledger_recovery {
 
 			// however if 333 bonds extra, the wrong lock is updated.
 			bond_extra_no_checks(&333, 30);
-			assert_eq!(asset::staked::<Test>(&333), lock_444_before + 40 + 30); //not OK
+			assert_eq!(asset::staked::<Test>(&333), lock_444_before + 40 + 30); // not OK
 			assert_eq!(asset::staked::<Test>(&444), lock_444_before + 40); // OK
 
 			// recover the ledger bonded by 333 stash. Note that the total/lock needs to be
@@ -7990,7 +8089,7 @@ mod ledger_recovery {
 				Error::<Test>::CannotRestoreLedger
 			);
 
-			//and enforcing a new ledger lock/total on this non-corrupted ledger will work.
+			// and enforcing a new ledger lock/total on this non-corrupted ledger will work.
 			assert_ok!(Staking::restore_ledger(
 				RuntimeOrigin::root(),
 				444,

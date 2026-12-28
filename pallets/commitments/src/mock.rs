@@ -69,8 +69,6 @@ impl pallet_balances::Config for Test {
     type ExistentialDeposit = ConstTao<1>;
     type AccountStore = System;
     type WeightInfo = ();
-    type FreezeIdentifier = ();
-    type MaxFreezes = ();
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

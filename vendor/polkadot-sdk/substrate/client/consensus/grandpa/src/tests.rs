@@ -24,10 +24,10 @@ use async_trait::async_trait;
 use environment::HasVoted;
 use futures_timer::Delay;
 use parking_lot::{Mutex, RwLock};
-use sc_client_api::{KeyValueStates, StorageProvider};
+use sc_client_api::StorageProvider;
 use sc_consensus::{
 	BlockImport, BlockImportParams, BoxJustificationImport, ForkChoiceStrategy, ImportResult,
-	ImportedAux, ImportedState, StateAction, StorageChanges,
+	ImportedAux, StateAction, StorageChanges,
 };
 use sc_network::config::Role;
 use sc_network_test::{
@@ -1224,6 +1224,85 @@ async fn allows_reimporting_change_blocks() {
 	assert_eq!(block_import.import_block(block()).await.unwrap(), ImportResult::AlreadyInChain);
 }
 
+async fn stage_partial_state_from_source(
+	source_client: &PeersFullClient,
+	target_client: &PeersFullClient,
+	source_hash: Hash,
+	target_header: &<Block as BlockT>::Header,
+) {
+	use sc_client_api::{
+		partial_state::{PartialStateImport, PartialStateTarget, StateSyncChunkFor},
+		ProofProvider,
+	};
+
+	target_client
+		.begin_partial_state(PartialStateTarget {
+			header: target_header.clone(),
+			body: None,
+			justifications: None,
+		})
+		.await
+		.unwrap()
+		.unwrap();
+	let (proof, _) = source_client.read_proof_collection(source_hash, &[], usize::MAX).unwrap();
+	let (values, completed, nodes) =
+		target_client.verify_range_proof(*target_header.state_root(), proof, &[]).unwrap();
+	assert_eq!(completed, 0, "test state should fit in a single state-sync chunk");
+	target_client
+		.import_partial_state(&StateSyncChunkFor::<Block> {
+			block_hash: target_header.hash(),
+			state_root: *target_header.state_root(),
+			nodes,
+			start: vec![],
+			end: None,
+			child_trie_copies: values.child_trie_copies(),
+		})
+		.unwrap();
+}
+
+async fn stage_partial_state_entries(
+	target_client: &PeersFullClient,
+	header: &<Block as BlockT>::Header,
+	entries: &[(Vec<u8>, Vec<u8>)],
+) {
+	use sc_client_api::partial_state::{PartialStateImport, PartialStateTarget, StateSyncChunkFor};
+	use sp_trie::{LayoutV1, MemoryDB, TrieDBMutBuilder, TrieMut};
+
+	target_client
+		.begin_partial_state(PartialStateTarget {
+			header: header.clone(),
+			body: None,
+			justifications: None,
+		})
+		.await
+		.unwrap()
+		.unwrap();
+	let mut nodes = MemoryDB::<sp_runtime::traits::BlakeTwo256>::default();
+	let mut root = Default::default();
+	{
+		let mut trie = TrieDBMutBuilder::<LayoutV1<sp_runtime::traits::BlakeTwo256>>::new(
+			&mut nodes,
+			&mut root,
+		)
+		.build();
+		for (k, v) in entries {
+			trie.insert(k, v).unwrap();
+		}
+		trie.commit();
+	}
+	assert_eq!(root, *header.state_root());
+	target_client
+		.import_partial_state(&StateSyncChunkFor::<Block> {
+			block_hash: header.hash(),
+			state_root: *header.state_root(),
+			nodes,
+			start: vec![],
+			end: None,
+			child_trie_copies: vec![],
+		})
+		.unwrap();
+}
+
 // Light-state sync must restore already-finalized state without resetting the current voters,
 // including after a forced handoff.
 // PROTECTED_REGRESSION: changes require explicit human approval.
@@ -1234,7 +1313,12 @@ async fn known_finalized_header_imports_ordinary_state_before_and_after_forced_h
 		let initial_voters = make_ids(&[Ed25519Keyring::Alice]);
 		let recovered_voters = make_ids(&[Ed25519Keyring::Bob]);
 		let mut source = GrandpaTestNet::new(TestApi::new(initial_voters.clone()), 0, 1);
-		let mut target = GrandpaTestNet::new(TestApi::new(initial_voters.clone()), 0, 1);
+		let mut target = GrandpaTestNet::new(TestApi::new(initial_voters.clone()), 0, 0);
+		target.add_full_peer_with_config(FullPeerConfig {
+			sync_mode: sc_network::config::SyncMode::LightState,
+			notifications_protocols: vec![grandpa_protocol_name::NAME.into()],
+			..Default::default()
+		});
 		let target_peer = target.peer(0).client().clone();
 		let client = target_peer.as_client();
 		let (importer, _, link) = target.make_block_import(target_peer);
@@ -1255,6 +1339,7 @@ async fn known_finalized_header_imports_ordinary_state_before_and_after_forced_h
 				source_client.header(hash).unwrap().unwrap(),
 			);
 			first.body = source_client.block_body(hash).unwrap();
+			first.state_action = StateAction::Skip;
 			first.fork_choice = Some(ForkChoiceStrategy::LongestChain);
 			assert_matches!(importer.import_block(first).await.unwrap(), ImportResult::Imported(_));
 		}
@@ -1278,18 +1363,10 @@ async fn known_finalized_header_imports_ordinary_state_before_and_after_forced_h
 		assert_eq!(set.warp_sync_authority_set(&hash), None);
 
 		// Restore the state through the same reimport operation as light-state sync.
-		let entries = source_client
-			.storage_pairs(hash, None, None)
-			.unwrap()
-			.map(|(k, v)| (k.0, v.0))
-			.collect();
-		let state = ImportedState {
-			block: hash,
-			state: KeyValueStates::from([(vec![], (entries, vec![]))]),
-		};
+		stage_partial_state_from_source(&source_client, &client, hash, &header).await;
 		let mut import = BlockImportParams::new(BlockOrigin::NetworkInitialSync, header);
 		import.import_existing = true;
-		import.state_action = StateAction::ApplyChanges(StorageChanges::Import(state));
+		import.state_action = StateAction::ApplyChanges(StorageChanges::Import);
 		import.fork_choice = Some(ForkChoiceStrategy::LongestChain);
 		assert_matches!(importer.import_block(import).await.unwrap(), ImportResult::Imported(_));
 		assert_eq!(client.info().finalized_hash, hash);
@@ -1309,22 +1386,20 @@ async fn unknown_snapshot_requires_a_verified_grandpa_target_before_import() {
 	let source_client = source.peer(0).client().as_client();
 	let hash = source_client.info().best_hash;
 	let header = source_client.header(hash).unwrap().unwrap();
-	let entries = source_client
-		.storage_pairs(hash, None, None)
-		.unwrap()
-		.map(|(key, value)| (key.0, value.0))
-		.collect();
-	let state = ImportedState {
-		block: hash,
-		state: KeyValueStates::from([(Vec::new(), (entries, Vec::new()))]),
-	};
-	let mut import = BlockImportParams::new(BlockOrigin::NetworkInitialSync, header);
-	import.state_action = StateAction::ApplyChanges(StorageChanges::Import(state));
-	import.fork_choice = Some(ForkChoiceStrategy::LongestChain);
 
-	let mut target = GrandpaTestNet::new(TestApi::new(authorities), 0, 1);
+	let mut target = GrandpaTestNet::new(TestApi::new(authorities), 0, 0);
+	target.add_full_peer_with_config(FullPeerConfig {
+		sync_mode: sc_network::config::SyncMode::Warp,
+		notifications_protocols: vec![grandpa_protocol_name::NAME.into()],
+		..Default::default()
+	});
 	let peer = target.peer(0).client().clone();
 	let client = peer.as_client();
+	stage_partial_state_from_source(&source_client, &client, hash, &header).await;
+	let mut import = BlockImportParams::new(BlockOrigin::NetworkInitialSync, header);
+	import.state_action = StateAction::ApplyChanges(StorageChanges::Import);
+	import.fork_choice = Some(ForkChoiceStrategy::LongestChain);
+
 	let (block_import, _, _) = target.make_block_import(peer);
 	let err = block_import.import_block(import).await.unwrap_err();
 	assert!(err.to_string().contains("verified for its target hash"));
@@ -1342,25 +1417,23 @@ async fn state_import_uses_warp_verified_authority_set() {
 	let target_hash = source.peer(0).push_blocks(1, false)[0];
 	let source_client = source.peer(0).client().as_client();
 	let target_header = source_client.header(target_hash).unwrap().unwrap();
-	let key_values = source_client
-		.storage_pairs(target_hash, None, None)
-		.unwrap()
-		.map(|(key, value)| (key.0, value.0))
-		.collect();
-	let imported_state = ImportedState {
-		block: target_hash,
-		state: KeyValueStates::from([(Vec::new(), (key_values, Vec::new()))]),
-	};
 
-	let mut target = GrandpaTestNet::new(TestApi::new(runtime_authorities), 0, 1);
+	let mut target = GrandpaTestNet::new(TestApi::new(runtime_authorities), 0, 0);
+	target.add_full_peer_with_config(FullPeerConfig {
+		sync_mode: sc_network::config::SyncMode::Warp,
+		notifications_protocols: vec![grandpa_protocol_name::NAME.into()],
+		..Default::default()
+	});
 	let target_peer_client = target.peer(0).client().clone();
 	let target_client = target_peer_client.as_client();
 	let (block_import, _, link) = target.make_block_import(target_peer_client);
 	let authority_set = link.lock().as_ref().unwrap().shared_authority_set().clone();
 	authority_set.set_warp_sync_authority_set(target_hash, warp_set_id, warp_authorities.clone());
 
+	stage_partial_state_from_source(&source_client, &target_client, target_hash, &target_header)
+		.await;
 	let mut import = BlockImportParams::new(BlockOrigin::NetworkInitialSync, target_header);
-	import.state_action = StateAction::ApplyChanges(StorageChanges::Import(imported_state));
+	import.state_action = StateAction::ApplyChanges(StorageChanges::Import);
 	import.fork_choice = Some(ForkChoiceStrategy::LongestChain);
 	assert_matches!(block_import.import_block(import).await.unwrap(), ImportResult::Imported(_));
 
@@ -1416,13 +1489,9 @@ async fn non_warp_snapshot_with_pending_change_rejects_before_finalizing() {
 		);
 	let target_hash = target_header.hash();
 
-	let make_import = |header: <Block as BlockT>::Header, entries: Vec<(Vec<u8>, Vec<u8>)>| {
-		let imported_state = ImportedState {
-			block: header.hash(),
-			state: KeyValueStates::from([(Vec::new(), (entries, Vec::new()))]),
-		};
+	let make_import = |header: <Block as BlockT>::Header| {
 		let mut import = BlockImportParams::new(BlockOrigin::NetworkInitialSync, header);
-		import.state_action = StateAction::ApplyChanges(StorageChanges::Import(imported_state));
+		import.state_action = StateAction::ApplyChanges(StorageChanges::Import);
 		import.fork_choice = Some(ForkChoiceStrategy::LongestChain);
 		import
 	};
@@ -1441,8 +1510,9 @@ async fn non_warp_snapshot_with_pending_change_rejects_before_finalizing() {
 	let authority_set = link.lock().as_ref().unwrap().shared_authority_set().clone();
 
 	// Non-warp snapshot import must fail before touching local block/finality state.
+	stage_partial_state_entries(&target_client, &target_header, &key_values).await;
 	let err = block_import
-		.import_block(make_import(target_header.clone(), key_values.clone()))
+		.import_block(make_import(target_header.clone()))
 		.await
 		.unwrap_err();
 	assert!(err.to_string().contains("PendingChange"), "unexpected error: {err}");
@@ -1452,8 +1522,9 @@ async fn non_warp_snapshot_with_pending_change_rejects_before_finalizing() {
 
 	// Authenticating the current signers does not authenticate the pending handoff.
 	authority_set.set_warp_sync_authority_set(target_hash, 0, runtime_authorities.clone());
+	stage_partial_state_entries(&target_client, &target_header, &key_values).await;
 	let err = block_import
-		.import_block(make_import(target_header, key_values))
+		.import_block(make_import(target_header))
 		.await
 		.unwrap_err();
 	assert!(err.to_string().contains("PendingChange"), "unexpected error: {err}");
@@ -1463,21 +1534,65 @@ async fn non_warp_snapshot_with_pending_change_rejects_before_finalizing() {
 
 	// A fresh verified snapshot after enactment can initialize the recovered voters.
 	let later_hash = source.peer(0).push_blocks(1, false)[0];
-	let entries = source_client
-		.storage_pairs(later_hash, None, None)
-		.unwrap()
-		.map(|(key, value)| (key.0, value.0))
-		.collect();
 	let mut later_header = source_client.header(later_hash).unwrap().unwrap();
 	later_header.parent_hash = target_hash;
 	let later_hash = later_header.hash();
 	authority_set.set_warp_sync_authority_set(later_hash, warp_set_id, warp_authorities.clone());
+	stage_partial_state_from_source(
+		&source_client,
+		&target_client,
+		source_client.info().best_hash,
+		&later_header,
+	)
+	.await;
 	assert_matches!(
-		block_import.import_block(make_import(later_header, entries)).await.unwrap(),
+		block_import.import_block(make_import(later_header)).await.unwrap(),
 		ImportResult::Imported(_)
 	);
 	assert_eq!(target_client.info().finalized_hash, later_hash);
 	assert_eq!(authority_set.inner().current(), (warp_set_id, warp_authorities.as_slice()));
+}
+
+#[tokio::test]
+async fn rejected_old_block_without_changes() {
+	let peers_a = &[Ed25519Keyring::Alice, Ed25519Keyring::Bob, Ed25519Keyring::Charlie];
+	let peers_b = &[Ed25519Keyring::Alice, Ed25519Keyring::Bob];
+	let voters = make_ids(peers_a);
+	let api = TestApi::new(voters);
+	let mut net = GrandpaTestNet::new(api.clone(), 3, 0);
+
+	// Finalize block 2.
+	let hashes = net.peer(0).push_blocks(2, false);
+	net.peer(0).client().finalize_block(hashes[1], None, false).unwrap();
+
+	let client = net.peer(0).client().clone();
+	let (block_import, _, link) = net.make_block_import(client.clone());
+	let link = link.lock().take().unwrap();
+
+	let full_client = client.as_client();
+	assert_eq!(full_client.chain_info().finalized_number, 2);
+
+	// Add a fork at block 1 with a scheduled change.
+	let mut builder = BlockBuilderBuilder::new(&*full_client)
+		.on_parent_block(full_client.chain_info().genesis_hash)
+		.with_parent_block_number(0)
+		.build()
+		.unwrap();
+	add_scheduled_change(
+		&mut builder,
+		ScheduledChange { next_authorities: make_ids(peers_b), delay: 0 },
+	);
+	let block = builder.build().unwrap().block;
+
+	let mut import = BlockImportParams::new(BlockOrigin::File, block.header);
+	import.justifications = Some(Justifications::from((GRANDPA_ENGINE_ID, Vec::new())));
+	import.body = Some(block.extrinsics);
+	import.fork_choice = Some(ForkChoiceStrategy::Custom(false));
+
+	let changes_before = link.shared_authority_set().authority_set_changes();
+	assert!(block_import.import_block(import).await.is_err());
+
+	assert_eq!(changes_before, link.shared_authority_set().authority_set_changes());
 }
 
 #[tokio::test]
@@ -2960,6 +3075,315 @@ async fn revert_prunes_authority_changes() {
 		.map(|(_, n, _)| *n)
 		.collect();
 	assert_eq!(changes_num, [21, 27]);
+}
+
+#[tokio::test]
+async fn observer_finalizes_through_authority_set_change() {
+	sp_tracing::try_init_simple();
+	let peers_a = &[Ed25519Keyring::Alice, Ed25519Keyring::Bob, Ed25519Keyring::Charlie];
+	let peers_b = &[Ed25519Keyring::Alice, Ed25519Keyring::Bob, Ed25519Keyring::Charlie];
+
+	let mut net = GrandpaTestNet::new(TestApi::new(make_ids(peers_a)), 3, 0);
+	let voters = initialize_grandpa(&mut net, peers_a);
+
+	// Add observer peer without justification import so it can only finalize
+	// via gossiped commit messages, not via justification sync.
+	net.add_full_peer_with_config(FullPeerConfig {
+		notifications_protocols: vec![grandpa_protocol_name::NAME.into()],
+		disable_justification_import: true,
+		..Default::default()
+	});
+
+	// Set up peer #3 as a light observer (no keystore, cannot vote).
+	let notification_service = net.peers[3]
+		.take_notification_service(&grandpa_protocol_name::NAME.into())
+		.unwrap();
+	let observer = observer::run_grandpa_observer(
+		Config {
+			gossip_duration: TEST_GOSSIP_DURATION,
+			justification_generation_period: 32,
+			keystore: None,
+			name: Some("observer".to_string()),
+			local_role: Role::Full,
+			observer_enabled: true,
+			telemetry: None,
+			protocol_name: grandpa_protocol_name::NAME.into(),
+		},
+		net.peers[3].data.lock().take().expect("link initialized at startup; qed"),
+		net.peers[3].network_service().clone(),
+		net.peers[3].sync_service().clone(),
+		notification_service,
+	)
+	.unwrap();
+
+	// Push blocks 1-14.
+	net.peer(0).push_blocks(14, false);
+	// Block 15: schedule authority set change with delay=4 (enacted at block 20).
+	net.peer(0).generate_blocks(1, BlockOrigin::File, |mut builder| {
+		add_scheduled_change(
+			&mut builder,
+			ScheduledChange { next_authorities: make_ids(peers_b), delay: 4 },
+		);
+		builder.build().unwrap().block
+	});
+	// Push blocks 16-30.
+	net.peer(0).push_blocks(15, false);
+	net.run_until_sync().await;
+
+	for i in 0..4 {
+		assert_eq!(net.peer(i).client().info().best_number, 30, "Peer #{} failed to sync", i);
+	}
+
+	let net = Arc::new(Mutex::new(net));
+
+	tokio::spawn(voters);
+	tokio::spawn(observer);
+
+	// Wait for all 4 peers (including the observer) to finalize block 30.
+	// If the commit for the authority-change block is not gossiped, the observer will
+	// get stuck and this will time out.
+	let mut finality_notifications = Vec::new();
+	for peer_id in 0..4 {
+		let client = net.lock().peers[peer_id].client().clone();
+		finality_notifications.push(
+			client
+				.finality_notification_stream()
+				.take_while(|n| future::ready(n.header.number() < &30))
+				.for_each(move |_| future::ready(())),
+		);
+	}
+	let wait_for = futures::future::join_all(finality_notifications);
+	run_until_complete(wait_for, &net).await;
+}
+
+#[tokio::test]
+async fn startup_requests_justifications_above_best_block() {
+	for delay in [0, 1] {
+		let mut net = GrandpaTestNet::new(TestApi::new(make_ids(&[Ed25519Keyring::Alice])), 2, 0);
+		net.peer(0).generate_blocks(1, BlockOrigin::File, |mut builder| {
+			add_scheduled_change(
+				&mut builder,
+				ScheduledChange { next_authorities: make_ids(&[Ed25519Keyring::Bob]), delay },
+			);
+			builder.build().expect("scheduled change block builds").block
+		});
+		net.peer(0).push_blocks(delay as usize, false);
+
+		let source = net.peer(0).client().as_client();
+		let client = net.peer(1).client().clone();
+		let full_client = client.as_client();
+		let (block_import, ..) = net.make_block_import(client.clone());
+		for number in 1..=delay + 1 {
+			let hash = source
+				.expect_block_hash_from_id(&BlockId::Number(number))
+				.expect("source block exists");
+			let header = source
+				.header(hash)
+				.expect("header lookup succeeds")
+				.expect("source header exists");
+			let mut import = BlockImportParams::new(BlockOrigin::NetworkInitialSync, header);
+			import.state_action = sc_consensus::StateAction::Skip;
+			import.fork_choice = Some(ForkChoiceStrategy::Custom(false));
+			assert_matches!(
+				block_import.import_block(import).await.expect("header import succeeds"),
+				ImportResult::Imported(_)
+			);
+
+			if number < delay + 1 {
+				let (_, justification_import, _) = net.make_block_import(client.clone());
+				assert!(justification_import
+					.expect("GRANDPA imports justifications")
+					.on_start()
+					.await
+					.is_empty());
+			}
+		}
+		assert_eq!(full_client.chain_info().best_number, 0);
+
+		// Rebuild GRANDPA from persisted changes, as a restarted import queue does.
+		let (_, justification_import, link) = net.make_block_import(client.clone());
+		let mut justification_import =
+			justification_import.expect("GRANDPA imports justifications");
+		let link = link.lock().take().expect("GRANDPA link initialized");
+		let number = delay + 1;
+		let hash = source
+			.expect_block_hash_from_id(&BlockId::Number(number))
+			.expect("source block exists");
+		assert_eq!(
+			justification_import.on_start().await,
+			vec![(hash, number)],
+			"stored effective block needs a justification with delay {delay}",
+		);
+
+		let precommit = finality_grandpa::Precommit { target_hash: hash, target_number: number };
+		let message = finality_grandpa::Message::Precommit(precommit.clone());
+		let payload = sp_consensus_grandpa::localized_payload(1, 0, &message);
+		let commit = finality_grandpa::Commit {
+			target_hash: hash,
+			target_number: number,
+			precommits: vec![finality_grandpa::SignedPrecommit {
+				precommit,
+				signature: Ed25519Keyring::Alice.sign(&payload).into(),
+				id: Ed25519Keyring::Alice.public().into(),
+			}],
+		};
+		let proof =
+			GrandpaJustification::from_commit(&full_client, 1, commit).expect("valid commit");
+		justification_import
+			.import_justification(hash, number, (GRANDPA_ENGINE_ID, proof.encode()))
+			.await
+			.expect("signed justification finalizes the effective block");
+		assert_eq!(full_client.chain_info().finalized_number, number);
+		assert_eq!(link.shared_authority_set().set_id(), 1);
+		assert!(justification_import.on_start().await.is_empty());
+	}
+}
+
+#[tokio::test]
+async fn concurrent_finalization_of_change_block_doesnt_panic() {
+	// Regression test for a panic in `GrandpaBlockImport::import_justification`:
+	//
+	//     'returns Ok when no authority set change should be enacted; qed;'
+	//
+	// When importing a block that enacts a standard authority set change,
+	// `import_justification` verifies the block's justification against the current
+	// set id and then calls `environment::finalize_block` to enact the change. If
+	// another finalizer (the GRANDPA voter acting on a gossiped commit, or a
+	// justification imported via sync) finalizes the *same* block in the window
+	// between the verification and `finalize_block` acquiring the authority set lock,
+	// then `finalize_block` short-circuits on its "already finalized in the canonical
+	// chain" guard and returns `Ok(())` — while `import_justification` was told the
+	// block enacts a change (`enacts_change == true`), tripping the assertion.
+	//
+	// The fix decodes the justification without holding the authority-set lock and
+	// verifies it under the lock used for finalization. This test drives two
+	// drives two justification importers at the same change block concurrently. It
+	// does not force the exact historical interleaving, but it checks the intended
+	// stable outcome: one importer enacts the change, while the importer that lost
+	// the race observes its old-set justification as stale instead of panicking or
+	// finalizing the change twice.
+	let peers = &[Ed25519Keyring::Alice];
+	let voters = make_ids(peers);
+	let api = TestApi::new(voters);
+	let mut net = GrandpaTestNet::new(api.clone(), 1, 0);
+
+	let client = net.peer(0).client().clone();
+	let full_client = client.as_client();
+	let backend = client.as_backend();
+
+	// build a raw `GrandpaBlockImport` so we can drive `import_justification`
+	// (with `enacts_change = true`) directly, mirroring the internal `import_block`
+	// path that hits the assertion.
+	let (block_import, link) = block_import(
+		full_client.clone(),
+		JUSTIFICATION_IMPORT_PERIOD,
+		&api,
+		LongestChain::new(backend.clone()),
+		None,
+		None,
+	)
+	.unwrap();
+
+	// build block #1 scheduling an immediate (delay 0) authority set change.
+	let mut builder = BlockBuilderBuilder::new(&*full_client)
+		.on_parent_block(full_client.chain_info().best_hash)
+		.fetch_parent_block_number(&*full_client)
+		.unwrap()
+		.build()
+		.unwrap();
+	add_scheduled_change(
+		&mut builder,
+		ScheduledChange { next_authorities: make_ids(peers), delay: 0 },
+	);
+	let block = builder.build().unwrap().block;
+	let hash = block.hash();
+	let number = *block.header.number();
+
+	// import the change block *without* a justification: this registers the pending
+	// standard change in the shared authority set (set id stays 0). `import_block`
+	// reports `needs_justification == true` for it.
+	let mut import = BlockImportParams::new(BlockOrigin::File, block.header);
+	import.body = Some(block.extrinsics);
+	import.fork_choice = Some(ForkChoiceStrategy::LongestChain);
+	assert_matches!(
+		block_import.import_block(import).await.unwrap(),
+		ImportResult::Imported(ImportedAux { needs_justification: true, .. })
+	);
+
+	// a valid justification for the change block, signed by the current (set 0)
+	// authorities — exactly what a finalizer verifies before calling `finalize_block`.
+	let justification = {
+		let set_id = 0;
+		let round = 1;
+		let precommit = finality_grandpa::Precommit { target_hash: hash, target_number: number };
+		let msg = finality_grandpa::Message::Precommit(precommit.clone());
+		let encoded = sp_consensus_grandpa::localized_payload(round, set_id, &msg);
+		let signature = peers[0].sign(&encoded[..]).into();
+		let precommit = finality_grandpa::SignedPrecommit {
+			precommit,
+			signature,
+			id: peers[0].public().into(),
+		};
+		let commit = finality_grandpa::Commit {
+			target_hash: hash,
+			target_number: number,
+			precommits: vec![precommit],
+		};
+		GrandpaJustification::from_commit(&full_client, round, commit).unwrap()
+	};
+	let justification = justification.encode();
+
+	// Drive two justification importers at the same change block concurrently:
+	//  - one with `enacts_change = false`, standing in for a sync justification import that
+	//    finalizes the block and enacts the change;
+	//  - one with `enacts_change = true`, standing in for the block-import path that expects to
+	//    enact the change and which carries the assertion.
+	// Both go through `finalize_block` against the same shared authority set. The
+	// `enacts_change = true` path must not be able to verify against set 0, get
+	// overtaken, and then trip the assertion.
+	let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+
+	let other_finalizer = {
+		let block_import = block_import.clone();
+		let justification = justification.clone();
+		let barrier = barrier.clone();
+		std::thread::spawn(move || {
+			barrier.wait();
+			block_import.import_justification(
+				hash,
+				number,
+				(GRANDPA_ENGINE_ID, justification),
+				false,
+				false,
+			)
+		})
+	};
+
+	barrier.wait();
+	let import_result = block_import.import_justification(
+		hash,
+		number,
+		(GRANDPA_ENGINE_ID, justification),
+		true,
+		false,
+	);
+
+	// `join().unwrap()` would surface a panic on the other thread; the assertion would
+	// surface a panic on this one. Neither must happen.
+	let other_result = other_finalizer.join().unwrap();
+
+	// exactly one finalizer enacts the change; the one that was overtaken sees the
+	// already-advanced set id and rejects its now-stale justification.
+	let outcomes = [import_result, other_result];
+	assert_eq!(outcomes.iter().filter(|r| r.is_ok()).count(), 1, "exactly one finalizer enacts");
+	assert!(
+		outcomes.iter().any(|r| matches!(r, Err(ConsensusError::OutdatedJustification))),
+		"the overtaken finalizer rejects its stale justification",
+	);
+
+	// the authority set change was enacted exactly once and the block is finalized.
+	assert_eq!(link.shared_authority_set().set_id(), 1);
+	assert_eq!(full_client.info().finalized_number, number);
 }
 
 #[test]

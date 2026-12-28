@@ -442,6 +442,7 @@ fn override_default_heap_pages(config: Configuration, pages: u64) -> Configurati
             rate_limit: config.rpc.rate_limit,
             rate_limit_whitelisted_ips: config.rpc.rate_limit_whitelisted_ips,
             rate_limit_trust_proxy_headers: config.rpc.rate_limit_trust_proxy_headers,
+            request_logger_limit: config.rpc.request_logger_limit,
         },
     }
 }

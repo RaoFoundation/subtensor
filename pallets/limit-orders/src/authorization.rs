@@ -116,6 +116,9 @@ impl From<sp_runtime::MultiSignature> for OrderSignature {
             sp_runtime::MultiSignature::Ed25519(signature) => Self::Ed25519(signature),
             sp_runtime::MultiSignature::Sr25519(signature) => Self::Sr25519(signature),
             sp_runtime::MultiSignature::Ecdsa(signature) => Self::Ecdsa(signature),
+            sp_runtime::MultiSignature::Eth(signature) => {
+                Self::Ecdsa(sp_core::ecdsa::Signature::from_raw(signature.0))
+            }
         }
     }
 }

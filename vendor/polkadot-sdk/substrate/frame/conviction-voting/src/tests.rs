@@ -99,8 +99,9 @@ impl Polling<TallyOf<Test>> for TestPolls {
 		let mut polls = Polls::get();
 		let entry = polls.get_mut(&index);
 		let r = match entry {
-			Some(Ongoing(ref mut tally_mut_ref, class)) =>
-				f(PollStatus::Ongoing(tally_mut_ref, *class)),
+			Some(Ongoing(ref mut tally_mut_ref, class)) => {
+				f(PollStatus::Ongoing(tally_mut_ref, *class))
+			},
 			Some(Completed(when, succeeded)) => f(PollStatus::Completed(*when, *succeeded)),
 			None => f(PollStatus::None),
 		};
@@ -114,8 +115,9 @@ impl Polling<TallyOf<Test>> for TestPolls {
 		let mut polls = Polls::get();
 		let entry = polls.get_mut(&index);
 		let r = match entry {
-			Some(Ongoing(ref mut tally_mut_ref, class)) =>
-				f(PollStatus::Ongoing(tally_mut_ref, *class)),
+			Some(Ongoing(ref mut tally_mut_ref, class)) => {
+				f(PollStatus::Ongoing(tally_mut_ref, *class))
+			},
 			Some(Completed(when, succeeded)) => f(PollStatus::Completed(*when, *succeeded)),
 			None => f(PollStatus::None),
 		}?;
@@ -244,12 +246,14 @@ fn basic_voting_works() {
 		System::assert_last_event(tests::RuntimeEvent::Voting(Event::Voted {
 			who: 1,
 			vote: aye(2, 5),
+			poll_index: 3,
 		}));
 		assert_eq!(tally(3), Tally::from_parts(10, 0, 2));
 		assert_ok!(Voting::vote(RuntimeOrigin::signed(1), 3, nay(2, 5)));
 		System::assert_last_event(tests::RuntimeEvent::Voting(Event::Voted {
 			who: 1,
 			vote: nay(2, 5),
+			poll_index: 3,
 		}));
 		assert_eq!(tally(3), Tally::from_parts(0, 10, 0));
 		assert_eq!(Balances::usable_balance(1), 8);
@@ -258,6 +262,7 @@ fn basic_voting_works() {
 		System::assert_last_event(tests::RuntimeEvent::Voting(Event::Voted {
 			who: 1,
 			vote: aye(5, 1),
+			poll_index: 3,
 		}));
 		assert_eq!(tally(3), Tally::from_parts(5, 0, 5));
 		assert_ok!(Voting::vote(RuntimeOrigin::signed(1), 3, nay(5, 1)));
@@ -268,6 +273,7 @@ fn basic_voting_works() {
 		System::assert_last_event(tests::RuntimeEvent::Voting(Event::Voted {
 			who: 1,
 			vote: aye(10, 0),
+			poll_index: 3,
 		}));
 		assert_eq!(tally(3), Tally::from_parts(1, 0, 10));
 
@@ -279,6 +285,7 @@ fn basic_voting_works() {
 		System::assert_last_event(tests::RuntimeEvent::Voting(Event::VoteRemoved {
 			who: 1,
 			vote: nay(10, 0),
+			poll_index: 3,
 		}));
 		assert_eq!(tally(3), Tally::from_parts(0, 0, 0));
 
@@ -298,6 +305,7 @@ fn split_voting_works() {
 		System::assert_last_event(tests::RuntimeEvent::Voting(Event::Voted {
 			who: 1,
 			vote: split(10, 0),
+			poll_index: 3,
 		}));
 		assert_eq!(tally(3), Tally::from_parts(1, 0, 10));
 
@@ -305,6 +313,7 @@ fn split_voting_works() {
 		System::assert_last_event(tests::RuntimeEvent::Voting(Event::Voted {
 			who: 1,
 			vote: split(5, 5),
+			poll_index: 3,
 		}));
 		assert_eq!(tally(3), Tally::from_parts(0, 0, 5));
 		assert_eq!(Balances::usable_balance(1), 0);
@@ -313,6 +322,7 @@ fn split_voting_works() {
 		System::assert_last_event(tests::RuntimeEvent::Voting(Event::VoteRemoved {
 			who: 1,
 			vote: split(5, 5),
+			poll_index: 3,
 		}));
 		assert_eq!(tally(3), Tally::from_parts(0, 0, 0));
 
@@ -332,6 +342,7 @@ fn abstain_voting_works() {
 		System::assert_last_event(tests::RuntimeEvent::Voting(Event::Voted {
 			who: 1,
 			vote: split_abstain(0, 0, 10),
+			poll_index: 3,
 		}));
 		assert_eq!(tally(3), Tally::from_parts(0, 0, 10));
 
@@ -339,6 +350,7 @@ fn abstain_voting_works() {
 		System::assert_last_event(tests::RuntimeEvent::Voting(Event::Voted {
 			who: 6,
 			vote: split_abstain(10, 0, 20),
+			poll_index: 3,
 		}));
 		assert_eq!(tally(3), Tally::from_parts(1, 0, 40));
 
@@ -346,6 +358,7 @@ fn abstain_voting_works() {
 		System::assert_last_event(tests::RuntimeEvent::Voting(Event::Voted {
 			who: 6,
 			vote: split_abstain(0, 0, 40),
+			poll_index: 3,
 		}));
 
 		assert_eq!(tally(3), Tally::from_parts(0, 0, 50));
@@ -356,6 +369,7 @@ fn abstain_voting_works() {
 		System::assert_last_event(tests::RuntimeEvent::Voting(Event::VoteRemoved {
 			who: 1,
 			vote: split_abstain(0, 0, 10),
+			poll_index: 3,
 		}));
 		assert_eq!(tally(3), Tally::from_parts(0, 0, 40));
 
@@ -363,6 +377,7 @@ fn abstain_voting_works() {
 		System::assert_last_event(tests::RuntimeEvent::Voting(Event::VoteRemoved {
 			who: 6,
 			vote: split_abstain(0, 0, 40),
+			poll_index: 3,
 		}));
 		assert_eq!(tally(3), Tally::from_parts(0, 0, 0));
 
@@ -1049,5 +1064,221 @@ fn voting_hooks_are_called_correctly() {
 		// Removing unsuccessful vote when completed should lock if given amount from the hook
 		assert_ok!(Voting::unlock(RuntimeOrigin::signed(1), c, 1));
 		assert_eq!(Balances::usable_balance(1), 5);
+	});
+}
+
+#[test]
+fn empty_tally_approval_is_zero() {
+	new_test_ext().execute_with(|| {
+		let empty_tally = Tally::<u64, <Test as Config>::MaxTurnout>::from_parts(0, 0, 0);
+		assert_eq!(
+			<TallyOf<Test> as VoteTally<u64, u8>>::approval(&empty_tally, 0),
+			Perbill::zero(),
+		);
+
+		let only_ayes = Tally::<u64, <Test as Config>::MaxTurnout>::from_parts(10, 0, 10);
+		assert_eq!(<TallyOf<Test> as VoteTally<u64, u8>>::approval(&only_ayes, 0), Perbill::one(),);
+
+		let only_nays = Tally::<u64, <Test as Config>::MaxTurnout>::from_parts(0, 10, 0);
+		assert_eq!(<TallyOf<Test> as VoteTally<u64, u8>>::approval(&only_nays, 0), Perbill::zero(),);
+
+		let mixed = Tally::<u64, <Test as Config>::MaxTurnout>::from_parts(3, 7, 3);
+		assert_eq!(
+			<TallyOf<Test> as VoteTally<u64, u8>>::approval(&mixed, 0),
+			Perbill::from_percent(30),
+		);
+	});
+}
+
+#[test]
+fn failed_tally_remove_leaves_tally_unchanged() {
+	// Underflow in `ayes` after subtracting `support`.
+	let initial = TallyOf::<Test>::from_parts(0, 0, 10);
+	let mut t = initial.clone();
+	assert!(t.remove(aye(10, 0)).is_none());
+	assert_eq!(t, initial);
+
+	// Underflow in `nays` after subtracting `support` and `ayes`.
+	let initial = TallyOf::<Test>::from_parts(1, 0, 10);
+	let mut t = initial.clone();
+	assert!(t.remove(split(10, 10)).is_none());
+	assert_eq!(t, initial);
+
+	// Underflow in `support` on abstain after subtracting aye.
+	let initial = TallyOf::<Test>::from_parts(0, 0, 10);
+	let mut t = initial.clone();
+	assert!(t.remove(split_abstain(10, 0, 10)).is_none());
+	assert_eq!(t, initial);
+}
+
+#[test]
+fn failed_tally_add_leaves_tally_unchanged() {
+	// Overflow in `ayes` after adding `support`.
+	let initial = TallyOf::<Test>::from_parts(u64::MAX, 0, 0);
+	let mut t = initial.clone();
+	assert!(t.add(aye(10, 0)).is_none());
+	assert_eq!(t, initial);
+
+	// Overflow in `nays` after adding `support` and `ayes`.
+	let initial = TallyOf::<Test>::from_parts(0, u64::MAX, 0);
+	let mut t = initial.clone();
+	assert!(t.add(split(10, 10)).is_none());
+	assert_eq!(t, initial);
+
+	// Overflow in `support` on abstain after adding aye.
+	let initial = TallyOf::<Test>::from_parts(0, 0, u64::MAX - 10);
+	let mut t = initial.clone();
+	assert!(t.add(split_abstain(10, 0, 10)).is_none());
+	assert_eq!(t, initial);
+}
+
+#[test]
+fn unlock_does_not_create_storage() {
+	new_test_ext().execute_with(|| {
+		assert!(VotingOf::<Test>::default().is_zero());
+
+		assert_ok!(Voting::unlock(RuntimeOrigin::signed(1), 0, 42));
+		assert_ok!(Voting::unlock(RuntimeOrigin::signed(1), 200, 42));
+		assert_ok!(Voting::unlock(RuntimeOrigin::signed(1), 0, 2));
+
+		assert_eq!(VotingFor::<Test>::iter().count(), 0);
+		assert_eq!(ClassLocksFor::<Test>::iter().count(), 0);
+	});
+}
+
+#[test]
+fn unlock_removes_stored_default_values() {
+	new_test_ext().execute_with(|| {
+		VotingFor::<Test>::insert(42, 0, VotingOf::<Test>::default());
+		ClassLocksFor::<Test>::insert(42, ClassLocksFor::<Test>::get(42));
+		assert_eq!(VotingFor::<Test>::iter().count(), 1);
+		assert_eq!(ClassLocksFor::<Test>::iter().count(), 1);
+
+		assert_ok!(Voting::unlock(RuntimeOrigin::signed(1), 0, 42));
+
+		assert_eq!(VotingFor::<Test>::iter().count(), 0);
+		assert_eq!(ClassLocksFor::<Test>::iter().count(), 0);
+	});
+}
+
+#[test]
+fn voting_storage_is_removed_when_nothing_is_locked() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(Voting::vote(RuntimeOrigin::signed(1), 3, aye(5, 1)));
+		let c = class(3);
+		assert!(VotingFor::<Test>::contains_key(1, c));
+		assert!(ClassLocksFor::<Test>::contains_key(1));
+
+		Polls::set(vec![(3, Completed(3, true))].into_iter().collect());
+		assert_ok!(Voting::remove_vote(RuntimeOrigin::signed(1), Some(c), 3));
+
+		// The prior lock keeps both entries until it expires at block 6.
+		assert_ok!(Voting::unlock(RuntimeOrigin::signed(1), c, 1));
+		assert!(VotingFor::<Test>::contains_key(1, c));
+		assert!(ClassLocksFor::<Test>::contains_key(1));
+		assert_eq!(Balances::usable_balance(1), 5);
+
+		run_to(6);
+		assert_ok!(Voting::unlock(RuntimeOrigin::signed(1), c, 1));
+		assert_eq!(VotingFor::<Test>::iter().count(), 0);
+		assert_eq!(ClassLocksFor::<Test>::iter().count(), 0);
+		assert_eq!(Balances::usable_balance(1), 10);
+	});
+}
+
+#[test]
+fn delegation_storage_is_removed_when_delegation_ends() {
+	new_test_ext().execute_with(|| {
+		// The target has an entry for as long as it holds delegated voting power.
+		assert_ok!(Voting::delegate(RuntimeOrigin::signed(1), 0, 2, Conviction::Locked1x, 5));
+		assert!(VotingFor::<Test>::contains_key(2, 0));
+		assert_ok!(Voting::undelegate(RuntimeOrigin::signed(1), 0));
+		assert!(!VotingFor::<Test>::contains_key(2, 0));
+
+		// The delegator keeps its entries until the lock of the delegation expires at block 4.
+		assert_ok!(Voting::unlock(RuntimeOrigin::signed(1), 0, 1));
+		assert!(VotingFor::<Test>::contains_key(1, 0));
+		assert!(ClassLocksFor::<Test>::contains_key(1));
+		assert_eq!(Balances::usable_balance(1), 5);
+
+		run_to(4);
+		assert_ok!(Voting::unlock(RuntimeOrigin::signed(1), 0, 1));
+		assert_eq!(VotingFor::<Test>::iter().count(), 0);
+		assert_eq!(ClassLocksFor::<Test>::iter().count(), 0);
+		assert_eq!(Balances::usable_balance(1), 10);
+	});
+}
+
+#[test]
+fn delegate_with_zero_balance_is_rejected() {
+	new_test_ext().execute_with(|| {
+		for conviction in [Conviction::None, Conviction::Locked1x] {
+			assert_noop!(
+				Voting::delegate(RuntimeOrigin::signed(1), 0, 2, conviction, 0),
+				Error::<Test>::ZeroBalance
+			);
+		}
+		assert_eq!(VotingFor::<Test>::iter().count(), 0);
+		assert_eq!(ClassLocksFor::<Test>::iter().count(), 0);
+	});
+}
+
+#[test]
+fn undelegate_works_for_stored_zero_balance_delegation() {
+	new_test_ext().execute_with(|| {
+		// Delegations with a zero balance were accepted in the past and may still be in storage.
+		VotingFor::<Test>::insert(
+			1,
+			0,
+			VotingOf::<Test>::Delegating(Delegating {
+				balance: 0,
+				target: 2,
+				conviction: Conviction::Locked1x,
+				delegations: Default::default(),
+				prior: Default::default(),
+			}),
+		);
+
+		assert_ok!(Voting::undelegate(RuntimeOrigin::signed(1), 0));
+		assert!(!VotingFor::<Test>::contains_key(2, 0));
+		assert_eq!(Balances::usable_balance(1), 10);
+
+		// The conviction of the delegation still sets a lock period, which ends at block 4.
+		assert_ok!(Voting::unlock(RuntimeOrigin::signed(1), 0, 1));
+		assert!(VotingFor::<Test>::contains_key(1, 0));
+
+		run_to(4);
+		assert_ok!(Voting::unlock(RuntimeOrigin::signed(1), 0, 1));
+		assert_eq!(VotingFor::<Test>::iter().count(), 0);
+		assert_eq!(ClassLocksFor::<Test>::iter().count(), 0);
+	});
+}
+
+#[test]
+fn zero_balance_vote_is_kept_by_unlock() {
+	new_test_ext().execute_with(|| {
+		// A vote with a zero balance locks nothing, but it stays recorded.
+		assert_ok!(Voting::vote(RuntimeOrigin::signed(1), 3, aye(0, 1)));
+		let c = class(3);
+		assert_eq!(tally(3), Tally::from_parts(0, 0, 0));
+		assert_ok!(Voting::unlock(RuntimeOrigin::signed(2), c, 1));
+		assert!(VotingFor::<Test>::contains_key(1, c));
+		assert!(!ClassLocksFor::<Test>::contains_key(1));
+		assert_eq!(Balances::usable_balance(1), 10);
+
+		// It still carries the voting power that is delegated to the voter afterwards.
+		assert_ok!(Voting::delegate(RuntimeOrigin::signed(2), c, 1, Conviction::Locked1x, 20));
+		assert_eq!(tally(3), Tally::from_parts(20, 0, 20));
+		assert_ok!(Voting::unlock(RuntimeOrigin::signed(2), c, 1));
+		assert_eq!(tally(3), Tally::from_parts(20, 0, 20));
+		assert_ok!(Voting::undelegate(RuntimeOrigin::signed(2), c));
+		assert_eq!(tally(3), Tally::from_parts(0, 0, 0));
+		assert!(VotingFor::<Test>::contains_key(1, c));
+
+		// Nothing is left once the vote is removed.
+		assert_ok!(Voting::remove_vote(RuntimeOrigin::signed(1), Some(c), 3));
+		assert_ok!(Voting::unlock(RuntimeOrigin::signed(1), c, 1));
+		assert!(!VotingFor::<Test>::contains_key(1, c));
+		assert!(!ClassLocksFor::<Test>::contains_key(1));
 	});
 }

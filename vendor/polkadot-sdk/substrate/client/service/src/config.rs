@@ -235,6 +235,7 @@ impl Configuration {
 			state_pruning: self.state_pruning.clone(),
 			source: self.database.clone(),
 			blocks_pruning: self.blocks_pruning,
+			pruning_filters: Default::default(),
 			metrics_registry: self.prometheus_registry().cloned(),
 		}
 	}
@@ -330,8 +331,8 @@ pub struct RpcConfiguration {
 	pub max_subs_per_conn: u32,
 	/// JSON-RPC server default port.
 	pub port: u16,
-	/// The number of messages the JSON-RPC server is allowed to keep in memory.
-	pub message_buffer_capacity: u32,
+	/// The number of messages the JSON-RPC server is allowed to keep in memory per connection.
+	pub message_buffer_capacity: NonZeroU32,
 	/// JSON-RPC server batch config.
 	pub batch_config: RpcBatchRequestConfig,
 	/// RPC rate limit per minute.
@@ -340,6 +341,8 @@ pub struct RpcConfiguration {
 	pub rate_limit_whitelisted_ips: Vec<IpNetwork>,
 	/// RPC rate limit trust proxy headers.
 	pub rate_limit_trust_proxy_headers: bool,
+	/// RPC logger capacity (default: 1024).
+	pub request_logger_limit: u32,
 }
 
 /// Runtime executor configuration.

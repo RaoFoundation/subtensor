@@ -16,19 +16,24 @@
 // limitations under the License.
 
 use crate::{
-	subxt_client::{self, runtime_types::pallet_revive::storage::ContractInfo, SrcChainConfig},
 	ClientError, H160,
+	subxt_client::{
+		self, SrcChainConfig,
+		runtime_types::pallet_revive::storage::{AccountType, ContractInfo},
+	},
 };
-use subxt::{storage::Storage, OnlineClient};
+use subxt::client::OnlineClientAtBlock;
 
-/// A wrapper around the Substrate Storage API.
+/// A wrapper around the Substrate Storage API for a given block.
 #[derive(Clone)]
-pub struct StorageApi(Storage<SrcChainConfig, OnlineClient<SrcChainConfig>>);
+pub struct StorageApi {
+	at_block: OnlineClientAtBlock<SrcChainConfig>,
+}
 
 impl StorageApi {
-	/// Create a new instance of the StorageApi.
-	pub fn new(api: Storage<SrcChainConfig, OnlineClient<SrcChainConfig>>) -> Self {
-		Self(api)
+	/// Create a new instance of the StorageApi anchored at `at_block`.
+	pub fn new(at_block: OnlineClientAtBlock<SrcChainConfig>) -> Self {
+		Self { at_block }
 	}
 
 	/// Get the contract info for the given contract address.
@@ -36,26 +41,20 @@ impl StorageApi {
 		&self,
 		contract_address: &H160,
 	) -> Result<ContractInfo, ClientError> {
-		// TODO: remove once subxt is updated
 		let contract_address: subxt::utils::H160 = contract_address.0.into();
 
-		let query = subxt_client::storage().revive().contract_info_of(contract_address);
-		let Some(info) = self.0.fetch(&query).await? else {
+		let query = subxt_client::storage().revive().account_info_of().unvalidated();
+		let entry = self.at_block.storage().entry(query)?;
+		let Some(info) = entry.try_fetch((contract_address,)).await? else {
+			return Err(ClientError::ContractNotFound);
+		};
+		let info = info.decode()?;
+
+		let AccountType::Contract(contract_info) = info.account_type else {
 			return Err(ClientError::ContractNotFound);
 		};
 
-		Ok(info)
-	}
-
-	/// Get the contract code for the given contract address.
-	pub async fn get_contract_code(
-		&self,
-		contract_address: &H160,
-	) -> Result<Option<Vec<u8>>, ClientError> {
-		let ContractInfo { code_hash, .. } = self.get_contract_info(contract_address).await?;
-		let query = subxt_client::storage().revive().pristine_code(code_hash);
-		let result = self.0.fetch(&query).await?.map(|v| v.0);
-		Ok(result)
+		Ok(contract_info)
 	}
 
 	/// Get the contract trie id for the given contract address.

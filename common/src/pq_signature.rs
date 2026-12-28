@@ -110,6 +110,7 @@ impl From<MultiSignature> for SubtensorSignature {
             MultiSignature::Ed25519(sig) => Self::Ed25519(sig),
             MultiSignature::Sr25519(sig) => Self::Sr25519(sig),
             MultiSignature::Ecdsa(sig) => Self::Ecdsa(sig),
+            MultiSignature::Eth(sig) => Self::Ecdsa(sp_core::ecdsa::Signature::from_raw(sig.0)),
         }
     }
 }

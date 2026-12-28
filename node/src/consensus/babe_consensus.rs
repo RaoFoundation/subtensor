@@ -163,7 +163,7 @@ impl ConsensusMechanism for BabeConsensus {
                   task_manager: &TaskManager,
                   telemetry: Option<TelemetryHandle>,
                   grandpa_block_import: GrandpaBlockImport,
-                  transaction_pool: Arc<TransactionPoolHandle<Block, FullClient>>| {
+                  transaction_pool: Arc<TransactionPoolHandle<Block>>| {
                 let configuration = sc_consensus_babe::configuration(&*client)?;
                 // When Babe slot duration is zero, it means we are running an Aura runtime with a
                 // placeholder BabeApi, therefore the BabeApi is invalid.
@@ -178,19 +178,7 @@ impl ConsensusMechanism for BabeConsensus {
                     ));
                 }
 
-                let (babe_import, babe_link) = sc_consensus_babe::block_import(
-                    configuration,
-                    grandpa_block_import.clone(),
-                    client.clone(),
-                )?;
-
-                let conditional_block_import = ConditionalEVMBlockImport::new(
-                    babe_import.clone(),
-                    FrontierBlockImport::new(babe_import.clone(), client.clone()),
-                    skip_history_backfill,
-                );
-
-                let slot_duration = babe_link.config().slot_duration();
+                let slot_duration = configuration.slot_duration();
                 let create_inherent_data_providers = move |_, ()| async move {
                     let timestamp = sp_timestamp::InherentDataProvider::from_system_time();
                     let slot =
@@ -201,20 +189,31 @@ impl ConsensusMechanism for BabeConsensus {
                     Ok((slot, timestamp))
                 };
 
+                let (babe_import, babe_link) = sc_consensus_babe::block_import(
+                    configuration,
+                    grandpa_block_import.clone(),
+                    client.clone(),
+                    create_inherent_data_providers,
+                    sc_consensus::LongestChain::new(backend.clone()),
+                    OffchainTransactionPoolFactory::new(transaction_pool),
+                )?;
+
+                let conditional_block_import = ConditionalEVMBlockImport::new(
+                    babe_import.clone(),
+                    FrontierBlockImport::new(babe_import.clone(), client.clone()),
+                    skip_history_backfill,
+                );
+
                 let (import_queue, babe_worker_handle) =
                     sc_consensus_babe::import_queue(sc_consensus_babe::ImportQueueParams {
                         link: babe_link.clone(),
                         block_import: conditional_block_import.clone(),
                         justification_import: Some(Box::new(grandpa_block_import)),
                         client,
-                        select_chain: sc_consensus::LongestChain::new(backend.clone()),
-                        create_inherent_data_providers,
+                        slot_duration,
                         spawner: &task_manager.spawn_essential_handle(),
                         registry: config.prometheus_registry(),
                         telemetry,
-                        offchain_tx_pool_factory: OffchainTransactionPoolFactory::new(
-                            transaction_pool,
-                        ),
                     })?;
 
                 self.babe_link = Some(babe_link);

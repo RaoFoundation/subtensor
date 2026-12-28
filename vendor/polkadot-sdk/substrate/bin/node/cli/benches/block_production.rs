@@ -92,11 +92,12 @@ fn new_node(tokio_handle: Handle) -> node_cli::service::NewFullBase {
 			id_provider: Default::default(),
 			max_subs_per_conn: Default::default(),
 			port: 9944,
-			message_buffer_capacity: Default::default(),
+			message_buffer_capacity: sc_cli::RPC_DEFAULT_MESSAGE_CAPACITY_PER_CONN,
 			batch_config: RpcBatchRequestConfig::Unlimited,
 			rate_limit: None,
 			rate_limit_whitelisted_ips: Default::default(),
 			rate_limit_trust_proxy_headers: Default::default(),
+			request_logger_limit: 1024,
 		},
 		prometheus_config: None,
 		telemetry_endpoints: None,
@@ -116,6 +117,7 @@ fn new_node(tokio_handle: Handle) -> node_cli::service::NewFullBase {
 		config,
 		None,
 		false,
+		Default::default(),
 		|_, _| (),
 	)
 	.expect("creating a full node doesn't fail")

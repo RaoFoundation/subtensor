@@ -6,10 +6,7 @@ use frame_support::{
     storage::{TransactionOutcome, with_transaction},
     traits::{
         Imbalance, IsSubType, OnUnbalanced,
-        fungible::{
-            Balanced, Credit, Debt, DecreaseIssuance, Imbalance as FungibleImbalance,
-            IncreaseIssuance, Inspect,
-        },
+        fungible::{Balanced, Credit, Debt, Inspect},
         tokens::{Precision, WithdrawConsequence},
     },
     weights::{WeightToFeeCoefficient, WeightToFeeCoefficients, WeightToFeePolynomial},
@@ -28,7 +25,7 @@ use sp_runtime::{
 // Pallets
 use pallet_subtensor::Call as SubtensorCall;
 use pallet_transaction_payment::Config as PTPConfig;
-use pallet_transaction_payment::{Multiplier, MultiplierUpdate, OnChargeTransaction};
+use pallet_transaction_payment::{Multiplier, MultiplierUpdate, OnChargeTransaction, TxCreditHold};
 use subtensor_swap_interface::SwapHandler;
 
 // Misc
@@ -334,11 +331,7 @@ impl<T> Default for TransactionFeeHandler<T> {
     }
 }
 
-type BalancesImbalanceOf<T> = FungibleImbalance<
-    <T as pallet_balances::Config>::Balance,
-    DecreaseIssuance<AccountIdOf<T>, pallet_balances::Pallet<T>>,
-    IncreaseIssuance<AccountIdOf<T>, pallet_balances::Pallet<T>>,
->;
+type BalancesImbalanceOf<T> = Credit<AccountIdOf<T>, pallet_balances::Pallet<T>>;
 
 impl<T> OnUnbalanced<BalancesImbalanceOf<T>> for TransactionFeeHandler<T>
 where
@@ -655,6 +648,10 @@ impl<F, OU> SubtensorTxFeeHandler<F, OU> {
             None => Vec::new(),
         }
     }
+}
+
+impl<T: PTPConfig, F, OU> TxCreditHold<T> for SubtensorTxFeeHandler<F, OU> {
+    type Credit = ();
 }
 
 impl<T, F, OU> OnChargeTransaction<T> for SubtensorTxFeeHandler<F, OU>

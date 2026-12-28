@@ -584,7 +584,7 @@ where
     }
 
     fn metadata() -> Vec<TransactionExtensionMetadata> {
-        ChargeTransactionPayment::<T>::metadata()
+        <ChargeTransactionPayment<T> as TransactionExtension<RuntimeCallOf<T>>>::metadata()
     }
 
     fn post_dispatch_details(
@@ -626,7 +626,7 @@ where
                 pays_fee: Pays::Yes,
             };
         }
-        ChargeTransactionPayment::<T>::post_dispatch_details(
+        <ChargeTransactionPayment<T> as TransactionExtension<RuntimeCallOf<T>>>::post_dispatch_details(
             pre,
             &fee_info,
             &fee_post_info,
@@ -640,7 +640,9 @@ where
         info: &DispatchInfoOf<RuntimeCallOf<T>>,
         len: usize,
     ) -> TransactionValidity {
-        ChargeTransactionPayment::<T>::bare_validate(call, info, len)
+        <ChargeTransactionPayment<T> as TransactionExtension<RuntimeCallOf<T>>>::bare_validate(
+            call, info, len,
+        )
     }
 
     fn bare_validate_and_prepare(
@@ -648,7 +650,9 @@ where
         info: &DispatchInfoOf<RuntimeCallOf<T>>,
         len: usize,
     ) -> Result<(), TransactionValidityError> {
-        ChargeTransactionPayment::<T>::bare_validate_and_prepare(call, info, len)
+        <ChargeTransactionPayment<T> as TransactionExtension<RuntimeCallOf<T>>>::bare_validate_and_prepare(
+            call, info, len,
+        )
     }
 
     fn bare_post_dispatch(
@@ -657,7 +661,9 @@ where
         len: usize,
         result: &DispatchResult,
     ) -> Result<(), TransactionValidityError> {
-        ChargeTransactionPayment::<T>::bare_post_dispatch(info, post_info, len, result)
+        <ChargeTransactionPayment<T> as TransactionExtension<RuntimeCallOf<T>>>::bare_post_dispatch(
+            info, post_info, len, result,
+        )
     }
 }
 
@@ -2184,7 +2190,7 @@ mod tests {
                         Val::Charge {
                             tip: huge_tip,
                             who: signer(),
-                            fee: TaoBalance::new(1_000),
+                            fee_with_tip: huge_tip.saturating_add(TaoBalance::new(1_000)),
                         },
                         &RuntimeOrigin::signed(signer()),
                         &call,

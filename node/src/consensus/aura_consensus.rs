@@ -154,12 +154,15 @@ impl ConsensusMechanism for AuraConsensus {
                   task_manager: &TaskManager,
                   telemetry: Option<TelemetryHandle>,
                   grandpa_block_import: GrandpaBlockImport,
-                  transaction_pool: Arc<TransactionPoolHandle<Block, FullClient>>| {
+                  transaction_pool: Arc<TransactionPoolHandle<Block>>| {
                 let expected_babe_config = get_expected_babe_configuration(&*client)?;
+                let babe_slot_duration = expected_babe_config.slot_duration();
                 let conditional_block_import = HybridBlockImport::new(
                     client.clone(),
                     grandpa_block_import.clone(),
                     expected_babe_config.clone(),
+                    sc_consensus::LongestChain::new(backend.clone()),
+                    OffchainTransactionPoolFactory::new(transaction_pool),
                     skip_history_backfill,
                 );
 
@@ -190,12 +193,9 @@ impl ConsensusMechanism for AuraConsensus {
                         check_for_equivocation: Default::default(),
                         telemetry,
                         compatibility_mode: sc_consensus_aura::CompatibilityMode::None,
-                        select_chain: sc_consensus::LongestChain::new(backend.clone()),
+                        babe_slot_duration,
                         babe_config: expected_babe_config,
                         epoch_changes: conditional_block_import.babe_link().epoch_changes().clone(),
-                        offchain_tx_pool_factory: OffchainTransactionPoolFactory::new(
-                            transaction_pool,
-                        ),
                     },
                 )
                 .map_err::<sc_service::Error, _>(Into::into)?;

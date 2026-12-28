@@ -18,9 +18,9 @@
 //! Precompiles added to the test runtime.
 
 use crate::{
-	exec::{ErrorOrigin, ExecError},
+	CallProtections, Config, DispatchError, ExecOrigin as Origin, U256, Weight,
+	exec::{CallResources, ErrorOrigin, ExecError},
 	precompiles::{AddressMatcher, Error, Ext, ExtWithInfo, Precompile, Token},
-	Config, DispatchError, Origin, Weight,
 };
 use alloc::vec::Vec;
 use alloy_core::{
@@ -30,6 +30,7 @@ use alloy_core::{
 use codec::Decode;
 use core::{marker::PhantomData, num::NonZero};
 use frame_system::RawOrigin;
+use sp_core::H160;
 use sp_runtime::traits::Dispatchable;
 
 sol! {
@@ -44,6 +45,9 @@ sol! {
 		function errors() external;
 		function consumeMaxGas() external;
 		function callRuntime(bytes memory call) external;
+		function passData(uint32 inputLen) external;
+		function returnData(uint32 returnLen) external returns (bytes);
+		function callContract(address target) external;
 	}
 }
 
@@ -81,14 +85,17 @@ impl<T: Config> Precompile for NoInfo<T> {
 
 		match input {
 			INoInfoCalls::identity(INoInfo::identityCall { number }) => Ok(number.abi_encode()),
-			INoInfoCalls::reverts(INoInfo::revertsCall { error }) =>
-				Err(Error::Revert(error.as_str().into())),
-			INoInfoCalls::panics(INoInfo::panicsCall {}) =>
-				Err(Error::Panic(PanicKind::Assert.into())),
-			INoInfoCalls::errors(INoInfo::errorsCall {}) =>
-				Err(Error::Error(DispatchError::Other("precompile failed").into())),
+			INoInfoCalls::reverts(INoInfo::revertsCall { error }) => {
+				Err(Error::Revert(error.as_str().into()))
+			},
+			INoInfoCalls::panics(INoInfo::panicsCall {}) => {
+				Err(Error::Panic(PanicKind::Assert.into()))
+			},
+			INoInfoCalls::errors(INoInfo::errorsCall {}) => {
+				Err(Error::Error(DispatchError::Other("precompile failed").into()))
+			},
 			INoInfoCalls::consumeMaxGas(INoInfo::consumeMaxGasCall {}) => {
-				env.gas_meter_mut().charge(MaxGasToken)?;
+				env.frame_meter_mut().charge_weight_token(MaxGasToken)?;
 				Ok(Vec::new())
 			},
 			INoInfoCalls::callRuntime(INoInfo::callRuntimeCall { call }) => {
@@ -101,9 +108,33 @@ impl<T: Config> Precompile for NoInfo<T> {
 				let call = <T as Config>::RuntimeCall::decode(&mut &call[..]).unwrap();
 				match call.dispatch(frame_origin) {
 					Ok(_) => Ok(Vec::new()),
-					Err(e) =>
-						Err(Error::Error(ExecError { error: e.error, origin: ErrorOrigin::Caller })),
+					Err(e) => {
+						Err(Error::Error(ExecError { error: e.error, origin: ErrorOrigin::Caller }))
+					},
 				}
+			},
+			INoInfoCalls::passData(INoInfo::passDataCall { inputLen }) => {
+				env.call(
+					&CallResources::from_weight_and_deposit(Weight::MAX, U256::MAX),
+					&env.address(),
+					0.into(),
+					vec![42; *inputLen as usize],
+					CallProtections::none(),
+				)?;
+				Ok(Vec::new())
+			},
+			INoInfoCalls::returnData(INoInfo::returnDataCall { returnLen }) => {
+				Ok(vec![42; *returnLen as usize])
+			},
+			INoInfoCalls::callContract(INoInfo::callContractCall { target }) => {
+				env.call(
+					&CallResources::from_weight_and_deposit(Weight::MAX, U256::MAX),
+					&H160::from_slice(target.as_slice()),
+					0.into(),
+					Vec::new(),
+					CallProtections::none(),
+				)?;
+				Ok(Vec::new())
 			},
 		}
 	}

@@ -442,6 +442,7 @@ call_filter_group!(
     [
         RuntimeCall::Balances(BalancesCall::force_transfer),
         RuntimeCall::Balances(BalancesCall::force_unreserve),
+        RuntimeCall::Balances(BalancesCall::force_unreserve_named),
         RuntimeCall::Balances(BalancesCall::upgrade_accounts),
         RuntimeCall::Balances(BalancesCall::force_set_balance),
         RuntimeCall::Balances(BalancesCall::force_adjust_total_issuance),
