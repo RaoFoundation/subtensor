@@ -1192,15 +1192,16 @@ fn compact_wasm(blob_paths: &BlobPaths, bloaty_binary: &WasmBinaryBloaty) -> Opt
 }
 
 fn try_compress_blob(blob_paths: &BlobPaths, compact_blob: &WasmBinary) -> Option<WasmBinary> {
-	use sp_maybe_compressed_blob::CODE_BLOB_BOMB_LIMIT;
+	use sp_maybe_compressed_blob::{compress_strongly, compress_weakly, CODE_BLOB_BOMB_LIMIT};
+
+	let fast = env::var(crate::WASM_BUILD_FAST_COMPRESSION).is_ok_and(|value| value == "1");
+	let compress = if fast { compress_weakly } else { compress_strongly };
 
 	let compact_compressed_blob_path = blob_paths.compact_compressed();
 
 	let start = std::time::Instant::now();
 	let data = fs::read(compact_blob.wasm_binary_path()).expect("Failed to read WASM binary");
-	if let Some(compressed) =
-		sp_maybe_compressed_blob::compress_strongly(&data, CODE_BLOB_BOMB_LIMIT)
-	{
+	if let Some(compressed) = compress(&data, CODE_BLOB_BOMB_LIMIT) {
 		fs::write(&compact_compressed_blob_path, &compressed[..])
 			.expect("Failed to write WASM binary");
 

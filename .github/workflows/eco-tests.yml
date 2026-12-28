@@ -108,9 +108,10 @@ jobs:
       - name: cargo test
         working-directory: eco-tests
         run: |
-          # This crate intentionally has no committed lockfile. Tokio 1.55 selects
-          # parking_lot 0.13 and lock_api 0.5, which require Rust 1.95.
-          cargo update tokio --precise 1.54.2
+          # This crate has no lockfile of its own. Without the workspace's, Cargo
+          # takes the newest version of every dependency, and each upstream release
+          # recompiles up to half of them until the compiler cache is warmed again.
+          cp ../Cargo.lock Cargo.lock
           cargo test
 
   # Keep the required context fail-closed. If planning or the trusted-runner

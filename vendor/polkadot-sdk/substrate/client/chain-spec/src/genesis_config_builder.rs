@@ -29,7 +29,7 @@ use sp_core::{
 use sp_genesis_builder::{PresetId, Result as BuildResult};
 pub use sp_genesis_builder::{DEV_RUNTIME_PRESET, LOCAL_TESTNET_RUNTIME_PRESET};
 use sp_state_machine::BasicExternalities;
-use std::borrow::Cow;
+use std::{borrow::Cow, path::Path};
 
 /// A utility that facilitates calling the GenesisBuilder API from the runtime wasm code blob.
 ///
@@ -61,12 +61,20 @@ where
 	///
 	/// This code is later referred to as `runtime`.
 	pub fn new(code: &'a [u8]) -> Self {
+		Self::with_cache_path(code, None)
+	}
+
+	/// Like [`Self::new`], and keeps the compiled runtime in the directory `cache_path`.
+	pub fn with_cache_path(code: &'a [u8], cache_path: Option<&Path>) -> Self {
+		let mut executor = WasmExecutor::<(sp_io::SubstrateHostFunctions, EHF)>::builder()
+			.with_allow_missing_host_functions(true);
+		if let Some(path) = cache_path {
+			executor = executor.with_cache_path(path);
+		}
 		GenesisConfigBuilderRuntimeCaller {
 			code: code.into(),
 			code_hash: sp_crypto_hashing::blake2_256(code).to_vec(),
-			executor: WasmExecutor::<(sp_io::SubstrateHostFunctions, EHF)>::builder()
-				.with_allow_missing_host_functions(true)
-				.build(),
+			executor: executor.build(),
 		}
 	}
 
