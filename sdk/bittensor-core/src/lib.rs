@@ -16,6 +16,7 @@ pub mod keyfile_env;
 #[cfg(feature = "host")]
 pub mod keyfiles;
 pub mod keys;
+pub mod messaging;
 pub mod mlkem;
 pub mod policy;
 #[cfg(feature = "host")]

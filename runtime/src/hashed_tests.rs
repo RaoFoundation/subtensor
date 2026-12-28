@@ -593,6 +593,51 @@ fn hashed_accounts_only_accept_hashed_proxy_delegates() {
     });
 }
 
+#[test]
+fn hashed_accounts_delegate_only_messaging_to_ordinary_keys() {
+    use subtensor_custom_rpc_runtime_api::runtime_decl_for_messaging_runtime_api::MessagingRuntimeApiV1;
+    ext().execute_with(|| {
+        setup();
+        let delegate = AccountId::from(pair(30).public());
+        frame_support::assert_ok!(Proxy::add_proxy_delegate(
+            &account(),
+            delegate.clone(),
+            ProxyType::Messaging,
+            0,
+        ));
+        assert!(Runtime::messaging_can_sign(account(), delegate.clone()));
+        // The grant is good for statements only; it never lets the key act for the account.
+        frame_support::assert_noop!(
+            Proxy::find_proxy(&account(), &delegate, Some(ProxyType::Messaging)),
+            pallet_proxy::Error::<Runtime>::AccountPolicyViolation
+        );
+
+        // Nor can the grant or its delegate stop the account from binding a post-quantum key.
+        use pallet_pq_keys::BindGuard;
+        let ordinary = AccountId::from(pair(31).public());
+        for account in [&ordinary, &delegate] {
+            let _ = Balances::make_free_balance_be(account, TaoBalance::new(1_000_000_000_000));
+        }
+        for (proxy_type, can_bind) in [(ProxyType::Messaging, true), (ProxyType::Any, false)] {
+            frame_support::assert_ok!(Proxy::add_proxy_delegate(
+                &ordinary,
+                delegate.clone(),
+                proxy_type,
+                0,
+            ));
+            frame_support::assert_ok!(Proxy::announce(
+                RuntimeOrigin::signed(delegate.clone()),
+                ordinary.clone().into(),
+                Default::default(),
+            ));
+            assert_eq!(
+                hashed_auth::PqBindingGuard::ensure_ec_bind(&ordinary).is_ok(),
+                can_bind
+            );
+        }
+    });
+}
+
 #[cfg(feature = "runtime-benchmarks")]
 #[test]
 fn registration_benchmark_context_covers_outer_decode_and_proxy_cleanup() {

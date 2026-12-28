@@ -10,6 +10,10 @@
     "#bittensor-policy": {
       "browser": "./dist/policy-wasm.js",
       "default": "./dist/policy-native.js"
+    },
+    "#bittensor-messaging": {
+      "browser": "./dist/messaging-wasm.js",
+      "default": "./dist/messaging-native.js"
     }
   },
   "exports": {

@@ -1982,7 +1982,8 @@ mod pq_migration_policy_tests {
 pub struct OnHashedRegistered;
 
 /// Read-only authority preconditions checked before installing a PQ identity.
-/// Every existing delegate must already have a permanent floor.
+/// Every existing delegate must already have a permanent floor, except a `Messaging` one, which
+/// has no on-chain power.
 ///
 /// A preexisting classical hotkey owner is allowed: Jacob signed off that
 /// classical associate then ML-DSA register (and the reverse) both succeed.
@@ -1994,7 +1995,8 @@ fn check_pq_authority_ready_inner(
     check_alias: bool,
 ) -> DispatchResult {
     use pallet_hashed_accounts::SecurityFloor;
-    let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
+    let (mut proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
+    proxies.retain(|proxy| proxy.proxy_type != crate::ProxyType::Messaging);
     ensure!(
         proxies.iter().all(|proxy| {
             (allow_self_proxy && proxy.delegate == *account)
@@ -2796,6 +2798,11 @@ impl frame_support::traits::Contains<(AccountId, AccountId)> for HashedProxyPoli
     }
 }
 impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
+    /// A `Messaging` delegate only signs off-chain statements, so any key may hold the grant.
+    fn allows_grant((real, delegate): &(AccountId, AccountId), proxy_type_encoded: &[u8]) -> bool {
+        proxy_type_encoded == crate::ProxyType::Messaging.encode()
+            || compatible_authority(real, delegate)
+    }
     fn allows_announced_execution(real: &AccountId, delegate: &AccountId) -> bool {
         if !pallet_pq_keys::EcFrozen::<Runtime>::get() {
             return true;

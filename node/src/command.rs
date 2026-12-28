@@ -299,6 +299,7 @@ fn start_babe_service(
     let runner = cli.create_runner(&cli.run)?;
     match runner.run_node_until_exit(|config| async move {
         let config = customise_config(arg_matches, config);
+        let statement_store_config = cli.statement_store_config();
         service::build_full::<BabeConsensus>(
             config,
             cli.eth,
@@ -306,6 +307,7 @@ fn start_babe_service(
             None,
             skip_history_backfill,
             cli.enable_warp_sync_checkpoint_rpc,
+            statement_store_config,
         )
         .await
     }) {
@@ -355,6 +357,7 @@ fn start_aura_service(
     let custom_service_signal_clone = custom_service_signal.clone();
     match runner.run_node_until_exit(|config| async move {
         let config = customise_config(arg_matches, config);
+        let statement_store_config = cli.statement_store_config();
         service::build_full::<AuraConsensus>(
             config,
             cli.eth,
@@ -362,6 +365,7 @@ fn start_aura_service(
             Some(custom_service_signal_clone),
             skip_history_backfill,
             cli.enable_warp_sync_checkpoint_rpc,
+            statement_store_config,
         )
         .await
     }) {

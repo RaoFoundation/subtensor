@@ -1551,6 +1551,7 @@ const PROXY_TYPES: &[&str] = &[
     "Lock",
     "GammaSpend",
     "Lending",
+    "Messaging",
 ];
 
 fn serving(input: &Value) -> Result<Value, PolicyError> {

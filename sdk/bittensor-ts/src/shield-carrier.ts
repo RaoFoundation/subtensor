@@ -12,6 +12,7 @@ const ALL_BURNED_REGISTRATION = new Set(['register', 'burned_register', 'registe
 export const SHIELD_CARRIER_EXCLUDED_PROXY_TYPES: ReadonlySet<string> = new Set([
   'Validate',
   'Weights',
+  'Messaging',
   'Triumvirate',
   'Senate',
   'Governance',

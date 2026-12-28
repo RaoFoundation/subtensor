@@ -1,5 +1,6 @@
 import { checkSigningSpec } from './multisig-pins'
 import { evaluatePolicy } from './policy'
+import { createMessagingClient, type MessagingClient } from './messaging'
 import { SubmissionUncertainError, SubmissionNotSentError, isDefiniteSubmissionRejection } from './transport'
 export { SubmissionUncertainError, SubmissionNotSentError } from './transport'
 import { serializeUnsignedTransaction, restoreUnsignedTransaction, type SerializedUnsignedTransaction, type UnsignedTransactionState, type UnsignedRuntime } from './unsigned-transaction'
@@ -345,6 +346,7 @@ export class BrowserChainClient {
   readonly prices: PricesReadNamespace
   readonly neurons: NeuronsNamespace & NeuronsReadNamespace
   readonly staking: StakingNamespace & StakingReadNamespace
+  readonly messaging: MessagingClient
   ready?: Promise<this>
 
   private readonly headRuntimeTtlMs: number
@@ -401,6 +403,7 @@ export class BrowserChainClient {
     this.gamma = bindReadNamespace({}, 'Gamma', block => scopedReadView(this, block)) as GammaReadNamespace
     this.lending = bindReadNamespace({}, 'Lending', block => scopedReadView(this, block)) as LendingReadNamespace
     this.prices = bindReadNamespace({}, 'Prices & swaps', block => scopedReadView(this, block)) as PricesReadNamespace
+    this.messaging = createMessagingClient(this, { publicKeyFromSs58, ss58FromPublic })
     this.headRuntimeTtlMs = nonNegativeNumber(options.headRuntimeTtlMs, DEFAULT_HEAD_RUNTIME_TTL_MS)
     this.historicalRuntimeCacheSize = nonNegativeInteger(
       options.historicalRuntimeCacheSize,

@@ -2819,6 +2819,17 @@ mod dispatches {
             )
         }
 
+        /// Configures the channels and moderators of a public messaging space (`None` = general, root only).
+        #[pallet::call_index(183)]
+        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::set_messaging_space())]
+        pub fn set_messaging_space(
+            origin: OriginFor<T>,
+            netuid: Option<NetUid>,
+            config: crate::utils::messaging::MessagingSpaceConfig<T::AccountId>,
+        ) -> DispatchResult {
+            Self::do_set_messaging_space(origin, netuid, config)
+        }
+
         /// Clears a coldkey swap announcement after the reannouncement delay if
         /// it has not been disputed.
         ///

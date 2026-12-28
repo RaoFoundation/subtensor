@@ -37,7 +37,7 @@ weight.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.transfer_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L1422-L1464), [`SubtensorModule.transfer_stake_and_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L3089-L3126) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.transfer_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L1422-L1464), [`SubtensorModule.transfer_stake_and_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L3100-L3137) |
 
 ## Parameters
 
@@ -149,7 +149,7 @@ pub fn transfer_stake(
 
 Delegates to [`with_actual_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L2034), [`do_transfer_stake`](/code/pallets/subtensor/src/staking/move_stake.rs#L202), [`lending_lock_actual_weight`](/code/pallets/subtensor/src/staking/lock.rs#L862).
 
-`SubtensorModule.transfer_stake_and_hotkey` — [`pallets/subtensor/src/macros/dispatches.rs#L3098`](/code/pallets/subtensor/src/macros/dispatches.rs#L3089-L3126):
+`SubtensorModule.transfer_stake_and_hotkey` — [`pallets/subtensor/src/macros/dispatches.rs#L3109`](/code/pallets/subtensor/src/macros/dispatches.rs#L3100-L3137):
 
 ```rust
 #[pallet::call_index(143)]

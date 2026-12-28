@@ -206,6 +206,7 @@ impl IntentCall {
                 "description",
                 "additional",
             ],
+            "SubtensorModule.set_messaging_space" => &["netuid", "config"],
             "SubtensorModule.set_subnet_identity" => &[
                 "netuid",
                 "subnet_name",
@@ -766,6 +767,12 @@ fn root_descriptor(value: &Value) -> Result<bool, CoreError> {
             | "Lending.set_lending_params"
     ) {
         return Ok(true);
+    }
+    if operation == "SubtensorModule.set_messaging_space" {
+        return Ok(matches!(
+            optional_field(field(value, "params")?, "netuid")?,
+            None | Some(Value::Null)
+        ));
     }
     if operation != "Utility.batch_all" {
         return Ok(false);

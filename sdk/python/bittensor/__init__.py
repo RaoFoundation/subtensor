@@ -36,7 +36,7 @@ root logger, so it stays silent unless your application opts in:
 import importlib.metadata as _importlib_metadata
 import logging as _logging
 
-from . import evm, http_auth, intents, reads, services, timelock, wallets
+from . import evm, http_auth, intents, messaging, reads, services, timelock, wallets
 from ._generated import calls, constants, storage
 from ._generated import runtime_apis as runtime_api
 from ._substrate import RpcSubstrate, Substrate
@@ -58,6 +58,7 @@ from .extension import (
 from .intents import REGISTRY as _INTENT_REGISTRY
 from .intents import Intent, Plan, Policy
 from .ledger import LedgerError, LedgerSigner
+from .messaging import Messaging, MessagingError
 from .metagraph import Metagraph, MetagraphNeuron, NeuronCommitment
 from .multisig import Multisig
 from .reads import (
@@ -182,6 +183,10 @@ __all__ = [
     "http_auth",
     # Calling the services published on subnets, signed with btauth/1
     "services",
+    # Chain-gated off-chain account messaging (public spaces, moderation, DMs)
+    "messaging",
+    "Messaging",
+    "MessagingError",
     # Generated chain vocabulary (descriptors for query/runtime/constant, and
     # raw call builders for the submit_call escape hatch)
     "storage",

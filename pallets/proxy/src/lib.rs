@@ -64,6 +64,12 @@ pub trait ProxyAccountPolicy<AccountId>:
         Self::weight()
     }
 
+    /// Whether the `(real, delegate)` grant of the encoded proxy type may be stored. Exercising it
+    /// is always subject to `contains`.
+    fn allows_grant(grant: &(AccountId, AccountId), _proxy_type_encoded: &[u8]) -> bool {
+        Self::contains(grant)
+    }
+
     /// Invalidate authorizations from an older grant after a successful new grant.
     fn on_grant(_real: &AccountId, _delegate: &AccountId) {}
 
@@ -1213,7 +1219,10 @@ impl<T: Config> Pallet<T> {
     ) -> DispatchResult {
         ensure!(delegator != &delegatee, Error::<T>::NoSelfProxy);
         ensure!(
-            T::AccountPolicy::contains(&(delegator.clone(), delegatee.clone())),
+            T::AccountPolicy::allows_grant(
+                &(delegator.clone(), delegatee.clone()),
+                &proxy_type.encode()
+            ),
             Error::<T>::AccountPolicyViolation
         );
         let delegate = delegatee.clone();

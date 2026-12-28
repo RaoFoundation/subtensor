@@ -141,8 +141,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 937,
-          "url": "/code/pallets/proxy/src/lib.rs#L937",
+          "line": 943,
+          "url": "/code/pallets/proxy/src/lib.rs#L943",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -501,8 +501,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 933,
-          "url": "/code/pallets/proxy/src/lib.rs#L933",
+          "line": 939,
+          "url": "/code/pallets/proxy/src/lib.rs#L939",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -2173,8 +2173,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 925,
-          "url": "/code/pallets/proxy/src/lib.rs#L925",
+          "line": 931,
+          "url": "/code/pallets/proxy/src/lib.rs#L931",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -3503,8 +3503,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 935,
-          "url": "/code/pallets/proxy/src/lib.rs#L935",
+          "line": 941,
+          "url": "/code/pallets/proxy/src/lib.rs#L941",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -3686,6 +3686,24 @@
           "line": 169,
           "url": "/code/pallets/swap/src/pallet/mod.rs#L169",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
+        }
+      ]
+    },
+    "InvalidMessagingSpace": {
+      "code": "invalid_argument",
+      "description": "The messaging space configuration passed to `set_messaging_space` was invalid: channels must be non-empty (up to 32) with strictly ascending u16 IDs and printable UTF-8 names (1..=32 bytes), and moderators must contain at most 16 unique accounts.",
+      "docs_url": "/docs/errors/chain/InvalidMessagingSpace",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidMessagingSpace/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 537,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L537",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
     },
@@ -5094,8 +5112,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 927,
-          "url": "/code/pallets/proxy/src/lib.rs#L927",
+          "line": 933,
+          "url": "/code/pallets/proxy/src/lib.rs#L933",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -5130,8 +5148,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 931,
-          "url": "/code/pallets/proxy/src/lib.rs#L931",
+          "line": 937,
+          "url": "/code/pallets/proxy/src/lib.rs#L937",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -5402,8 +5420,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 919,
-          "url": "/code/pallets/proxy/src/lib.rs#L919",
+          "line": 925,
+          "url": "/code/pallets/proxy/src/lib.rs#L925",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -5492,8 +5510,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 921,
-          "url": "/code/pallets/proxy/src/lib.rs#L921",
+          "line": 927,
+          "url": "/code/pallets/proxy/src/lib.rs#L927",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -6570,8 +6588,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 939,
-          "url": "/code/pallets/proxy/src/lib.rs#L939",
+          "line": 945,
+          "url": "/code/pallets/proxy/src/lib.rs#L945",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -7290,8 +7308,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 917,
-          "url": "/code/pallets/proxy/src/lib.rs#L917",
+          "line": 923,
+          "url": "/code/pallets/proxy/src/lib.rs#L923",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -7794,8 +7812,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 929,
-          "url": "/code/pallets/proxy/src/lib.rs#L929",
+          "line": 935,
+          "url": "/code/pallets/proxy/src/lib.rs#L935",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -7912,8 +7930,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 923,
-          "url": "/code/pallets/proxy/src/lib.rs#L923",
+          "line": 929,
+          "url": "/code/pallets/proxy/src/lib.rs#L929",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]

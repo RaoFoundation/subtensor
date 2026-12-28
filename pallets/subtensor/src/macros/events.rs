@@ -1210,5 +1210,10 @@ mod events {
             /// Holder's remaining owed shares on this validator after redemption.
             remaining_shares: u64,
         },
+        /// A public messaging space's channels or moderators were updated.
+        MessagingSpaceSet {
+            /// The subnet, or `None` for the general space.
+            netuid: Option<NetUid>,
+        },
     }
 }

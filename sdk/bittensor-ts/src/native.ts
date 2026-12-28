@@ -805,6 +805,7 @@ export interface NativeMlDsa44PqMigrationSignerConstructor {
 
 export interface NativeBinding {
   policyEvaluate(operation: string, input: string): string
+  messagingCall(operation: string, input: string, signer?: NativeKeypairHandle | null): string
   intentOperation(op: string, params: unknown): NativeIntentCallHandle
   intentDescriptor(client: NativeClientHandle, descriptor: unknown): NativeIntentCallHandle
   NativePowGpuMiner: NativePowGpuMinerConstructor

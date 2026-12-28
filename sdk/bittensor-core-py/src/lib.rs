@@ -23,10 +23,17 @@ fn policy_evaluate(operation: &str, input: &str) -> String {
     ::bittensor_core::policy::evaluate_json(operation, input)
 }
 
+#[pyfunction]
+#[pyo3(signature = (operation, input, signer=None))]
+fn messaging_call(operation: &str, input: &str, signer: Option<&keys::Keypair>) -> String {
+    ::bittensor_core::messaging::dispatch_json(operation, input, signer.map(|kp| &kp.inner))
+}
+
 /// The `bittensor_core` extension module (PyPI package `bittensor-core`).
 #[pymodule]
 fn bittensor_core(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(policy_evaluate, module)?)?;
+    module.add_function(wrap_pyfunction!(messaging_call, module)?)?;
     module.add("__core_version__", env!("CARGO_PKG_VERSION"))?;
     module.add("KeyfileError", py.get_type::<errors::KeyfileError>())?;
     module.add(

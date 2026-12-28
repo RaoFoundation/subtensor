@@ -258,6 +258,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (7, 215): ErrorInfo('SubtensorModule', 'InvalidPoolLiquidityTaxBps', 'Pool liquidity tax bps exceeds 10_000 (100%/yr).'),
     (7, 216): ErrorInfo('SubtensorModule', 'InvalidStakerYieldHalfLife', 'Staker-yield EMA half-life must be at least one block.'),
     (7, 217): ErrorInfo('SubtensorModule', 'SubnetOwnerRemarkTooLong', 'The subnet owner remark exceeds the maximum allowed byte length (256 bytes).'),
+    (7, 218): ErrorInfo('SubtensorModule', 'InvalidMessagingSpace', 'A messaging space configuration is invalid (empty/unsorted channels, bad name, duplicate moderators).'),
     (11, 0): ErrorInfo('Utility', 'TooManyCalls', 'Too many calls batched.'),
     (11, 1): ErrorInfo('Utility', 'InvalidDerivedAccount', 'Bad input data for derived account ID'),
     (11, 2): ErrorInfo('Utility', 'SafeDerivationFailed', 'No full-width off-curve account could be derived within the fixed bound.'),

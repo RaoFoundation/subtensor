@@ -239,6 +239,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "InvalidPoolLiquidityTaxBps": _C.INVALID_ARGUMENT,
     "InvalidStakerYieldHalfLife": _C.INVALID_ARGUMENT,
     "SubnetOwnerRemarkTooLong": _C.INVALID_ARGUMENT,
+    "InvalidMessagingSpace": _C.INVALID_ARGUMENT,
     "BasketLiquidityCapExceeded": _C.LIMIT_EXCEEDED,
     "BasketSwapBatchEmpty": _C.INVALID_ARGUMENT,
     "BasketMinOutNotMet": _C.INSUFFICIENT_LIQUIDITY,  # user floor, same family as SlippageTooHigh

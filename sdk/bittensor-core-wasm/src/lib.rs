@@ -25,6 +25,16 @@ pub fn policy_evaluate(operation: &str, input: &str) -> String {
     bittensor_core::policy::evaluate_json(operation, input)
 }
 
+#[wasm_bindgen(js_name = messagingCall)]
+pub fn messaging_call(operation: &str, input: &str) -> String {
+    bittensor_core::messaging::dispatch_json(operation, input, None)
+}
+
+#[wasm_bindgen(js_name = messagingCallSigned)]
+pub fn messaging_call_signed(operation: &str, input: &str, signer: &keys::Keypair) -> String {
+    bittensor_core::messaging::dispatch_json(operation, input, Some(&signer.inner))
+}
+
 /// This binding crate's version (mirrors the Python binding's
 /// `__core_version__`, which likewise reports the binding, not the core).
 #[wasm_bindgen(js_name = coreVersion)]

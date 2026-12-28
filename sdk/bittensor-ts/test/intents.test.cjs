@@ -124,6 +124,7 @@ function sample(tool) {
     case 'set_commit_burn': args.name = 'half_life'; args.value = 5; break
     case 'set_gamma_deposit_daily_spend_cap': args.daily_spend_cap_gamma = '0'; break
     case 'set_service': args.url = 'https://example.test/service'; break
+    case 'set_messaging_space': args.channels = [{ id: 0, name: 'general', post: 'Staked' }]; break
     case 'spend_gamma': args.service_hotkey_ss58 = 'service'; args.amount_gamma = '1'; break
     case 'authorize_order': case 'cancel_order': args.order = order; args.nonce = 1; break
     case 'execute_orders': case 'execute_batched_orders': args.orders = [{order:{Authorized:{nonce:1n,terms:order}},signature:'AccountApproved',partial_fill:null}]; args.should_fail = true; break

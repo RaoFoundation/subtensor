@@ -226,6 +226,7 @@
     "InvalidKeyOwnershipProof",
     "InvalidLeaseBeneficiary",
     "InvalidLiquidityValue",
+    "InvalidMessagingSpace",
     "InvalidMigrationProof",
     "InvalidNextCommitment",
     "InvalidNonce",

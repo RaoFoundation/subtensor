@@ -3,7 +3,7 @@ name = "bittensor-core"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "The chain-defined compute core for Bittensor clients: sp-core key primitives, keyfiles, drand timelock, and ML-KEM, built against the same crate revisions as the runtime"
+description = "The chain-defined compute core for Bittensor clients: sp-core key primitives, keyfiles, drand timelock, ML-KEM, and the Subtensor Account Messaging Protocol engine, built against the same crate revisions as the runtime"
 license = "Apache-2.0"
 # The canonical guest must travel with the crate for clean/offline proving.
 include = ["src/**", "guests/**", "Cargo.toml", "LICENSE*"]
@@ -83,7 +83,7 @@ pq-seed-statement = { path = "../../tools/pq-migration-prover/seed-statement", f
 # vendor/w3f-bls) so ciphertexts never drift from what pallet-drand can decrypt.
 ark-serialize = { version = "0.4.0", features = ["derive"], default-features = false }
 codec = { package = "parity-scale-codec", version = "3.7.5", default-features = false, features = ["derive", "max-encoded-len"] }
-rand_core = "0.6.4"
+rand_core = { version = "0.6.4", features = ["getrandom"] }
 # The public transport stays synchronous. Cancellable requests use one shared
 # async transport internally so aborting also drops blocked network I/O.
 reqwest = { version = "0.12.15", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"], optional = true }
@@ -95,6 +95,11 @@ w3f-bls = { workspace = true, features = ["std"] }
 chacha20poly1305 = "0.10"
 ml-kem = "0.2.1"
 twox-hash = { version = "2.1", default-features = false, features = ["xxhash64"] }
+
+# messaging (wallet-native account messaging: sr25519/ed25519 signing, Ristretto255 DH,
+# XChaCha20-Poly1305, and canonical SCALE framing over subtensor-statement).
+curve25519-dalek = { version = "4.1.3", default-features = false }
+subtensor-statement = { workspace = true, default-features = false, features = ["serde"] }
 
 # digest (RFC-0078 merkleized metadata). frame-metadata inherits the workspace
 # pin so the digest is computed over the same metadata types the runtime bakes
@@ -136,7 +141,7 @@ web-time = "1"
 # thread fan-out (rayon), C-backed crypto (sodiumoxide, openssl/fernet) and
 # the keyfile formats built on it. Without `host` the crate is the portable
 # core seam — codec, digest, runtime, keys (minus NaCl sealed-box and
-# keystore import), timelock crypto, mlkem — and must keep compiling for
+# keystore import), timelock crypto, mlkem, messaging — and must keep compiling for
 # wasm32-unknown-unknown; CI holds that invariant with
 # `cargo check --target wasm32-unknown-unknown --no-default-features`.
 default = ["host"]
