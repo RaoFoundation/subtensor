@@ -384,8 +384,6 @@ where
         return Err(ServiceError::Other("Unsupported sync mode".to_string()));
     }
 
-    crate::purge_grandpa_rounds::warn_if_worthwhile(&config.database);
-
     let mut consensus_mechanism = CM::new();
     let build_import_queue = consensus_mechanism.build_biq(skip_history_backfill)?;
 
