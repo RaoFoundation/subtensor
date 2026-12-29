@@ -252,7 +252,7 @@ if [ $BUILD_ONLY -eq 0 ]; then
 
   # Pass node one as an explicit loopback bootnode for peers two..four so local
   # validators connect immediately instead of waiting on litep2p's 30s mDNS timer.
-  chain_id="$(sed -n 's/^[[:space:]]*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*//p' "$FULL_PATH" | head -n 1)"
+  chain_id="$(sed -n 's/^[[:space:]]*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$FULL_PATH" | head -n 1)"
   one_peer_id=""
   if [ -n "$chain_id" ] && [ -f "/tmp/one/chains/$chain_id/network/secret_ed25519" ]; then
     one_peer_id="$("$NODE_BINARY" key inspect-node-key --file "/tmp/one/chains/$chain_id/network/secret_ed25519" 2>/dev/null || true)"
