@@ -1219,10 +1219,10 @@ mod events {
             source_coldkey: Option<T::AccountId>,
         },
         /// A payer spent gamma at a service; the gamma is burned. The payer is a hotkey
-        /// that spent from its deposit, which also emits `GammaSpent`, or an identity of
-        /// another chain that paid through a bridge, which emits this event alone. The
-        /// service credits the payer by the growth of `GammaSpentByPayer`, not by this
-        /// event.
+        /// that spent from its deposit or was charged for mining, which also emits
+        /// `GammaSpent`, or an identity of another chain that paid through a bridge, which
+        /// emits this event alone. The service credits the payer by the growth of
+        /// `GammaSpentByPayer`, not by this event.
         GammaSpentV2 {
             /// Subnet of the service.
             netuid: NetUid,
@@ -1232,7 +1232,7 @@ mod events {
             payer: Payer<T::AccountId>,
             /// The chain the payment was authorized on.
             origin_chain: OriginChain,
-            /// Who submitted the spend on Bittensor.
+            /// Who submitted the spend on Bittensor. `Hotkey` for a charge for mining too.
             spender_kind: SpenderKind,
             /// Gamma spent.
             amount: GammaBalance,

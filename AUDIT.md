@@ -576,7 +576,12 @@ test `invariant_TheVaultCoversEveryDollarOwed`.
 - **I57.** A spend by a hotkey writes `GammaSpent` and `GammaSpentByPayer`, and emits
   `GammaSpentV2` and `GammaSpent`. A spend that fails writes and emits nothing. A
   spend through a bridge writes `GammaSpentByPayer` and emits `GammaSpentV2` only.
-  Tests `a_hotkeys_spend_is_on_record_by_hotkey_and_by_payer`,
+  What a hotkey is charged for mining (the burn of a registration or of a commitment)
+  is on record as a spend by that hotkey at the protocol's mining account. Nobody can
+  pay at that account. Tests `a_hotkeys_spend_is_on_record_by_hotkey_and_by_payer`,
+  `a_charge_for_mining_is_on_record_by_hotkey_and_by_payer`,
+  `charges_for_mining_before_the_upgrade_are_copied_to_the_payer_totals`,
+  `the_mining_account_is_no_service_to_pay_at`,
   `a_hotkeys_spend_that_fails_is_on_record_nowhere` and
   `totals_grow_per_payer_and_service`.
 - **I58.** A paused hub takes no order, so it queues no credit and no refund. The
@@ -629,7 +634,7 @@ test `invariant_TheVaultCoversEveryDollarOwed`.
   `the_rounding_of_the_staking_pallet_does_not_stop_a_basket`.
 - **I64.** A basket's list has one to eight validators, each once, with weights that
   add up to one and are each within the validator's largest share
-  (`ensure_well_formed_weights`, `do_try_state`). Since runtime 605 no call sets a new
+  (`ensure_well_formed_weights`, `do_try_state`). Since runtime 606 no call sets a new
   list: the hub opens each basket with one validator. A validator leaves the list when
   it has weight zero and holds nothing. What the
   basket earned at a validator that left, and did not claim, is still claimed: a

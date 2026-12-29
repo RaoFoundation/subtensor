@@ -10,7 +10,7 @@
 
 use frame_support::storage::with_storage_layer;
 use safe_math::*;
-use sp_runtime::ArithmeticError;
+use sp_runtime::{ArithmeticError, traits::AccountIdConversion};
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{
     AlphaBalance, GammaBalance, NetUid, TaoBalance,
@@ -224,6 +224,63 @@ impl<T: Config> Pallet<T> {
         let gamma = Self::mul_div_u64(value, price, 1_000_000_000);
         ensure!(gamma >= crate::MIN_GAMMA_AMOUNT, Error::<T>::AmountTooLow);
         Ok((value.into(), gamma.into()))
+    }
+
+    /// Deterministic protocol service account for mining charges (neuron registration burns
+    /// and commitment burns). Derived from `SubtensorPalletId` with sub-account tag `b"mining"`,
+    /// so it carries the `modl*` prefix and is treated as a protocol system account.
+    pub fn get_mining_gamma_service_account_id() -> T::AccountId {
+        T::SubtensorPalletId::get().into_sub_account_truncating(b"mining")
+    }
+
+    /// Best-effort gamma accounting for mining charges (`burn_alpha` already burned via
+    /// [`Self::burn_subnet_alpha`]).
+    ///
+    /// Never fails and never blocks registration or commitments: ignores `GammaEnabled` /
+    /// `SubnetGammaEnabled` and `MIN_GAMMA_AMOUNT`. When the TAO/USD oracle is fresh and the
+    /// computed gamma is positive, credits the hotkey's totals on the protocol mining service
+    /// account and emits `GammaMinted`, then the events of a hotkey's spend
+    /// ([`Self::record_hotkey_gamma_spend`]). When the oracle is stale/unavailable or computed
+    /// gamma is zero, skips the gamma record without failing.
+    pub(crate) fn record_mining_gamma_burn(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        burn_tao: TaoBalance,
+        burn_alpha: AlphaBalance,
+        mark: U64F64,
+    ) {
+        if burn_alpha.is_zero() {
+            return;
+        }
+        let Ok(price) = Self::mint_tao_usd_price(Self::get_current_block_as_u64()) else {
+            return;
+        };
+        let value_u64 = mark
+            .saturating_mul(U64F64::saturating_from_num(burn_alpha.to_u64()))
+            .saturating_to_num::<u64>();
+        let gamma_u64 = Self::mul_div_u64(value_u64, price, 1_000_000_000);
+        if gamma_u64 == 0 {
+            return;
+        }
+        let value = TaoBalance::from(value_u64);
+        let gamma = GammaBalance::from(gamma_u64);
+        Self::deposit_event(Event::GammaMinted {
+            netuid,
+            coldkey: coldkey.clone(),
+            hotkey: hotkey.clone(),
+            daily_spend_cap: None,
+            tao: burn_tao,
+            alpha: burn_alpha,
+            value,
+            gamma,
+        });
+        Self::record_hotkey_gamma_spend(
+            netuid,
+            Self::get_mining_gamma_service_account_id(),
+            hotkey.clone(),
+            gamma,
+        );
     }
 
     /// Buys alpha with `amount` of the coldkey's TAO, as staking does without a stake
@@ -592,22 +649,19 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Burns `amount` from the signer's deposit on `netuid` and adds it to what the signer has
-    /// spent at `service`.
+    /// Adds `amount` to what `hotkey` has spent at `service`: the one place that records a
+    /// hotkey's gamma, spent from its deposit or charged for mining.
     ///
     /// The spend is on record twice, in both forms that a service may read: by hotkey
     /// ([`GammaSpent`], the event `GammaSpent`) and by payer ([`GammaSpentByPayer`], the
     /// event `GammaSpentV2`), where the payer is the hotkey. A service reads one of the
     /// two for a hotkey, never both.
-    pub fn do_spend_gamma(
-        origin: OriginFor<T>,
-        service: T::AccountId,
+    fn record_hotkey_gamma_spend(
         netuid: NetUid,
+        service: T::AccountId,
+        hotkey: T::AccountId,
         amount: GammaBalance,
-    ) -> DispatchResult {
-        let hotkey = ensure_signed(origin)?;
-        let deposit = Self::gamma_deposit_after_spend(netuid, &hotkey, &service, amount)?;
-        GammaDeposits::<T>::insert(netuid, &hotkey, deposit);
+    ) {
         GammaSpent::<T>::mutate((netuid, &service, &hotkey), |spent| {
             *spent = spent.saturating_add(amount)
         });
@@ -630,6 +684,20 @@ impl<T: Config> Pallet<T> {
             service,
             amount,
         });
+    }
+
+    /// Burns `amount` from the signer's deposit on `netuid` and adds it to what the signer has
+    /// spent at `service`, by hotkey and by payer ([`Self::record_hotkey_gamma_spend`]).
+    pub fn do_spend_gamma(
+        origin: OriginFor<T>,
+        service: T::AccountId,
+        netuid: NetUid,
+        amount: GammaBalance,
+    ) -> DispatchResult {
+        let hotkey = ensure_signed(origin)?;
+        let deposit = Self::gamma_deposit_after_spend(netuid, &hotkey, &service, amount)?;
+        GammaDeposits::<T>::insert(netuid, &hotkey, deposit);
+        Self::record_hotkey_gamma_spend(netuid, service, hotkey, amount);
         Ok(())
     }
 

@@ -540,7 +540,9 @@ that it missed no event.
 both totals. `GammaSpent` is not retired: a service that reads it keeps working. A
 spend through a bridge has a payer on another chain, which `GammaSpent` cannot name:
 it emits `GammaSpentV2` only. A service credits a hotkey from one of the two events,
-not from both.
+not from both. The burn of a registration or of a commitment is a spend by the hotkey at
+the protocol's mining account (runtime 605): it too writes both totals and emits both
+events.
 
 ### 3.6 The bridge validator (`pallets/rails/src/offchain.rs`)
 
@@ -808,7 +810,7 @@ for one: root has no pool. What the stake earns is a part of the validator's fun
 subnet alpha, which the validator's root dividends build. A claim sells that part for
 TAO and stakes it. A basket holds such stake at one validator: the hub opens one basket
 for each root validator. The code still takes up to 8 validators, for the baskets that
-root opened before runtime 605. Its account has no key and takes nothing.
+root opened before runtime 606. Its account has no key and takes nothing.
 
 Child keys do not exist on root. So a basket cannot lend its stake through an index
 hotkey, as the vault of a subnet does. Its keyless account stakes at each validator
@@ -825,7 +827,7 @@ claims with the chain's own claim (`claim_root_with_hotkey`), as its keyless acc
 
 | Step | What the hub does |
 | --- | --- |
-| A purchase | Stakes the TAO at the basket's validator, within the basket's cap. Mints shares. A basket of several validators (opened before runtime 605) takes no purchase |
+| A purchase | Stakes the TAO at the basket's validator, within the basket's cap. Mints shares. A basket of several validators (opened before runtime 606) takes no purchase |
 | A sale | Burns the shares. Pays from what is idle in the basket's account first. Unstakes the rest from every validator in proportion to the stake there. Pays TAO, tUSD or the stablecoin, with the order's minimum |
 | A harvest (`Rails.harvest_basket`, anyone) | Claims what the stake earned at one validator. The claim stakes it there. At a validator of the list it brings at least 0.1 TAO, or it changes nothing. At a validator that is not in the list, the hub unstakes it to the basket's account |
 | A rebalance (`Rails.rebalance_basket`, anyone, once in a basket period) | Stakes what is idle. In a basket of several validators, also moves stake from those above their weight to those below |
@@ -934,7 +936,7 @@ when the basket opens, as the portal renames only alpha tokens.
 largest part of the basket's stake that may be there, and the most TAO. A basket that
 the hub opens has one validator, with all the weight and no cap below the basket's own.
 The code takes up to eight: a basket that root opened at several validators before
-runtime 605 keeps its list and takes sales only. A validator of weight zero is on its
+runtime 606 keeps its list and takes sales only. A validator of weight zero is on its
 way out: a rebalance moves its stake to the others, and it leaves the list when it
 holds nothing.
 

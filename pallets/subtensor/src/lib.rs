@@ -2784,6 +2784,19 @@ pub mod pallet {
     #[pallet::storage]
     pub type FlowPriceLiquidityK<T: Config> = StorageValue<_, u64, ValueQuery>;
 
+    /// Initial value of MaxSubnetEmissionShare (10_000 bps = 100% = no cap).
+    #[pallet::type_value]
+    pub fn DefaultMaxSubnetEmissionShare<T: Config>() -> u16 {
+        10_000
+    }
+
+    /// Maximum emission share any single subnet may receive, in basis points
+    /// (10_000 = 100% = no cap). Excess share above the cap is redistributed
+    /// proportionally to uncapped positive-share subnets via water-filling.
+    #[pallet::storage]
+    pub type MaxSubnetEmissionShare<T: Config> =
+        StorageValue<_, u16, ValueQuery, DefaultMaxSubnetEmissionShare<T>>;
+
     /// Price-only pending initial pool funding recorded at subnet registration:
     /// `(amount_rao, (decay_clock, maturity_clock))`. Never enters CreditedFlow.
     #[pallet::storage]
@@ -4682,8 +4695,9 @@ pub mod pallet {
     >;
 
     /// NMAP ( netuid, service, hotkey ) --> gamma | The gamma the hotkey has spent at the
-    /// service on the subnet. [`GammaSpentByPayer`] holds the same total under the hotkey
-    /// as a payer.
+    /// service on the subnet. What the hotkey was charged for mining is here too, at the
+    /// protocol's mining service account. [`GammaSpentByPayer`] holds the same total under
+    /// the hotkey as a payer.
     #[pallet::storage]
     pub type GammaSpent<T: Config> = StorageNMap<
         _,
@@ -4709,10 +4723,10 @@ pub mod pallet {
     >;
 
     /// NMAP ( netuid, service, payer ) --> gamma | The gamma a payer has spent at the service
-    /// on the subnet. The payer is a hotkey that spent from its deposit, or the identity
-    /// that paid on another chain through a bridge: that chain and the address there, never
-    /// the address alone. The service credits a payer by the growth of this total. What a
-    /// hotkey spends is also in [`GammaSpent`], with the same total.
+    /// on the subnet. The payer is a hotkey that spent from its deposit or was charged for
+    /// mining, or the identity that paid on another chain through a bridge: that chain and
+    /// the address there, never the address alone. The service credits a payer by the growth
+    /// of this total. What a hotkey spends is also in [`GammaSpent`], with the same total.
     #[pallet::storage]
     pub type GammaSpentByPayer<T: Config> = StorageNMap<
         _,

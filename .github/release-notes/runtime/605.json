@@ -1,13 +1,13 @@
 {
   "kind": "runtime",
   "spec_version": 605,
-  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/canonical-rails/page.tsx",
-  "public_path": "/releases/canonical-rails",
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v605-upgrade/page.tsx",
+  "public_path": "/releases/v605-upgrade",
   "audiences": [
-    "stablecoin holders on Base and Ethereum",
-    "stakers",
-    "validators",
-    "wallets and indexers"
+    "miners and validators",
+    "subnet owners",
+    "wallets and indexers",
+    "SDK developers"
   ],
-  "summary": "Runtime 605 adds the canonical bridge between Bittensor and EVM chains. tUSD is a native dollar minted one for one against the stablecoins (USDC, USDS) that a bridge's vault holds; a Liquidity Book pool is the only tUSD/TAO market. The rails pallet settles orders that the bridge validators attest from a spoke's portal, routes them through tUSD, the pool and staking, and pays canonical TAO, subnet alpha tokens, tokens of root-validator baskets, service credits, tUSD or TAO, or refunds the payer in full. The hub's answers are Hyperlane messages that the validators sign after GRANDPA finality and that relayers deliver; a node can relay with --rails-relayer. Root sets the bridges, validators and dollar limits per chain; a guardian can pause. The bridge ships disabled."
+  "summary": "V605 advances the runtime from spec 604 to spec 605 while keeping transaction version 3. Subnet neuron registration burns and commitment burns now route through TAO -> alpha -> gamma burns: burned alpha is accounted in AlphaAssets::AlphaBurned via burn_subnet_alpha (instead of decrementing SubnetAlphaOut), and when a fresh TAO/USD oracle price yields positive gamma it is recorded in GammaSpent on the deterministic protocol mining service account (SubtensorPalletId sub-account b\"mining\") with GammaMinted and GammaSpent events emitted alongside existing registration/commitment events, without ever blocking registration or commitments when the oracle is stale/missing or gamma is disabled or dust. Flow credit and registration collateral handling stay unchanged. V605 also adds a root-only per-subnet maximum emission share cap SubtensorModule::MaxSubnetEmissionShare (u16 in basis points, default 10_000 = 100% = bit-for-bit no-op, settable via AdminUtils::sudo_set_max_subnet_emission_share at call index 165 for values 1..=10_000) that clamps over-cap subnets via water-filling redistribution across positive-share enabled subnets while preserving total emission (and distributes equally among positive-share subnets if cap * count < 10_000)."
 }

@@ -382,3 +382,121 @@ fn dissolution_clears_payer_totals() {
         assert_eq!(GammaSpentByPayer::<Test>::iter_prefix((netuid,)).count(), 0);
     });
 }
+
+/// The TAO that a hotkey is charged for mining: a registration or a commitment.
+fn charge_for_mining(netuid: NetUid, hotkey: u64, tao: u64) {
+    let coldkey = U256::from(COLDKEY);
+    add_balance_to_coldkey_account(&coldkey, TaoBalance::from(2 * tao));
+    SubtensorModule::pay_registration_with_result(
+        netuid,
+        &U256::from(hotkey),
+        &coldkey,
+        tao.into(),
+        TaoBalance::ZERO,
+        false,
+    )
+    .unwrap();
+}
+
+/// What a hotkey is charged for mining is on record as its own spend is: in both totals, with
+/// both events.
+#[test]
+fn a_charge_for_mining_is_on_record_by_hotkey_and_by_payer() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = gamma_subnet();
+        let hotkey = U256::from(HOTKEY);
+        let service = SubtensorModule::get_mining_gamma_service_account_id();
+        System::reset_events();
+
+        charge_for_mining(netuid, HOTKEY, TAO);
+        let first = GammaSpent::<Test>::get((netuid, service, hotkey));
+        charge_for_mining(netuid, HOTKEY, TAO);
+        let total = GammaSpent::<Test>::get((netuid, service, hotkey));
+
+        assert!(first > GammaBalance::ZERO && total > first);
+        assert_eq!(
+            GammaSpentByPayer::<Test>::get((netuid, service, Payer::Ss58(hotkey))),
+            total
+        );
+        let events = |amount| {
+            [
+                Event::GammaSpentV2 {
+                    netuid,
+                    service,
+                    payer: Payer::Ss58(hotkey),
+                    origin_chain: OriginChain::Bittensor,
+                    spender_kind: SpenderKind::Hotkey,
+                    amount,
+                    origin_nonce: None,
+                },
+                Event::GammaSpent {
+                    netuid,
+                    hotkey,
+                    service,
+                    amount,
+                },
+            ]
+        };
+        assert_eq!(
+            spend_events(),
+            [events(first), events(total - first)].concat()
+        );
+    });
+}
+
+/// Release 605 recorded charges for mining by hotkey alone. The upgrade copies them, and the
+/// two totals stay equal as they grow.
+#[test]
+fn charges_for_mining_before_the_upgrade_are_copied_to_the_payer_totals() {
+    use crate::migrations::migrate_backfill_gamma_spent_by_payer::migrate_backfill_gamma_spent_by_payer;
+
+    new_test_ext(1).execute_with(|| {
+        let netuid = gamma_subnet();
+        let hotkey = U256::from(HOTKEY);
+        let service = SubtensorModule::get_mining_gamma_service_account_id();
+        let before = GammaBalance::from(500 * GAMMA);
+        GammaSpent::<Test>::insert((netuid, service, hotkey), before);
+
+        migrate_backfill_gamma_spent_by_payer::<Test>();
+        charge_for_mining(netuid, HOTKEY, TAO);
+
+        let total = GammaSpent::<Test>::get((netuid, service, hotkey));
+        assert!(total > before);
+        assert_eq!(
+            GammaSpentByPayer::<Test>::get((netuid, service, Payer::Ss58(hotkey))),
+            total
+        );
+    });
+}
+
+/// The protocol's mining account takes no payment: neither a hotkey's spend nor a bridged one.
+#[test]
+fn the_mining_account_is_no_service_to_pay_at() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = gamma_subnet();
+        let service = SubtensorModule::get_mining_gamma_service_account_id();
+        mint(netuid, COLDKEY, HOTKEY, TAO);
+        add_balance_to_coldkey_account(&U256::from(FUNDER), TaoBalance::from(TAO));
+
+        assert_noop!(
+            SubtensorModule::spend_gamma(
+                RuntimeOrigin::signed(U256::from(HOTKEY)),
+                service,
+                netuid,
+                GAMMA.into()
+            ),
+            Error::<Test>::ServiceDoesNotExist
+        );
+        assert_noop!(
+            SubtensorModule::do_spend_tao_at_service(
+                &U256::from(FUNDER),
+                netuid,
+                &service,
+                TAO.into(),
+                u64::MAX,
+                payment(1, 7),
+            ),
+            Error::<Test>::ServiceDoesNotExist
+        );
+    });
+}

@@ -237,7 +237,8 @@ pub enum Payer<AccountId> {
     TypeInfo,
 )]
 pub enum SpenderKind {
-    /// The payer's own hotkey signed the spend.
+    /// The payer's own hotkey signed the spend, or was charged for mining (a registration or
+    /// a commitment).
     #[codec(index = 0)]
     Hotkey,
     /// A protocol bridge relayed a payment authorized on `chain`.
