@@ -344,8 +344,9 @@ DESCRIPTIONS: dict[str, str] = {
         "changed: try again, or allow more bins of drift."
     ),
     "PriceOffOracle": (
-        "The pool's price is too far from the oracle's, so swaps are held until it comes back. "
-        "Try again later."
+        "The swap would leave the pool's price too far from the oracle's. While the price is "
+        "off the oracle, only a swap that brings it back near the oracle runs. Try another "
+        "amount, or later."
     ),
     "TooManyBins": (
         "The call names more bins than one call takes (64), or the pool holds as many bins as "

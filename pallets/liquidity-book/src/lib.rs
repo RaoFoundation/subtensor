@@ -18,8 +18,9 @@
 //!   of the oracle's price. Nobody opens it at a price of their choosing.
 //! - **Limits**: one swap pays in at most a part of the value of the reserve it buys from,
 //!   and all swaps in one direction a larger part in a window ([`SwapCaps`]).
-//! - **Optional oracle guard.** If the admin sets [`OracleGuard`], swaps stop while the
-//!   pool's price is further from the oracle's than that.
+//! - **Optional oracle guard.** If the admin sets [`OracleGuard`], a swap must leave the
+//!   pool's price no further from the oracle's than that. While the price is further, only
+//!   a swap that brings it back within the guard runs.
 //! - **Time-weighted price** of the active bin, as the canonical pool kept it.
 //! - **Protocol liquidity.** The hub puts tUSD of the protocol (the interest of the vaults on
 //!   the spokes) into the bins below the price ([`Pallet::add_protocol_tusd`]). It belongs
@@ -481,8 +482,8 @@ pub mod pallet {
     #[pallet::storage]
     pub type Accumulator<T> = StorageValue<_, PriceAccumulator, ValueQuery>;
 
-    /// ITEM --> Permill | If set, swaps stop while the price is further than this from
-    /// the oracle's.
+    /// ITEM --> Permill | If set, a swap must leave the price no further than this from the
+    /// oracle's.
     #[pallet::storage]
     pub type OracleGuard<T> = StorageValue<_, Permill, OptionQuery>;
 
@@ -1299,7 +1300,6 @@ impl<T: Config> Pallet<T> {
         min_out: u64,
     ) -> Result<(SwapQuote, u32), DispatchError> {
         ensure!(Enabled::<T>::get(), Error::<T>::PoolDisabled);
-        Self::ensure_near_oracle()?;
         // The caps follow what a swap can reach. Liquidity in bins that no swap reaches
         // would let a provider raise the caps with a deposit it takes back right after.
         // They follow the reserve that the swap takes from, valued in what it pays: the
@@ -1313,8 +1313,10 @@ impl<T: Config> Pallet<T> {
         );
         let (quote, changed, active, volatility) = Self::simulate(side, amount_in)?;
         ensure!(quote.amount_out >= min_out, Error::<T>::SlippageExceeded);
-        // The price that the swap leaves must be near the oracle too: one swap may not
-        // take the price far from it, whatever the price was before.
+        // The price that the swap leaves must be near the oracle: one swap may not take the
+        // price far from it, nor across it beyond the guard. Where the price was before does
+        // not matter: only swaps move it, so a pool off the oracle comes back by a swap
+        // that ends near it.
         Self::ensure_price_near_oracle(math::to_public(Self::price_of(active)?))?;
 
         let delivered = with_storage_layer(|| {
@@ -1416,15 +1418,6 @@ impl<T: Config> Pallet<T> {
         value
             .and_then(|value| u64::try_from(value).ok())
             .unwrap_or(u64::MAX)
-    }
-
-    /// With the guard set, the pool's price must be near the oracle's.
-    fn ensure_near_oracle() -> DispatchResult {
-        let Some(_) = OracleGuard::<T>::get() else {
-            return Ok(());
-        };
-        let price = Self::spot_price().ok_or(Error::<T>::NoLiquidity)?;
-        Self::ensure_price_near_oracle(price)
     }
 
     /// Whether `price`, scaled by [`PRICE_SCALE`], is within the guard of the oracle.

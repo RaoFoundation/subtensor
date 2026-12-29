@@ -195,8 +195,9 @@ new chain clone, so nothing migrates.
   in at most 20% of it in a window of 300 blocks that refills linearly. Liquidity on the
   side a swap pays into, and the swap's own input, raise neither limit. Root can change
   them.
-- **The oracle guard.** Optional: with `set_oracle_guard(Some(x))`, swaps stop while the
-  pool's price is further than `x` from the oracle's.
+- **The oracle guard.** Optional: with `set_oracle_guard(Some(x))`, a swap must leave the
+  pool's price within `x` of the oracle's, wherever it started. While the price is further,
+  only a swap that brings it back within `x` runs: deposits and withdrawals do not move it.
 - **Time-weighted price.** The pool keeps a price accumulator of the active bin's price.
   `twap_price` is the average over at least 300 blocks (about one hour). It does not
   exist until the pool has that much history.
