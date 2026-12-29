@@ -356,6 +356,14 @@ assert 'build-node-reusing-base.py --bundle build/runtime --node-features ""' in
 variants = set(re.findall(r'"(release-2s[a-z-]*)"', two_second_job))
 assert variants == {"release-2s", "release-2s-metadata-hash"}, variants
 assert "release|release-metadata-hash|release-2s|release-2s-metadata-hash)" in action
+# Main warms the 2 s Shield PAPI descriptors after uploading the 12 s wasm so
+# PRs hit the cache on their first push without delaying main's own E2E jobs.
+mh_job = re.search(r"^  build-release-metadata-hash:\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", workflow, re.M | re.S).group(1)
+upload_pos = mh_job.index("name: runtime-release-metadata-hash\n")
+warm_pos = mh_job.index("Build 2 s runtime wasm for PR Shield cache")
+assert warm_pos > upload_pos
+assert "papi-descriptor-key.sh subtensor" in mh_job[warm_pos:]
+assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in mh_job[warm_pos:]
 # The Shield jobs of pull requests may use them, the audits may not.
 suffix = "${{ needs.changes.outputs.shield_suffix }}"
 for name, job in workers:

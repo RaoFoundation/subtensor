@@ -1021,6 +1021,61 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      # Pull requests run Shield with 2 s blocks, whose runtime metadata carries
+      # shorter block-time constants than the 12 s production runtime. Warm the
+      # 2 s compiler cache and PAPI descriptors here on main pushes, after the
+      # 12 s artifact is uploaded, so pull requests hit them on their first push
+      # without adding a runner or delaying any job on main.
+      - name: Build 2 s runtime wasm for PR Shield cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          WASM_BUILD_FAST_COMPRESSION: "1"
+        run: |
+          .github/scripts/build-node-reusing-base.py --wasm-only \
+            --wasm-out "$RUNNER_TEMP/runtime-2s.wasm" \
+            -- cargo build --profile release --features two-second-blocks,metadata-hash -p node-subtensor
+
+      - name: Set up test dependencies for 2 s PAPI descriptors
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/typescript-e2e-dependencies
+
+      - name: Compute 2 s PAPI descriptor cache key
+        id: papi-key-2s
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          key=$(.github/actions/run-typescript-e2e/papi-descriptor-key.sh subtensor "$RUNNER_TEMP/runtime-2s.wasm")
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Check 2 s PAPI descriptor cache
+        id: papi-cache-2s
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ts-tests/.papi
+            ts-tests/node_modules/@polkadot-api/descriptors
+          key: ${{ steps.papi-key-2s.outputs.key }}
+          lookup-only: true
+
+      - name: Generate 2 s PAPI descriptors
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.papi-cache-2s.outputs.cache-hit != 'true'
+        working-directory: ts-tests
+        run: |
+          set -euo pipefail
+          pnpm exec polkadot-api
+          test -s .papi/metadata/subtensor.scale
+          test -s .papi/descriptors/dist/index.mjs
+          test -e node_modules/@polkadot-api/descriptors
+
+      - name: Save 2 s PAPI descriptors
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.papi-cache-2s.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ts-tests/.papi
+            ts-tests/node_modules/@polkadot-api/descriptors
+          key: ${{ steps.papi-key-2s.outputs.key }}
+
   # The production runtime with 2 s blocks, only for the Shield jobs of pull
   # requests; it never leaves this workflow. The plain variant is needed only
   # when the plain Shield job runs.
