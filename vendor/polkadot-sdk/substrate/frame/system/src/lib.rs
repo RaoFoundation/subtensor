@@ -217,6 +217,9 @@ pub type ConsumedWeight = PerDispatchClass<Weight>;
 
 pub use pallet::*;
 
+/// Internal alias keeping BlockSize references compiling while preserving System::AllExtrinsicsLen.
+pub type BlockSize<T> = AllExtrinsicsLen<T>;
+
 /// Do something when we should be setting the code.
 pub trait SetCode<T: Config> {
 	/// Set the code to the given blob.
@@ -963,7 +966,7 @@ pub mod pallet {
 		/// An extrinsic failed.
 		ExtrinsicFailed { dispatch_error: DispatchError, dispatch_info: DispatchEventInfo },
 		/// `:code` was updated to the code with the given hash.
-		CodeUpdated { hash: T::Hash },
+		CodeUpdated,
 		/// A new account was created.
 		NewAccount { account: T::AccountId },
 		/// An account was reaped.
@@ -1054,7 +1057,7 @@ pub mod pallet {
 	/// Tracks the size of the header and all extrinsics.
 	#[pallet::storage]
 	#[pallet::whitelist_storage]
-	pub type BlockSize<T: Config> = StorageValue<_, u32>;
+	pub type AllExtrinsicsLen<T: Config> = StorageValue<_, u32>;
 
 	/// Map of block numbers to block hashes.
 	#[pallet::storage]
@@ -1680,10 +1683,8 @@ impl<T: Config> Pallet<T> {
 				storage::unhashed::put_raw(well_known_keys::PENDING_CODE, code);
 			},
 		}
-		let hash = T::Hashing::hash(code);
-
 		Self::deposit_log(generic::DigestItem::RuntimeEnvironmentUpdated);
-		Self::deposit_event(Event::CodeUpdated { hash });
+		Self::deposit_event(Event::CodeUpdated);
 	}
 
 	/// Replace code with pending code if scheduled to enact in this block and in that case emit

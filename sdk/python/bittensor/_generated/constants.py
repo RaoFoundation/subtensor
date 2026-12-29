@@ -37,6 +37,7 @@ class Balances:
     ExistentialDeposit = Item('Balances', 'ExistentialDeposit')
     MaxLocks = Item('Balances', 'MaxLocks')
     MaxReserves = Item('Balances', 'MaxReserves')
+    MaxFreezes = Item('Balances', 'MaxFreezes')
 
 class TransactionPayment:
     OperationalFeeMultiplier = Item('TransactionPayment', 'OperationalFeeMultiplier')

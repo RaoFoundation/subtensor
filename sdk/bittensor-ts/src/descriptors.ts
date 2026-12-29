@@ -8,7 +8,7 @@ export const storage = Object.freeze({
     ExtrinsicCount: ["System", "ExtrinsicCount"] as const,
     InherentsApplied: ["System", "InherentsApplied"] as const,
     BlockWeight: ["System", "BlockWeight"] as const,
-    BlockSize: ["System", "BlockSize"] as const,
+    AllExtrinsicsLen: ["System", "AllExtrinsicsLen"] as const,
     BlockHash: ["System", "BlockHash"] as const,
     ExtrinsicData: ["System", "ExtrinsicData"] as const,
     Number: ["System", "Number"] as const,
@@ -681,6 +681,7 @@ export const constants = Object.freeze({
     ExistentialDeposit: ["Balances", "ExistentialDeposit"] as const,
     MaxLocks: ["Balances", "MaxLocks"] as const,
     MaxReserves: ["Balances", "MaxReserves"] as const,
+    MaxFreezes: ["Balances", "MaxFreezes"] as const,
   }),
   TransactionPayment: Object.freeze({
     OperationalFeeMultiplier: ["TransactionPayment", "OperationalFeeMultiplier"] as const,

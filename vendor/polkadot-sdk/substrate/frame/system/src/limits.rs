@@ -48,6 +48,7 @@ pub struct BlockLength {
 	/// depositing digests in the header.
 	///
 	/// If None, defaults to 20% of max block length.
+	#[codec(skip)]
 	pub max_header_size: Option<u32>,
 }
 

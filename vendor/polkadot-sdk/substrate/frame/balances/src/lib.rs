@@ -241,6 +241,7 @@ pub mod pallet {
 
 			type MaxLocks = ConstU32<100>;
 			type MaxReserves = ConstU32<100>;
+			type MaxFreezes = VariantCountOf<Self::RuntimeFreezeReason>;
 
 			type WeightInfo = ();
 			type DoneSlashHandler = ();
@@ -321,6 +322,10 @@ pub mod pallet {
 		#[pallet::constant]
 		type MaxReserves: Get<u32>;
 
+		/// The maximum number of individual freeze locks that can exist on an account at any time.
+		#[pallet::constant]
+		type MaxFreezes: Get<u32>;
+
 		/// Allows callbacks to other pallets so they can update their bookkeeping when a slash
 		/// occurs.
 		type DoneSlashHandler: fungible::hold::DoneSlash<
@@ -370,12 +375,8 @@ pub mod pallet {
 		Slashed { who: T::AccountId, amount: T::Balance },
 		/// Some amount was minted into an account.
 		Minted { who: T::AccountId, amount: T::Balance },
-		/// Some credit was balanced and added to the TotalIssuance.
-		MintedCredit { amount: T::Balance },
 		/// Some amount was burned from an account.
 		Burned { who: T::AccountId, amount: T::Balance },
-		/// Some debt has been dropped from the Total Issuance.
-		BurnedDebt { amount: T::Balance },
 		/// Some amount was suspended from an account (it can be restored later).
 		Suspended { who: T::AccountId, amount: T::Balance },
 		/// Some amount was restored into an account.
@@ -418,6 +419,10 @@ pub mod pallet {
 		Released { reason: T::RuntimeHoldReason, who: T::AccountId, amount: T::Balance },
 		/// An unexpected/defensive event was triggered.
 		Unexpected(UnexpectedKind),
+		/// Some credit was balanced and added to the TotalIssuance.
+		MintedCredit { amount: T::Balance },
+		/// Some debt has been dropped from the Total Issuance.
+		BurnedDebt { amount: T::Balance },
 	}
 
 	/// Defensive/unexpected errors/events.

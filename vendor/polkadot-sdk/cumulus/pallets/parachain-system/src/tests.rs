@@ -1010,7 +1010,7 @@ fn runtime_upgrade_events() {
 				// emitting both the digest and CodeUpdated event in the same block.
 				assert!(matches!(
 					events[0].event,
-					RuntimeEvent::System(frame_system::Event::CodeUpdated { .. })
+					RuntimeEvent::System(frame_system::Event::CodeUpdated)
 				));
 				assert_eq!(
 					events[1].event,

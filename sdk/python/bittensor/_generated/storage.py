@@ -25,7 +25,7 @@ class System:
     ExtrinsicCount = Item('System', 'ExtrinsicCount', 'u32')
     InherentsApplied = Item('System', 'InherentsApplied', 'bool')
     BlockWeight = Item('System', 'BlockWeight', 'PerDispatchClass')
-    BlockSize = Item('System', 'BlockSize', 'u32')
+    AllExtrinsicsLen = Item('System', 'AllExtrinsicsLen', 'u32')
     BlockHash = Item('System', 'BlockHash', 'H256')
     ExtrinsicData = Item('System', 'ExtrinsicData', 'Vec<u8>')
     Number = Item('System', 'Number', 'u32')

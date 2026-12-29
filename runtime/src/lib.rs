@@ -983,6 +983,7 @@ impl pallet_balances::Config for Runtime {
 
     type RuntimeHoldReason = RuntimeHoldReason;
     type RuntimeFreezeReason = RuntimeFreezeReason;
+    type MaxFreezes = ConstU32<50>;
     type DoneSlashHandler = ();
 }
 

@@ -235,13 +235,13 @@ fn deposit_event_should_work() {
 		System::reset_events();
 		System::initialize(&1, &[0u8; 32].into(), &Default::default());
 		System::note_finished_extrinsics();
-		System::deposit_event(SysEvent::CodeUpdated { hash: Default::default() });
+		System::deposit_event(SysEvent::CodeUpdated);
 		System::finalize();
 		assert_eq!(
 			System::events(),
 			vec![EventRecord {
 				phase: Phase::Finalization,
-				event: SysEvent::CodeUpdated { hash: Default::default() }.into(),
+				event: SysEvent::CodeUpdated.into(),
 				topics: vec![],
 			}]
 		);
@@ -584,10 +584,10 @@ fn deposit_event_topics() {
 fn event_util_functions_should_work() {
 	new_test_ext().execute_with(|| {
 		System::set_block_number(1);
-		System::deposit_event(SysEvent::CodeUpdated { hash: Default::default() });
+		System::deposit_event(SysEvent::CodeUpdated);
 
-		System::assert_has_event(SysEvent::CodeUpdated { hash: Default::default() }.into());
-		System::assert_last_event(SysEvent::CodeUpdated { hash: Default::default() }.into());
+		System::assert_has_event(SysEvent::CodeUpdated.into());
+		System::assert_last_event(SysEvent::CodeUpdated.into());
 	});
 }
 
@@ -692,7 +692,7 @@ fn set_code_with_real_wasm_blob() {
 			System::events(),
 			vec![EventRecord {
 				phase: Phase::Initialization,
-				event: SysEvent::CodeUpdated { hash }.into(),
+				event: SysEvent::CodeUpdated.into(),
 				topics: vec![],
 			}],
 		);
@@ -756,7 +756,7 @@ fn set_code_via_authorization_works() {
 
 		// Can apply correct runtime
 		assert_ok!(System::apply_authorized_upgrade(RawOrigin::None.into(), runtime.to_vec()));
-		System::assert_has_event(SysEvent::CodeUpdated { hash }.into());
+		System::assert_has_event(SysEvent::CodeUpdated.into());
 		assert!(System::authorized_upgrade().is_none());
 	});
 }
@@ -1028,7 +1028,7 @@ fn set_code_version_3_schedules_and_applies_pending_code() {
 			.iter()
 			.any(|d| *d == sp_runtime::generic::DigestItem::RuntimeEnvironmentUpdated));
 		// CodeUpdated event is emitted immediately when the upgrade is scheduled.
-		System::assert_has_event(SysEvent::CodeUpdated { hash: pending_hash }.into());
+		System::assert_has_event(SysEvent::CodeUpdated.into());
 		System::reset_events();
 
 		// First on_finalize (block N): counter goes 2 -> 1, no apply yet
