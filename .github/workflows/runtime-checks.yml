@@ -1150,35 +1150,37 @@ jobs:
           dry-run: "true"
           status-context: announce/python-stable
 
-  # Required check: `!cancelled()` makes a failed wheel build fail this job
-  # instead of skipping it (a skipped required check satisfies protection).
+  # Required check: starts alongside the wheel build so the docs build never
+  # waits for it; the drift gate fetches the wheel in the background and blocks
+  # before the job finishes, failing the job if the wheel build fails or docs
+  # drifted.
   docs-website:
     name: Docs and website build
-    needs: [changes, bittensor-core-wheel]
+    needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs == 'true' }}
     runs-on: ci-standard
+    permissions:
+      contents: read
+      # Waiting for the wheel reads this run's jobs and artifacts.
+      actions: read
     steps:
-      - name: Require the bittensor-core wheel
-        if: needs.bittensor-core-wheel.result != 'success'
-        run: |
-          echo "::error::bittensor-core wheel job result: ${{ needs.bittensor-core-wheel.result }}"
-          exit 1
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: bittensor-core-wheel
-          path: ${{ runner.temp }}/bittensor-core-wheel
-
-      - name: Install uv
-        run: .github/scripts/install-tool.sh uv
-
+      # generate.py --check writes only to a temp dir, so it runs safely in
+      # parallel with the website build while blocking job completion.
       - name: Docs drift gate (generated tx/query/errors pages)
-        working-directory: sdk/python
+        id: drift-gate
+        background: true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          ../../.github/scripts/sync-sdk-with-core-wheel.sh "$RUNNER_TEMP/bittensor-core-wheel"
-          uv run --no-sync python ../../website/apps/bittensor-website/scripts/generate.py --check
+          set -euo pipefail
+          .github/scripts/install-tool.sh uv
+          .github/scripts/fetch-run-artifact.sh bittensor-core-wheel \
+            "bittensor-core wheel / build bittensor-core wheel" "$RUNNER_TEMP/bittensor-core-wheel"
+          cd sdk/python
+          PATH="$HOME/.local/bin:$PATH" ../../.github/scripts/sync-sdk-with-core-wheel.sh "$RUNNER_TEMP/bittensor-core-wheel"
+          PATH="$HOME/.local/bin:$PATH" uv run --no-sync python ../../website/apps/bittensor-website/scripts/generate.py --check
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -1192,10 +1194,28 @@ jobs:
           ln -s "$GITHUB_WORKSPACE"/website/.yarn/releases/yarn-4.3.1.cjs "$HOME/.local/bin/yarn"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      - name: Cache Yarn downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: website/.yarn/cache
+          key: website-yarn-v1-${{ runner.os }}-${{ hashFiles('website/yarn.lock') }}
+
+      - name: Cache Next.js build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: website/apps/bittensor-website/.next/cache
+          key: website-next-v1-${{ runner.os }}-${{ hashFiles('website/yarn.lock') }}-${{ hashFiles('website/apps/bittensor-website/**', 'website/packages/**', 'docs/**') }}
+          restore-keys: website-next-v1-${{ runner.os }}-${{ hashFiles('website/yarn.lock') }}-
+
       # Not through Turborepo: it does not see docs/ and the runtime sources,
       # which are outside website/, and would replay an old build after a change.
       - name: Build docs site
         working-directory: website
+        env:
+          YARN_ENABLE_GLOBAL_CACHE: "false"
         run: |
           yarn install --immutable
           yarn workspace @raofoundation/bittensor-website run build
+
+      - name: Wait for docs drift gate
+        wait: [drift-gate]
