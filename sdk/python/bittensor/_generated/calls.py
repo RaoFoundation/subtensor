@@ -2423,11 +2423,6 @@ class LiquidityBook:
         return Call('LiquidityBook', 'set_fee_parameters', {'fees': fees})
 
     @staticmethod
-    def set_oracle_guard(guard: 'Any') -> Call:
-        "Sets, or removes, how far the price may be from the oracle's for swaps to run."
-        return Call('LiquidityBook', 'set_oracle_guard', {'guard': guard})
-
-    @staticmethod
     def set_swap_caps(caps: 'SwapCaps') -> Call:
         'Sets the swap caps.'
         return Call('LiquidityBook', 'set_swap_caps', {'caps': caps})

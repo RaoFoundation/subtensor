@@ -344,8 +344,8 @@ DESCRIPTIONS: dict[str, str] = {
         "changed: try again, or allow more bins of drift."
     ),
     "PriceOffOracle": (
-        "No longer returned: pool swaps do not check the oracle's price. An older runtime "
-        "returned it when a swap would leave the pool's price too far from the oracle's."
+        "Not returned: pool swaps do not check the oracle's price. The error is kept so that "
+        "the indices of the pool's later errors stay."
     ),
     "TooManyBins": (
         "The call names more bins than one call takes (64), or the pool holds as many bins as "

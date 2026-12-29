@@ -84,7 +84,6 @@ RAW_ONLY: dict[str, set[str]] = {
         "set_enabled",
         "set_fee_parameters",
         "set_swap_caps",
-        "set_oracle_guard",
         "remove_protocol_liquidity",
     },
     "Rails": {

@@ -693,7 +693,6 @@ class LiquidityBook:
     Caps = Item('LiquidityBook', 'Caps', 'SwapCaps')
     RecentFlow = Item('LiquidityBook', 'RecentFlow', 'Flow')
     Accumulator = Item('LiquidityBook', 'Accumulator', 'PriceAccumulator')
-    OracleGuard = Item('LiquidityBook', 'OracleGuard', 'Permill')
     CapReserves = Item('LiquidityBook', 'CapReserves', '(u32, u64, u64)')
 
 class Rails:

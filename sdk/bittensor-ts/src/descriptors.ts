@@ -676,7 +676,6 @@ export const storage = Object.freeze({
     Caps: ["LiquidityBook", "Caps"] as const,
     RecentFlow: ["LiquidityBook", "RecentFlow"] as const,
     Accumulator: ["LiquidityBook", "Accumulator"] as const,
-    OracleGuard: ["LiquidityBook", "OracleGuard"] as const,
     CapReserves: ["LiquidityBook", "CapReserves"] as const,
   }),
   Rails: Object.freeze({
@@ -1736,7 +1735,6 @@ export const calls = Object.freeze({
     remove_protocol_liquidity(bins: ScaleValue, to: string | Uint8Array): GeneratedCall { return ["LiquidityBook", "remove_protocol_liquidity", { "bins": bins, "to": to }] },
     set_enabled(enabled: boolean): GeneratedCall { return ["LiquidityBook", "set_enabled", { "enabled": enabled }] },
     set_fee_parameters(fees: ScaleValue): GeneratedCall { return ["LiquidityBook", "set_fee_parameters", { "fees": fees }] },
-    set_oracle_guard(guard: ScaleValue): GeneratedCall { return ["LiquidityBook", "set_oracle_guard", { "guard": guard }] },
     set_swap_caps(caps: ScaleValue): GeneratedCall { return ["LiquidityBook", "set_swap_caps", { "caps": caps }] },
     swap_tao_for_tusd(amount_in: bigint | number | string, min_out: ScaleValue): GeneratedCall { return ["LiquidityBook", "swap_tao_for_tusd", { "amount_in": amount_in, "min_out": min_out }] },
     swap_tusd_for_tao(amount_in: ScaleValue, min_out: bigint | number | string): GeneratedCall { return ["LiquidityBook", "swap_tusd_for_tao", { "amount_in": amount_in, "min_out": min_out }] },
@@ -5459,13 +5457,6 @@ export const callDescriptors = [
     "function": "set_fee_parameters",
     "args": [
       "fees"
-    ]
-  },
-  {
-    "pallet": "LiquidityBook",
-    "function": "set_oracle_guard",
-    "args": [
-      "guard"
     ]
   },
   {

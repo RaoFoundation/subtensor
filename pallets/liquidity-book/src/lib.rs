@@ -20,7 +20,9 @@
 //!   and all swaps in one direction a larger part in a window ([`SwapCaps`]).
 //! - **No oracle in swaps.** As in Liquidity Book, only trades set the price: arbitrage
 //!   brings it to the market's. A swap is never refused for where the price stands against
-//!   the oracle, nor for the oracle being unavailable. The oracle opens the pool only.
+//!   the oracle, nor for the oracle being unavailable. In this pallet the oracle opens the
+//!   pool only; `pallet_rails` values TAO against its limits with the same
+//!   [`Config::PriceOracle`].
 //! - **Time-weighted price** of the active bin, as the canonical pool kept it.
 //! - **Protocol liquidity.** The hub puts tUSD of the protocol (the interest of the vaults on
 //!   the spokes) into the bins below the price ([`Pallet::add_protocol_tusd`]). It belongs
@@ -380,7 +382,8 @@ pub mod pallet {
         /// May disable the pool, and nothing else.
         type PauseOrigin: EnsureOrigin<Self::RuntimeOrigin>;
 
-        /// The TAO price that opens the pool. Swaps do not read it.
+        /// The TAO price that opens the pool. Swaps do not read it. `pallet_rails` reads it
+        /// too, to value TAO against its limits.
         type PriceOracle: TaoUsdOracle;
 
         /// The account of the reserves, and of the protocol's liquidity.
@@ -548,8 +551,8 @@ pub mod pallet {
         SwapRateLimited,
         InsufficientShares,
         OracleUnavailable,
-        /// No longer returned: swaps do not check the oracle. Kept so that the indices of the
-        /// errors after it stay.
+        /// Not returned: swaps do not check the oracle. Kept so that the indices of the errors
+        /// after it stay.
         PriceOffOracle,
         /// A deposit puts tUSD above the price or TAO below it.
         WrongSide,

@@ -700,8 +700,8 @@
         "container": "LiquidityBook",
         "name": "Enabled",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 438,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L438",
+        "line": 441,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L441",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       },
       {
@@ -709,8 +709,8 @@
         "container": "LiquidityBook",
         "name": "ReserveTao",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 442,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L442",
+        "line": 445,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L445",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       },
       {
@@ -718,8 +718,8 @@
         "container": "LiquidityBook",
         "name": "ReserveTusd",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 446,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L446",
+        "line": 449,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L449",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       },
       {
@@ -727,8 +727,8 @@
         "container": "LiquidityBook",
         "name": "ActiveId",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 450,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L450",
+        "line": 453,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L453",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       },
       {
@@ -736,8 +736,8 @@
         "container": "LiquidityBook",
         "name": "Fees",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 467,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L467",
+        "line": 470,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L470",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       },
       {
@@ -745,8 +745,8 @@
         "container": "LiquidityBook",
         "name": "Caps",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 475,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L475",
+        "line": 478,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L478",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       },
       {

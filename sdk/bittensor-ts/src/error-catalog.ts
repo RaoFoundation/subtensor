@@ -4662,7 +4662,7 @@ export const CHAIN_ERROR_CATALOG = [
     "errorIndex": 8,
     "pallet": "LiquidityBook",
     "name": "PriceOffOracle",
-    "docs": "The pool's price is further from the oracle's than the guard allows."
+    "docs": "Not returned: swaps do not check the oracle. Kept so that the indices of the errors after it stay."
   },
   {
     "palletIndex": 38,

@@ -566,7 +566,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (38, 5): ErrorInfo('LiquidityBook', 'SwapRateLimited', ''),
     (38, 6): ErrorInfo('LiquidityBook', 'InsufficientShares', ''),
     (38, 7): ErrorInfo('LiquidityBook', 'OracleUnavailable', ''),
-    (38, 8): ErrorInfo('LiquidityBook', 'PriceOffOracle', "The pool's price is further from the oracle's than the guard allows."),
+    (38, 8): ErrorInfo('LiquidityBook', 'PriceOffOracle', 'Not returned: swaps do not check the oracle. Kept so that the indices of the errors after it stay.'),
     (38, 9): ErrorInfo('LiquidityBook', 'WrongSide', 'A deposit puts tUSD above the price or TAO below it.'),
     (38, 10): ErrorInfo('LiquidityBook', 'PriceMoved', 'The active bin moved further than the deposit allows.'),
     (38, 11): ErrorInfo('LiquidityBook', 'TooManyBins', 'No more bins fit.'),

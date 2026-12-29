@@ -11,7 +11,9 @@
 //! 2. reads the orders that each started bridge's portal emitted, up to the block that
 //!    the chain's confirmations allow, and attests each that the hub waits for;
 //! 3. asks each bridge's Mailbox, at that block, whether the messages that have their
-//!    signatures were delivered, and attests each delivery.
+//!    signatures were delivered, and attests each delivery. One run asks about at most
+//!    32 messages of a bridge (`MAX_DELIVERY_CHECKS`), and keeps where it stopped
+//!    ([`delivery_cursor_key`]) so that the next run asks about the messages after them.
 //!
 //! Every attestation is an unsigned transaction of the hub ([`crate::Call::attest`]).
 //! The RPC endpoint of each chain is the node's own setting, in the offchain database
@@ -24,6 +26,10 @@
 //! An operator can move a cursor further back, to reach an order older than that, with
 //! the node's `offchain_localStorageSet` RPC: kind `PERSISTENT`, key
 //! `rails/cursor/<bridge>/<key address>`, value the SCALE `u64` of the first block to read.
+//! The delivery cursor, `rails/delivered/<bridge>/<key address>`, holds the SCALE `u64` of
+//! the nonce that the next run asks about first. It only orders the checks: a run that
+//! reaches the last waiting message goes on from the first, so no message is passed over
+//! and the cursor needs no reset.
 
 use alloc::{format, string::String, vec, vec::Vec};
 use frame_system::{offchain::SubmitTransaction, pallet_prelude::BlockNumberFor};
