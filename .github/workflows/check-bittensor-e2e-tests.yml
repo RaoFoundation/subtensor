@@ -223,7 +223,7 @@ jobs:
           fi
           grep '^test_count=' "$plan" >> "$GITHUB_OUTPUT"
           # Only the names go into the matrix, because GitHub shows its values in
-          # the job name: {"1/28": {shard, tests, runner}, ...}
+          # the job name: {"1/16": {shard, tests, runner}, ...}
           shards=$(sed -n 's/^test_matrix=//p' "$plan" | jq -ce '
             .include | length as $count
             | map({key: "\(.shard)/\($count)", value: .}) | from_entries')
@@ -561,7 +561,7 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.shard_names) }}
 
     timeout-minutes: 60
-    # GitHub adds the matrix value: "rust-e2e shard (1/28)". A name with an
+    # GitHub adds the matrix value: "rust-e2e shard (1/16)". A name with an
     # expression would show as raw text when the job is skipped.
     name: rust-e2e shard
     env:
