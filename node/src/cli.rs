@@ -77,6 +77,9 @@ pub enum Subcommand {
     // Remove the whole chain.
     PurgeChain(sc_cli::PurgeChainCmd),
 
+    // Remove stored GRANDPA round history.
+    PurgeGrandpaRounds(crate::purge_grandpa_rounds::PurgeGrandpaRoundsCmd),
+
     // Revert the chain to a previous state.
     Revert(sc_cli::RevertCmd),
 
