@@ -92,8 +92,8 @@ The rules, as implemented in the chain's pruning logic:
 
 - The pruning score is **emission-based**. The chain does not distinguish
   miners from validators when pruning; whoever earns least is first out.
-- Immunity is `(current_block - registered_at) < immunity_period`. The chain
-  default is 4096 blocks (about 13.7 hours at 12-second blocks), but real
+- Immunity is `(current_block - registered_at) < immunity_period`. A new subnet
+  starts at 5,000 blocks (about 16.7 hours at 12-second blocks), but real
   subnets often set it much higher — read the actual value with
   [`immunity-period`](/docs/query/immunity-period) before you plan around it.
 - If every neuron is still immune, the lowest-scoring immune neuron is pruned
@@ -103,7 +103,7 @@ The rules, as implemented in the chain's pruning logic:
   owner-immune limit, default 1 hotkey).
 
 Practical consequence: your immunity period is your runway. If the subnet's
-`immunity_period` is 4096 blocks, you have about half a day to start earning
+`immunity_period` is 5,000 blocks, you have about 17 hours to start earning
 emissions before you're evictable.
 
 Eviction is mechanical, not a judgment. It costs you the UID and nothing

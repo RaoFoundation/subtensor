@@ -38,7 +38,7 @@ validators register broadly rather than on one subnet.
 
 Every epoch, the chain recomputes validator permits from the current stake
 distribution: the top **K** neurons by stake weight get one, where K is the
-[`MaxAllowedValidators`](/code/pallets/subtensor/src/lib.rs#L2072) hyperparameter (default 128; owner/root settable —
+[`MaxAllowedValidators`](/code/pallets/subtensor/src/lib.rs#L2072) hyperparameter (64 on a new subnet; owner/root settable —
 read the live value via
 [`subnet-hyperparameters`](/docs/query/subnet-hyperparameters)). A chain-wide
 minimum stake weight ([`StakeThreshold`](/code/pallets/subtensor/src/lib.rs#L2489)) also applies: stake below it counts as

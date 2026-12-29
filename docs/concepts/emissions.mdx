@@ -217,7 +217,7 @@ cutoff (default 5,000 blocks) are inactive and excluded from consensus.
 **Permits.** Validator permits are recalculated every epoch as the top-K
 neurons by stake weight
 ([`is_topk_nonzero`](/code/pallets/subtensor/src/epoch/math.rs#L227-L241)),
-with K = `MaxAllowedValidators` (default 128). Only
+with K = `MaxAllowedValidators` (64 on a new subnet). Only
 permitted neurons can set weights over others; bonds are kept while a permit
 is held and cleared when it is lost.
 
