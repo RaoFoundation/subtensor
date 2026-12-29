@@ -637,4 +637,5 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (39, 58): ErrorInfo('Rails', 'AlreadyRetired', 'The epochs to retire are not above the ones retired before.'),
     (39, 59): ErrorInfo('Rails', 'InvalidAuthority', "A bridge validator's key is the zero address, or is in the set twice."),
     (39, 60): ErrorInfo('Rails', 'TooManyTaoBridges', 'Canonical TAO is registered on as many bridges as the hub reports its totals to ([`crate::types::MAX_TAO_BRIDGES`]).'),
+    (39, 61): ErrorInfo('Rails', 'InvalidFee', 'A fee is more than the whole amount: above 10,000 basis points.'),
 }

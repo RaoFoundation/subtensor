@@ -244,6 +244,7 @@
     "InvalidDifficulty",
     "InvalidEquivocationProof",
     "InvalidEthereumSignature",
+    "InvalidFee",
     "InvalidFees",
     "InvalidFinalizationConfig",
     "InvalidIdentity",

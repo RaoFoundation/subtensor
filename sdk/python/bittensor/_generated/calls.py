@@ -2507,6 +2507,11 @@ class Rails:
         return Call('Rails', 'open_market', {'netuid': netuid, 'cap': cap})
 
     @staticmethod
+    def pay_treasury(to: 'AccountId32', tusd: 'TusdBalance') -> Call:
+        'Pays `tusd` of what the treasury holds ([`Pallet::treasury_account`]) to `to`. The treasury has no key: only the admin moves what it holds.'
+        return Call('Rails', 'pay_treasury', {'to': to, 'tusd': tusd})
+
+    @staticmethod
     def rebalance_basket(basket: 'u16') -> Call:
         'Rebalances `basket`: moves stake from the validators above their targets to those below, and stakes what is idle. Anyone may call this, once in a basket period, while the hub is not paused. Fails as a whole if it would lose more of what it moves than the limit.'
         return Call('Rails', 'rebalance_basket', {'basket': basket})
@@ -2650,6 +2655,11 @@ class Rails:
     def set_totals_policy(policy: 'TotalsPolicy') -> Call:
         'Sets when the hub sends the totals of the tokens ([`TotalsPolicy`]). A period of zero sends every change. Only the admin.'
         return Call('Rails', 'set_totals_policy', {'policy': policy})
+
+    @staticmethod
+    def set_tusd_fee(chain: 'OriginChain', basis_points: 'u16') -> Call:
+        'Sets what the hub keeps for the treasury, in basis points, of a deposit of the stablecoin of `chain` for tUSD on Bittensor and of an exit of tUSD to the stablecoin on `chain` ([`TusdFee`]). Only the admin.'
+        return Call('Rails', 'set_tusd_fee', {'chain': chain, 'basis_points': basis_points})
 
     @staticmethod
     def skip_order(bridge: 'u32', nonce: 'u64') -> Call:

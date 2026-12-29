@@ -537,6 +537,7 @@ export const CHAIN_ERROR_CODES = {
   "NoSlotsToGrant": "too_early",
   "TooManyOrderSlots": "limit_exceeded",
   "AboveMessageLimit": "limit_exceeded",
+  "InvalidFee": "invalid_argument",
   "RateLimited": "rate_limited",
   "EscrowCapExceeded": "limit_exceeded",
   "PriceUnavailable": "too_early",
@@ -5152,6 +5153,13 @@ export const CHAIN_ERROR_CATALOG = [
     "pallet": "Rails",
     "name": "TooManyTaoBridges",
     "docs": "Canonical TAO is registered on as many bridges as the hub reports its totals to ([`crate::types::MAX_TAO_BRIDGES`])."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 61,
+    "pallet": "Rails",
+    "name": "InvalidFee",
+    "docs": "A fee is more than the whole amount: above 10,000 basis points."
   }
 ] as const
 

@@ -131,9 +131,9 @@
         "pallet": "LiquidityBook",
         "call": "add_liquidity",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 508,
-        "end_line": 516,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L506-L516",
+        "line": 589,
+        "end_line": 597,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L587-L597",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       }
     ]
@@ -673,9 +673,9 @@
         "pallet": "Rails",
         "call": "bridge_out",
         "path": "pallets/rails/src/lib.rs",
-        "line": 1327,
-        "end_line": 1349,
-        "url": "/code/pallets/rails/src/lib.rs#L1325-L1349",
+        "line": 1362,
+        "end_line": 1384,
+        "url": "/code/pallets/rails/src/lib.rs#L1360-L1384",
         "raw_url": "/code/raw/pallets/rails/src/lib.rs"
       }
     ]
@@ -3774,9 +3774,9 @@
         "pallet": "LiquidityBook",
         "call": "remove_liquidity",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 522,
-        "end_line": 530,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L520-L530",
+        "line": 603,
+        "end_line": 611,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L601-L611",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       }
     ]
@@ -7368,18 +7368,18 @@
         "pallet": "LiquidityBook",
         "call": "swap_tusd_for_tao",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 535,
-        "end_line": 542,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L533-L542",
+        "line": 616,
+        "end_line": 623,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L614-L623",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       },
       {
         "pallet": "LiquidityBook",
         "call": "swap_tao_for_tusd",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 547,
-        "end_line": 554,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L545-L554",
+        "line": 628,
+        "end_line": 635,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L626-L635",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       }
     ]

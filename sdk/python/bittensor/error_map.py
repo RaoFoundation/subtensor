@@ -605,6 +605,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "NoSlotsToGrant": _C.TOO_EARLY,
     "TooManyOrderSlots": _C.LIMIT_EXCEEDED,
     "AboveMessageLimit": _C.LIMIT_EXCEEDED,
+    "InvalidFee": _C.INVALID_ARGUMENT,
     "RateLimited": _C.RATE_LIMITED,
     "EscrowCapExceeded": _C.LIMIT_EXCEEDED,
     "PriceUnavailable": _C.TOO_EARLY,

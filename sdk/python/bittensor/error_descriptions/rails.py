@@ -160,12 +160,17 @@ DESCRIPTIONS: dict[str, str] = {
         "their face, and TAO at the higher of the pool's price over time and the oracle's "
         "price. Split the amount; `btcli bridge limits` shows the limit."
     ),
+    "InvalidFee": (
+        "A tUSD fee above the whole amount: `Rails.set_tusd_fee` takes at most 10,000 basis "
+        "points. Root sets a lower fee."
+    ),
     "RateLimited": (
         "The hourly rate of the chain, or of a subnet that the message names, has no room for "
         "the message now (`chain_hourly` and `netuid_hourly` in `Rails.BridgeLimits`, or the "
-        "subnet's own rate in `Rails.NetuidLimits`). A window gives back what it admitted "
-        "evenly over one hour. Send less, or retry later; `btcli bridge limits` shows what "
-        "each window admits now."
+        "subnet's own rate in `Rails.NetuidLimits`), or the chain's gross window of three "
+        "times `chain_hourly`, which counts every message in full. A window gives back what "
+        "it admitted evenly over one hour. Send less, or retry later; `btcli bridge limits` "
+        "shows what each window admits now."
     ),
     "EscrowCapExceeded": (
         "With this deposit the chain's portals would hold more of the stablecoin for the hub "

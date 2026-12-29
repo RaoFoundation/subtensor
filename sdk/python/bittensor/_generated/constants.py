@@ -228,3 +228,4 @@ class Rails:
     LimitPeriod = Item('Rails', 'LimitPeriod')
     BasketPeriod = Item('Rails', 'BasketPeriod')
     MinHarvest = Item('Rails', 'MinHarvest')
+    DefaultTusdFee = Item('Rails', 'DefaultTusdFee')

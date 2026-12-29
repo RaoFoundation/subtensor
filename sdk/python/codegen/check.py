@@ -120,6 +120,9 @@ RAW_ONLY: dict[str, set[str]] = {
         "open_market",
         "list_market",
         "set_market_cap",
+        # Root sets the tUSD fee of a chain and pays out of the treasury.
+        "set_tusd_fee",
+        "pay_treasury",
         "skip_order",
         "set_max_order_slots",
         # A keeper has the hub send a portal its order limit.

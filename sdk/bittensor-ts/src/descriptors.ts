@@ -729,8 +729,11 @@ export const storage = Object.freeze({
     AlphaSupply: ["Rails", "AlphaSupply"] as const,
     BridgeLimits: ["Rails", "BridgeLimits"] as const,
     NetuidLimits: ["Rails", "NetuidLimits"] as const,
+    TusdFee: ["Rails", "TusdFee"] as const,
     LimitsVersion: ["Rails", "LimitsVersion"] as const,
     ChainWindows: ["Rails", "ChainWindows"] as const,
+    RoundTripWindows: ["Rails", "RoundTripWindows"] as const,
+    GrossWindows: ["Rails", "GrossWindows"] as const,
     NetuidWindows: ["Rails", "NetuidWindows"] as const,
     ChainPortals: ["Rails", "ChainPortals"] as const,
     BridgeEscrow: ["Rails", "BridgeEscrow"] as const,
@@ -970,6 +973,7 @@ export const constants = Object.freeze({
     LimitPeriod: ["Rails", "LimitPeriod"] as const,
     BasketPeriod: ["Rails", "BasketPeriod"] as const,
     MinHarvest: ["Rails", "MinHarvest"] as const,
+    DefaultTusdFee: ["Rails", "DefaultTusdFee"] as const,
   }),
 })
 
@@ -1750,6 +1754,7 @@ export const calls = Object.freeze({
     list_basket(basket: number, bridge: number, address: string | Uint8Array): GeneratedCall { return ["Rails", "list_basket", { "basket": basket, "bridge": bridge, "address": address }] },
     list_market(netuid: number, bridge: number, address: string | Uint8Array): GeneratedCall { return ["Rails", "list_market", { "netuid": netuid, "bridge": bridge, "address": address }] },
     open_market(netuid: number, cap: bigint | number | string): GeneratedCall { return ["Rails", "open_market", { "netuid": netuid, "cap": cap }] },
+    pay_treasury(to: string | Uint8Array, tusd: ScaleValue): GeneratedCall { return ["Rails", "pay_treasury", { "to": to, "tusd": tusd }] },
     rebalance_basket(basket: number): GeneratedCall { return ["Rails", "rebalance_basket", { "basket": basket }] },
     register_token(bridge: number, asset: ScaleValue, address: string | Uint8Array): GeneratedCall { return ["Rails", "register_token", { "bridge": bridge, "asset": asset, "address": address }] },
     remove_bridge_authority(key: string | Uint8Array): GeneratedCall { return ["Rails", "remove_bridge_authority", { "key": key }] },
@@ -1779,6 +1784,7 @@ export const calls = Object.freeze({
     set_tao_cap(bridge: number, cap: bigint | number | string): GeneratedCall { return ["Rails", "set_tao_cap", { "bridge": bridge, "cap": cap }] },
     set_tao_harvest_period(period: number): GeneratedCall { return ["Rails", "set_tao_harvest_period", { "period": period }] },
     set_totals_policy(policy: ScaleValue): GeneratedCall { return ["Rails", "set_totals_policy", { "policy": policy }] },
+    set_tusd_fee(chain: ScaleValue, basis_points: number): GeneratedCall { return ["Rails", "set_tusd_fee", { "chain": chain, "basis_points": basis_points }] },
     skip_order(bridge: number, nonce: bigint | number | string): GeneratedCall { return ["Rails", "skip_order", { "bridge": bridge, "nonce": nonce }] },
     start(target: ScaleValue): GeneratedCall { return ["Rails", "start", { "target": target }] },
   }),
@@ -5583,6 +5589,14 @@ export const callDescriptors = [
   },
   {
     "pallet": "Rails",
+    "function": "pay_treasury",
+    "args": [
+      "to",
+      "tusd"
+    ]
+  },
+  {
+    "pallet": "Rails",
     "function": "rebalance_basket",
     "args": [
       "basket"
@@ -5803,6 +5817,14 @@ export const callDescriptors = [
     "function": "set_totals_policy",
     "args": [
       "policy"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_tusd_fee",
+    "args": [
+      "chain",
+      "basis_points"
     ]
   },
   {
