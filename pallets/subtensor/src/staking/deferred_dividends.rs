@@ -18,7 +18,6 @@ use super::*;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use substrate_fixed::types::{I64F64, I96F32};
-use subtensor_swap_interface::SwapHandler;
 
 /// Unpriced alpha earned per unit of real root stake. Stake changes adjust a
 /// separate signed debt, preserving the entitlement earned before the change.
@@ -215,17 +214,43 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    fn converted_debt(debt: &DeferredBasketDebt, factor: I64F64) -> Result<i128, DispatchError> {
+    /// Exact product of two signed values scaled by `2^shift` (`shift = 64` for
+    /// `I64F64 * i128`, `shift = 128` for `I64F64 * I64F64`), rounded toward `+infinity`
+    /// (`ceil = true`) or `-infinity` (`ceil = false`) via `U256` without `I64F64` overflow.
+    pub(super) fn mul_q64(a_bits: i128, b_bits: i128, shift: u32, ceil: bool) -> Option<i128> {
+        let neg = (a_bits < 0) ^ (b_bits < 0);
+        let prod = sp_core::U256::from(a_bits.unsigned_abs())
+            .checked_mul(sp_core::U256::from(b_bits.unsigned_abs()))?;
+        let quo = u128::try_from(core::ops::Shr::shr(prod, shift)).ok()?;
+        let mask =
+            core::ops::Shl::shl(sp_core::U256::one(), shift).saturating_sub(sp_core::U256::one());
+        let has_rem = !(prod & mask).is_zero();
+        if neg {
+            let q = i128::try_from(quo)
+                .ok()
+                .and_then(i128::checked_neg)
+                .or_else(|| (quo == i128::MIN.unsigned_abs()).then_some(i128::MIN))?;
+            if !ceil && has_rem {
+                q.checked_sub(1)
+            } else {
+                Some(q)
+            }
+        } else {
+            let q = i128::try_from(quo).ok()?;
+            if ceil && has_rem {
+                q.checked_add(1)
+            } else {
+                Some(q)
+            }
+        }
+    }
+
+    fn converted_debt(debt: &DeferredBasketDebt, factor: I64F64) -> i128 {
         // Round toward +infinity: negative corrections cannot grant more shares
         // than earned, positive corrections cannot let a new staker capture dust.
-        let shares = debt
-            .amount
-            .checked_mul(factor)
-            .ok_or(sp_runtime::ArithmeticError::Overflow)?;
-        Ok(shares
-            .checked_ceil()
-            .ok_or(sp_runtime::ArithmeticError::Overflow)?
-            .saturating_to_num::<i128>())
+        // Product of two I64F64 values has magnitude <= 2^254; shifting by 128
+        // fractional bits yields <= 2^126, which always fits in i128.
+        Self::mul_q64(debt.amount.to_bits(), factor.to_bits(), 128, true).unwrap_or(i128::MAX)
     }
 
     pub(super) fn deferred_claimed_correction(
@@ -241,10 +266,9 @@ impl<T: Config> Pallet<T> {
                     netuid,
                     debt.generation,
                 )) {
-                    Some(conversion) => sum.saturating_add(
-                        Self::converted_debt(debt, conversion.shares_per_alpha)
-                            .unwrap_or(i128::MAX),
-                    ),
+                    Some(conversion) => {
+                        sum.saturating_add(Self::converted_debt(debt, conversion.shares_per_alpha))
+                    }
                     None => sum,
                 },
             )
@@ -285,24 +309,11 @@ impl<T: Config> Pallet<T> {
         })
     }
 
-    /// Turn one debt into its corrections of the share watermark and of the cash
-    /// watermark, with the `conversion` record of its credit, and count the debt off that
-    /// record. The caller removes the debt.
-    fn settle_deferred_debt(
+    fn add_deferred_cash_claimed(
         hotkey: &T::AccountId,
         coldkey: &T::AccountId,
-        netuid: NetUid,
-        debt: &DeferredBasketDebt,
-        mut conversion: DeferredBasketConversion,
+        cash: i128,
     ) -> DispatchResult {
-        let correction = Self::converted_debt(debt, conversion.shares_per_alpha)?;
-        BasketClaimed::<T>::try_mutate(hotkey, coldkey, |claimed| -> DispatchResult {
-            *claimed = claimed
-                .checked_add(correction)
-                .ok_or(sp_runtime::ArithmeticError::Overflow)?;
-            Ok(())
-        })?;
-        let cash = Self::converted_debt(debt, conversion.cash_per_alpha)?;
         if cash != 0 {
             DeferredBasketCashClaimed::<T>::try_mutate(
                 hotkey,
@@ -315,6 +326,28 @@ impl<T: Config> Pallet<T> {
                 },
             )?;
         }
+        Ok(())
+    }
+
+    /// Turn one debt into its corrections of the share watermark and of the cash
+    /// watermark, with the `conversion` record of its credit, and count the debt off that
+    /// record. The caller removes the debt.
+    fn settle_deferred_debt(
+        hotkey: &T::AccountId,
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        debt: &DeferredBasketDebt,
+        mut conversion: DeferredBasketConversion,
+    ) -> DispatchResult {
+        let correction = Self::converted_debt(debt, conversion.shares_per_alpha);
+        BasketClaimed::<T>::try_mutate(hotkey, coldkey, |claimed| -> DispatchResult {
+            *claimed = claimed
+                .checked_add(correction)
+                .ok_or(sp_runtime::ArithmeticError::Overflow)?;
+            Ok(())
+        })?;
+        let cash = Self::converted_debt(debt, conversion.cash_per_alpha);
+        Self::add_deferred_cash_claimed(hotkey, coldkey, cash)?;
         conversion.debt_count = conversion.debt_count.saturating_sub(1);
         if conversion.debt_count == 0 {
             DeferredBasketConversions::<T>::remove((hotkey, netuid, debt.generation));
@@ -380,33 +413,18 @@ impl<T: Config> Pallet<T> {
 
     /// The cash part of a stake change of `delta`: move the cash watermark of the account
     /// by `cash rate * delta`, so that the change earns no cash of dissolved credits.
-    fn rebase_deferred_cash(
+    pub(crate) fn rebase_deferred_cash(
         hotkey: &T::AccountId,
         coldkey: &T::AccountId,
         delta: i128,
     ) -> DispatchResult {
-        let cash = DeferredBasketCashRate::<T>::get(hotkey)
-            .checked_mul(
-                I64F64::checked_from_num(delta).ok_or(sp_runtime::ArithmeticError::Overflow)?,
-            )
-            .ok_or(sp_runtime::ArithmeticError::Overflow)?;
-        if cash != I64F64::from_num(0) {
-            DeferredBasketCashClaimed::<T>::try_mutate(
-                hotkey,
-                coldkey,
-                |claimed| -> DispatchResult {
-                    *claimed = claimed
-                        .checked_add(
-                            cash.checked_ceil()
-                                .ok_or(sp_runtime::ArithmeticError::Overflow)?
-                                .saturating_to_num::<i128>(),
-                        )
-                        .ok_or(sp_runtime::ArithmeticError::Overflow)?;
-                    Ok(())
-                },
-            )?;
+        let rate = DeferredBasketCashRate::<T>::get(hotkey);
+        if rate == I64F64::from_num(0) || delta == 0 {
+            return Ok(());
         }
-        Ok(())
+        let cash = Self::mul_q64(rate.to_bits(), delta, 64, true)
+            .ok_or(sp_runtime::ArithmeticError::Overflow)?;
+        Self::add_deferred_cash_claimed(hotkey, coldkey, cash)
     }
 
     /// Bind a settled credit's share mint to the root stake that earned its alpha,
@@ -429,9 +447,10 @@ impl<T: Config> Pallet<T> {
             .rate
             .checked_mul(factor)
             .ok_or(sp_runtime::ArithmeticError::Overflow)?;
+        let rate_delta = I96F32::from_num(increment);
         BasketRate::<T>::try_mutate(hotkey, |rate| -> DispatchResult {
             *rate = rate
-                .checked_add(I96F32::from_num(increment))
+                .checked_add(rate_delta)
                 .ok_or(sp_runtime::ArithmeticError::Overflow)?;
             Ok(())
         })?;
@@ -509,17 +528,25 @@ impl<T: Config> Pallet<T> {
             // from the fund's banked allowance so the validator cannot double-dip.
             let tao =
                 frame_support::storage::with_storage_layer(|| -> Result<u64, DispatchError> {
-                    // Reserve the paid entitlement before the sale and before its TAO
-                    // becomes new root stake. The stake rebase below is separate.
-                    claim.reserve(index, alpha)?;
                     // Shrink live basket holdings and pending deposits before the sale so
                     // `flow_sell` sees the exact post-debit total (storage layer rolls back on error).
                     Self::note_basket_holding_decrease(hotkey, netuid, alpha);
                     PendingBasketDeposits::<T>::mutate(hotkey, netuid, |pending| {
                         *pending = pending.saturating_sub(alpha.into())
                     });
-                    let tao = Self::sell_basket_alpha_for_root_tao(netuid, alpha.into())?.to_u64();
-                    ensure!(tao > 0, Error::<T>::AmountTooLow);
+                    let (tao_bal, unsold) =
+                        Self::sell_basket_alpha_for_root_tao(netuid, alpha.into())?;
+                    let tao = tao_bal.to_u64();
+                    let sold = alpha.saturating_sub(unsold.to_u64());
+                    ensure!(tao > 0 && sold > 0, Error::<T>::AmountTooLow);
+                    if !unsold.is_zero() {
+                        PendingBasketDeposits::<T>::mutate(hotkey, netuid, |pending| {
+                            *pending = pending.saturating_add(unsold)
+                        });
+                        Self::note_basket_holding_increase(hotkey, netuid, unsold.to_u64());
+                    }
+                    // Reserve the actually sold entitlement before its TAO becomes new root stake.
+                    claim.reserve(index, sold)?;
                     SubnetRootSellTao::<T>::mutate(netuid, |total| {
                         *total = total.saturating_add(tao.into())
                     });
@@ -548,15 +575,17 @@ impl<T: Config> Pallet<T> {
         claim.close()?;
         let stake = Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, NetUid::ROOT)
             .to_u64();
-        let owed_cash = DeferredBasketCashRate::<T>::get(hotkey)
-            .checked_mul(
-                I64F64::checked_from_num(stake).ok_or(sp_runtime::ArithmeticError::Overflow)?,
-            )
-            .ok_or(sp_runtime::ArithmeticError::Overflow)?
-            .saturating_to_num::<i128>()
-            .saturating_sub(DeferredBasketCashClaimed::<T>::get(hotkey, coldkey));
-        let cash = u64::try_from(owed_cash)
-            .unwrap_or(0)
+        let earned_cash = Self::mul_q64(
+            DeferredBasketCashRate::<T>::get(hotkey).to_bits(),
+            i128::from(stake),
+            64,
+            false,
+        )
+        .ok_or(sp_runtime::ArithmeticError::Overflow)?;
+        let owed_cash =
+            earned_cash.saturating_sub(DeferredBasketCashClaimed::<T>::get(hotkey, coldkey));
+        let cash = u64::try_from(owed_cash.max(0))
+            .unwrap_or(u64::MAX)
             .min(DeferredBasketCashReserve::<T>::get(hotkey));
         if cash > 0
             && (ignore_minimum
@@ -564,16 +593,7 @@ impl<T: Config> Pallet<T> {
         {
             Self::ensure_staking_hotkeys_can_grow(coldkey, hotkey)?;
             frame_support::storage::with_storage_layer(|| -> DispatchResult {
-                DeferredBasketCashClaimed::<T>::try_mutate(
-                    hotkey,
-                    coldkey,
-                    |claimed| -> DispatchResult {
-                        *claimed = claimed
-                            .checked_add(i128::from(cash))
-                            .ok_or(sp_runtime::ArithmeticError::Overflow)?;
-                        Ok(())
-                    },
-                )?;
+                Self::add_deferred_cash_claimed(hotkey, coldkey, i128::from(cash))?;
                 DeferredBasketCashReserve::<T>::mutate(hotkey, |reserve| {
                     *reserve = reserve.saturating_sub(cash)
                 });
@@ -620,17 +640,12 @@ impl<T: Config> Pallet<T> {
                 0
             } else {
                 match Self::sell_basket_alpha_for_root_tao(netuid, alpha) {
-                    Ok(tao) => tao.to_u64(),
-                    Err(error)
-                        if T::SwapInterface::classify_failure(&error)
-                            == subtensor_swap_interface::SwapFailureKind::TerminalLiquidity =>
-                    {
-                        Self::burn_subnet_alpha(netuid, alpha);
-                        Self::deposit_event(Event::BasketAlphaWrittenOff {
-                            hotkey: hotkey.clone(),
-                            netuid,
-                            alpha,
-                        });
+                    Ok((tao, unsold)) => {
+                        Self::write_off_basket_alpha(hotkey, netuid, unsold);
+                        tao.to_u64()
+                    }
+                    Err(error) if Self::is_unsellable_basket_swap_error(&error) => {
+                        Self::write_off_basket_alpha(hotkey, netuid, alpha);
                         0
                     }
                     Err(error) => return Err(error),

@@ -39,6 +39,7 @@ fn test_coldkey_swap_migrates_lease_shares_beneficiary_and_proxy() {
             + SubnetLeaseShares::<Test>::get(lease_id, destination);
 
         // The destination already owns a share, but has no stake yet.
+        allow_coldkey_swap(destination, contributor);
         assert_ok!(SubtensorModule::do_swap_coldkey(&contributor, &destination));
         assert!(!SubnetLeaseShares::<Test>::contains_key(lease_id, contributor));
         assert_eq!(SubnetLeaseShares::<Test>::get(lease_id, destination), combined_share);
@@ -273,6 +274,7 @@ fn test_coldkey_swap_rolls_back_if_lease_shares_overflow() {
             setup_leased_network(beneficiary, Percent::from_percent(30), Some(500), None);
         // Corrupt destination state must fail atomically, never silently lose shares.
         SubnetLeaseShares::<Test>::insert(lease_id, destination, U64F64::from_bits(u128::MAX));
+        allow_coldkey_swap(destination, contributor);
         frame_support::assert_noop!(
             SubtensorModule::do_swap_coldkey(&contributor, &destination),
             sp_runtime::ArithmeticError::Overflow,
@@ -1963,4 +1965,187 @@ pub(crate) fn setup_leased_network(
     }
 
     (lease_id, lease)
+}
+
+#[test]
+fn lease_accounts_are_system_accounts_and_post_takeover_terminate_preserves_new_owner() {
+    new_test_ext(1).execute_with(|| {
+        let beneficiary = U256::from(51);
+        let contributor = U256::from(52);
+        let attacker = U256::from(53);
+        let new_owner = U256::from(54);
+        let new_owner_hk = U256::from(55);
+
+        setup_crowdloan(
+            0,
+            10_000_000_000,
+            1_000_000_000_000,
+            beneficiary,
+            &[(contributor, 990_000_000_000)],
+        );
+
+        // Derived lease accounts are system accounts and cannot be pre-squatted — not even
+        // by a vanity `modl*` coldkey.
+        let predicted_hk = SubtensorModule::lease_hotkey(0);
+        let predicted_ck = SubtensorModule::lease_coldkey(0);
+        assert!(SubtensorModule::is_system_account(&predicted_hk));
+        assert!(SubtensorModule::is_system_account(&predicted_ck));
+        assert_err!(
+            SubtensorModule::try_associate_hotkey(RuntimeOrigin::signed(attacker), predicted_hk),
+            Error::<Test>::CannotUseSystemAccount
+        );
+        let mut vanity_bytes = [0xAAu8; 32];
+        vanity_bytes[..4].copy_from_slice(b"modl");
+        let vanity_coldkey = U256::from_little_endian(&vanity_bytes);
+        assert!(SubtensorModule::is_system_account(&vanity_coldkey));
+        assert_err!(
+            SubtensorModule::try_associate_hotkey(
+                RuntimeOrigin::signed(vanity_coldkey),
+                predicted_hk,
+            ),
+            Error::<Test>::CannotUseSystemAccount
+        );
+
+        let (lease_id, lease) =
+            setup_leased_network(beneficiary, Percent::from_percent(30), Some(10), None);
+        assert_eq!(lease.coldkey, predicted_ck);
+        assert_eq!(lease.hotkey, predicted_hk);
+
+        // If another owner takes over the subnet before termination, terminating the stale lease
+        // must not overwrite the new owner or hotkey.
+        let beneficiary_hk = U256::from(56);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &beneficiary,
+            &beneficiary_hk
+        ));
+        SubnetOwner::<Test>::insert(lease.netuid, new_owner);
+        SubnetOwnerHotkey::<Test>::insert(lease.netuid, new_owner_hk);
+        run_to_block(10);
+        assert_ok!(SubtensorModule::do_terminate_lease(
+            RuntimeOrigin::signed(beneficiary),
+            lease_id,
+            beneficiary_hk,
+        ));
+        assert_eq!(SubnetOwner::<Test>::get(lease.netuid), new_owner);
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(lease.netuid), new_owner_hk);
+        assert!(!SubnetLeases::<Test>::contains_key(lease_id));
+    });
+}
+
+// PROTECTED_REGRESSION: terminate_lease and within-subnet transfer_stake must reject dissolved subnets so dissolved-subnet TAO cannot be paid out twice; changes require explicit human approval.
+#[test]
+fn terminate_lease_and_stake_transfer_reject_dissolved_subnet() {
+    new_test_ext(1).execute_with(|| {
+        let beneficiary = U256::from(61);
+        let contributor = U256::from(62);
+        let beneficiary_hk = U256::from(63);
+        setup_crowdloan(
+            0,
+            10_000_000_000,
+            1_000_000_000_000,
+            beneficiary,
+            &[(contributor, 990_000_000_000)],
+        );
+        let (lease_id, lease) =
+            setup_leased_network(beneficiary, Percent::from_percent(30), Some(10), None);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &beneficiary,
+            &beneficiary_hk
+        ));
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &lease.hotkey,
+            &lease.coldkey,
+            lease.netuid,
+            AlphaBalance::from(5_000_000_000u64),
+        );
+
+        // Dissolve the subnet before lease termination.
+        assert_ok!(SubtensorModule::do_dissolve_network(lease.netuid));
+        assert!(!SubtensorModule::if_subnet_exist(lease.netuid));
+        run_to_block(10);
+
+        let Err(err) = SubtensorModule::terminate_lease(
+            RuntimeOrigin::signed(beneficiary),
+            lease_id,
+            beneficiary_hk,
+        ) else {
+            panic!("terminate_lease must reject dissolved subnet");
+        };
+        assert_eq!(err.error, Error::<Test>::SubnetNotExists.into());
+        assert_eq!(
+            err.post_info.actual_weight,
+            Some(<Test as frame_system::Config>::DbWeight::get().reads(4))
+        );
+        assert!(SubnetLeases::<Test>::contains_key(lease_id));
+
+        frame_support::assert_noop!(
+            SubtensorModule::transfer_stake_within_subnet(
+                &lease.coldkey,
+                &beneficiary,
+                &lease.hotkey,
+                &beneficiary_hk,
+                lease.netuid,
+                AlphaBalance::from(1_000_000_000u64),
+            ),
+            Error::<Test>::SubnetNotExists
+        );
+    });
+}
+
+#[test]
+fn beneficiary_swap_consent_does_not_block_lease_dividends() {
+    new_test_ext(1).execute_with(|| {
+        let beneficiary = U256::from(71);
+        let contributor = U256::from(72);
+        let swap_source = U256::from(73);
+
+        setup_crowdloan(
+            0,
+            10_000_000_000,
+            1_000_000_000_000,
+            beneficiary,
+            &[(contributor, 990_000_000_000)],
+        );
+        assert_ok!(SubtensorModule::do_register_leased_network(
+            RuntimeOrigin::signed(beneficiary),
+            Percent::from_percent(30),
+            Some(500),
+        ));
+        let lease_id = 0;
+        let lease = SubnetLeases::<Test>::get(lease_id).unwrap();
+        SubtokenEnabled::<Test>::insert(lease.netuid, true);
+
+        // Beneficiary granting coldkey-swap consent must not block incoming lease dividends.
+        assert_ok!(SubtensorModule::do_allow_coldkey_swap_from(
+            &beneficiary,
+            Some(swap_source),
+        ));
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &lease.hotkey,
+            &lease.coldkey,
+            lease.netuid,
+            AlphaBalance::from(5_000_000_000u64),
+        );
+        System::set_block_number(
+            <Test as Config>::LeaseDividendsDistributionInterval::get() as u64,
+        );
+        SubtensorModule::distribute_leased_network_dividends(
+            lease_id,
+            AlphaBalance::from(5_000_000_000u64),
+        );
+        assert!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+                &lease.hotkey,
+                &contributor,
+                lease.netuid,
+            ) > AlphaBalance::ZERO
+        );
+        assert!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+                &lease.hotkey,
+                &beneficiary,
+                lease.netuid,
+            ) > AlphaBalance::ZERO
+        );
+    });
 }

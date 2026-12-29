@@ -18,15 +18,20 @@
 use super::*;
 use crate::weights::WeightInfo;
 use frame_support::{
+    PalletId,
     dispatch::RawOrigin,
     traits::{Defensive, fungible::*},
 };
 use frame_system::pallet_prelude::OriginFor;
 use frame_system::pallet_prelude::*;
-use sp_core::blake2_256;
-use sp_runtime::{Percent, traits::TrailingZeroInput};
+use sp_runtime::{Percent, traits::AccountIdConversion};
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AlphaBalance, NetUid};
+
+/// Protocol pallet ID for subnet lease coldkeys and hotkeys (`modlbt/lease...`).
+/// Derived accounts are treated as system accounts so third parties cannot pre-squat
+/// future lease keys before `register_leased_network` runs.
+const LEASE_PALLET_ID: PalletId = PalletId(*b"bt/lease");
 
 pub type LeaseId = u32;
 
@@ -88,22 +93,21 @@ impl<T: Config> Pallet<T> {
 
         // Initialize the lease id, coldkey and hotkey and keep track of them
         let lease_id = Self::get_next_lease_id()?;
-        let lease_coldkey = Self::lease_coldkey(lease_id)?;
-        let lease_hotkey = Self::lease_hotkey(lease_id)?;
+        let lease_coldkey = Self::lease_coldkey(lease_id);
+        let lease_hotkey = Self::lease_hotkey(lease_id);
         frame_system::Pallet::<T>::inc_providers(&lease_coldkey);
         frame_system::Pallet::<T>::inc_providers(&lease_hotkey);
 
         Self::transfer_tao(&crowdloan.funds_account, &lease_coldkey, crowdloan.raised)?;
 
-        Self::do_register_network(
+        Self::create_protocol_hotkey_account(&lease_coldkey, &lease_hotkey)?;
+        let netuid = Self::do_register_network(
             RawOrigin::Signed(lease_coldkey.clone()).into(),
             &lease_hotkey,
             1,
             None,
-        )?;
-
-        let netuid =
-            Self::find_lease_netuid(&lease_coldkey).ok_or(Error::<T>::LeaseNetuidNotFound)?;
+        )?
+        .ok_or(Error::<T>::LeaseNetuidNotFound)?;
 
         // Enable the beneficiary to operate the subnet through a proxy
         T::ProxyInterface::add_lease_beneficiary_proxy(&lease_coldkey, &who)?;
@@ -198,6 +202,11 @@ impl<T: Config> Pallet<T> {
             Error::<T>::LeaseDoesNotExist,
             precheck,
         ))?;
+        let precheck = precheck.saturating_add(T::DbWeight::get().reads(1));
+        ensure!(
+            Self::if_subnet_exist(lease.netuid),
+            Self::fail_with_weight(Error::<T>::SubnetNotExists, precheck)
+        );
         ensure!(
             lease.beneficiary == who,
             Self::fail_with_weight(Error::<T>::ExpectedBeneficiaryOrigin, precheck)
@@ -233,7 +242,7 @@ impl<T: Config> Pallet<T> {
                 // and may be terminated again to retry. One-time provider/proxy cleanup
                 // is controlled by the explicit termination phase, never the current owner.
                 let first_termination = !Self::lease_has_terminated(lease_id, &lease);
-                if first_termination {
+                if first_termination && SubnetOwner::<T>::get(lease.netuid) == lease.coldkey {
                     // Freeze the payer's individual lock under its old role before the owner hotkey changes.
                     if let Some((locked_hotkey, mut model)) = Self::read_conviction_model(
                         &lease.coldkey,
@@ -671,7 +680,9 @@ impl<T: Config> Pallet<T> {
             return owner_cut_alpha;
         };
         let now = frame_system::Pallet::<T>::block_number();
-        if lease.end_block.is_some_and(|end_block| end_block <= now) {
+        if lease.end_block.is_some_and(|end_block| end_block <= now)
+            || SubnetOwner::<T>::get(lease.netuid) != lease.coldkey
+        {
             return owner_cut_alpha;
         }
         let contributors_cut: AlphaBalance = lease
@@ -681,16 +692,12 @@ impl<T: Config> Pallet<T> {
         owner_cut_alpha.saturating_sub(contributors_cut)
     }
 
-    fn lease_coldkey(lease_id: LeaseId) -> Result<T::AccountId, DispatchError> {
-        let entropy = ("leasing/coldkey", lease_id).using_encoded(blake2_256);
-        T::AccountId::decode(&mut TrailingZeroInput::new(entropy.as_ref()))
-            .map_err(|_| Error::<T>::InvalidValue.into())
+    pub(crate) fn lease_coldkey(lease_id: LeaseId) -> T::AccountId {
+        LEASE_PALLET_ID.into_sub_account_truncating((b"ck", lease_id))
     }
 
-    fn lease_hotkey(lease_id: LeaseId) -> Result<T::AccountId, DispatchError> {
-        let entropy = ("leasing/hotkey", lease_id).using_encoded(blake2_256);
-        T::AccountId::decode(&mut TrailingZeroInput::new(entropy.as_ref()))
-            .map_err(|_| Error::<T>::InvalidValue.into())
+    pub(crate) fn lease_hotkey(lease_id: LeaseId) -> T::AccountId {
+        LEASE_PALLET_ID.into_sub_account_truncating((b"hk", lease_id))
     }
 
     fn get_next_lease_id() -> Result<LeaseId, Error<T>> {
@@ -701,12 +708,6 @@ impl<T: Config> Pallet<T> {
         NextSubnetLeaseId::<T>::put(next_lease_id);
 
         Ok(lease_id)
-    }
-
-    fn find_lease_netuid(lease_coldkey: &T::AccountId) -> Option<NetUid> {
-        SubnetOwner::<T>::iter()
-            .find(|(_, coldkey)| coldkey == lease_coldkey)
-            .map(|(netuid, _)| netuid)
     }
 
     // Get the crowdloan being finalized from the crowdloan pallet when the call is executed,

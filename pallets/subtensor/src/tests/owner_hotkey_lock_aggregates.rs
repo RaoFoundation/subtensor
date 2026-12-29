@@ -179,6 +179,7 @@ fn coldkey_swap_case(perpetual: bool) {
             RuntimeOrigin::signed(new_coldkey),
             false
         ));
+        allow_coldkey_swap(new_coldkey, owner_coldkey);
         assert_ok!(SubtensorModule::do_swap_coldkey(
             &owner_coldkey,
             &new_coldkey
@@ -327,6 +328,7 @@ fn coldkey_swap_without_owner_hotkey_update_keeps_lock_aggregates_consistent() {
             RuntimeOrigin::signed(new_coldkey),
             false
         ));
+        allow_coldkey_swap(new_coldkey, coldkey);
         assert_ok!(SubtensorModule::do_swap_coldkey(&coldkey, &new_coldkey));
         assert_eq!(
             hotkey_aggregate_mass(netuid, &hotkey),

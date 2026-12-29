@@ -1219,7 +1219,10 @@ mod tests {
     fn consent_queries_require_physical_presence_and_bound_proxy_depth() {
         let transfer = json!({"pallet":"Balances","call":"transfer_keep_alive","params":{}});
         let proxy = |real: &str, call: Value| json!({"pallet":"Proxy","call":"proxy","params":{"real":real,"call":call}});
-        let call = proxy("one", proxy("two", proxy("three", proxy("four", transfer))));
+        let call = proxy(
+            "one",
+            proxy("two", proxy("three", proxy("four", transfer.clone()))),
+        );
         let mut state = json!({});
         for pair in [["one", "signer"], ["two", "one"], ["three", "two"]] {
             let result = policy(
@@ -1243,6 +1246,18 @@ mod tests {
                 json!({"call":["Proxy","proxy",{"call":{"module":"SubtensorModule","function":"set_weights","params":{}}}]})
             ),
             true
+        );
+        // Root-only utility wrappers nested inside batch never sponsor fees via proxy.
+        assert_eq!(
+            policy(
+                "fee.payer",
+                json!({
+                    "call": proxy("one", json!({"pallet":"Utility","call":"batch","params":{"calls":[json!({"pallet":"Utility","call":"with_weight","params":{"call":transfer,"weight":{}}})]}})),
+                    "signer": "signer",
+                    "state": state
+                })
+            ),
+            json!({"kind":"result","address":"signer","dropsTip":false})
         );
     }
 

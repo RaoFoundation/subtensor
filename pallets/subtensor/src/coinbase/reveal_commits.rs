@@ -1,4 +1,5 @@
 use super::*;
+use alloc::collections::BTreeMap;
 use ark_serialize::CanonicalDeserialize;
 use codec::Decode;
 use frame_support::{dispatch, traits::OriginTrait};
@@ -34,6 +35,13 @@ pub struct LegacyWeightsTlockPayload {
     pub version_key: u64,
 }
 
+#[derive(Clone, Copy)]
+enum CachedSig<G> {
+    Missing,
+    Invalid,
+    Ready(G),
+}
+
 impl<T: Config> Pallet<T> {
     /// The `reveal_crv3_commits` function is run at the very beginning of epoch `n`,
     pub fn reveal_crv3_commits_for_subnet(netuid: NetUid) -> dispatch::DispatchResult {
@@ -44,6 +52,8 @@ impl<T: Config> Pallet<T> {
 
         // Weights revealed must have been committed during epoch `cur_epoch - reveal_period`.
         let reveal_epoch = cur_epoch.saturating_sub(reveal_period);
+        let mut sig_cache: BTreeMap<u64, CachedSig<<TinyBLS381 as EngineBLS>::SignatureGroup>> =
+            BTreeMap::new();
 
         // All mechanisms share the same epoch, so the reveal_period/reveal_epoch are also the same
         // Reveal for all mechanisms
@@ -63,18 +73,28 @@ impl<T: Config> Pallet<T> {
                 return Ok(());
             }
 
-            let mut entries = TimelockedWeightCommits::<T>::take(netuid_index, reveal_epoch);
+            let mut entries = TimelockedWeightCommits::<T>::get(netuid_index, reveal_epoch);
+            let initial_len = entries.len();
             let mut unrevealed = VecDeque::new();
 
-            // Keep popping items off the front of the queue until we successfully reveal a commit.
+            // Keep popping items off the front of the queue until we process every commit.
             while let Some((who, commit_block, serialized_compresssed_commit, round_number)) =
                 entries.pop_front()
             {
-                // Try to get the round number from pallet_drand.
-                let pulse = match pallet_drand::Pulses::<T>::get(round_number) {
-                    Some(p) => p,
-                    None => {
-                        // Round number used was not found on the chain. Skip this commit.
+                let cached_sig = *sig_cache.entry(round_number).or_insert_with(|| {
+                    let Some(pulse) = pallet_drand::Pulses::<T>::get(round_number) else {
+                        return CachedSig::Missing;
+                    };
+                    let signature_bytes = pulse
+                        .signature
+                        .strip_prefix(b"0x")
+                        .unwrap_or(&pulse.signature);
+                    let sig_reader = &mut &signature_bytes[..];
+                    <TinyBLS381 as EngineBLS>::SignatureGroup::deserialize_compressed(sig_reader)
+                        .map_or(CachedSig::Invalid, CachedSig::Ready)
+                });
+                let sig = match cached_sig {
+                    CachedSig::Missing => {
                         log::trace!(
                             "Failed to reveal commit for mechanism {netuid_index} submitted by {who:?} on block {commit_block} due to missing round number {round_number}; will retry every block in reveal epoch."
                         );
@@ -86,7 +106,21 @@ impl<T: Config> Pallet<T> {
                         ));
                         continue;
                     }
+                    CachedSig::Invalid => {
+                        log::trace!(
+                            "Failed to reveal commit for mechanism {netuid_index} submitted by {who:?} due to error deserializing signature from drand pallet"
+                        );
+                        continue;
+                    }
+                    CachedSig::Ready(s) => s,
                 };
+
+                // Drop commits from deregistered or under-staked hotkeys before paying for a BLS pairing.
+                if !Self::is_hotkey_registered_on_network(netuid, &who)
+                    || !Self::check_weights_min_stake(&who, netuid)
+                {
+                    continue;
+                }
 
                 let reader = &mut &serialized_compresssed_commit[..];
                 let commit = match TLECiphertext::<TinyBLS381>::deserialize_compressed(reader) {
@@ -94,24 +128,6 @@ impl<T: Config> Pallet<T> {
                     Err(e) => {
                         log::trace!(
                             "Failed to reveal commit for mechanism {netuid_index} submitted by {who:?} due to error deserializing the commit: {e:?}"
-                        );
-                        continue;
-                    }
-                };
-
-                let signature_bytes = pulse
-                    .signature
-                    .strip_prefix(b"0x")
-                    .unwrap_or(&pulse.signature);
-
-                let sig_reader = &mut &signature_bytes[..];
-                let sig = match <TinyBLS381 as EngineBLS>::SignatureGroup::deserialize_compressed(
-                    sig_reader,
-                ) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        log::trace!(
-                            "Failed to reveal commit for mechanism {netuid_index} submitted by {who:?} due to error deserializing signature from drand pallet: {e:?}"
                         );
                         continue;
                     }
@@ -202,8 +218,12 @@ impl<T: Config> Pallet<T> {
                 Self::deposit_event(Event::TimelockedWeightsRevealed(netuid_index, who));
             }
 
-            if !unrevealed.is_empty() {
-                TimelockedWeightCommits::<T>::insert(netuid_index, reveal_epoch, unrevealed);
+            if unrevealed.len() != initial_len {
+                if unrevealed.is_empty() {
+                    TimelockedWeightCommits::<T>::remove(netuid_index, reveal_epoch);
+                } else {
+                    TimelockedWeightCommits::<T>::insert(netuid_index, reveal_epoch, unrevealed);
+                }
             }
         }
 

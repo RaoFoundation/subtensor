@@ -198,3 +198,185 @@ fn e2e_registration_reuses_in_progress_cleanup_netuid() {
         );
     });
 }
+
+#[test]
+fn remove_network_parameters_clears_extra_subnet_storage() {
+    new_test_ext(0).execute_with(|| {
+        let owner = U256::from(501);
+        let hk = U256::from(502);
+        let netuid = add_dynamic_network(&hk, &owner);
+
+        RecycleOrBurn::<Test>::insert(netuid, RecycleOrBurnEnum::Burn);
+        MinChildkeyTakePerSubnet::<Test>::insert(netuid, sp_runtime::PerU16::from_parts(123));
+        AdjustmentAlpha::<Test>::insert(netuid, 456);
+        MinAllowedUids::<Test>::insert(netuid, 10);
+        MinNonImmuneUids::<Test>::insert(netuid, 5);
+        AdjustmentInterval::<Test>::insert(netuid, 99);
+        MaxWeightsLimit::<Test>::insert(netuid, 777);
+        LastRateLimitedBlock::<Test>::insert(RateLimitKey::SetSNOwnerHotkey(netuid), 42);
+        LastRateLimitedBlock::<Test>::insert(RateLimitKey::AddStakeBurn(netuid), 42);
+        LastRateLimitedBlock::<Test>::insert(RateLimitKey::SubnetOwnerRemark(netuid), 42);
+        LastRateLimitedBlock::<Test>::insert(
+            RateLimitKey::OwnerHyperparamUpdate(netuid, Hyperparameter::EmissionWeights),
+            42,
+        );
+
+        let mut meter = WeightMeter::new();
+        assert!(SubtensorModule::remove_network_parameters(
+            netuid, &mut meter
+        ));
+
+        assert!(!RecycleOrBurn::<Test>::contains_key(netuid));
+        assert!(!MinChildkeyTakePerSubnet::<Test>::contains_key(netuid));
+        assert!(!AdjustmentAlpha::<Test>::contains_key(netuid));
+        assert!(!MinAllowedUids::<Test>::contains_key(netuid));
+        assert!(!MinNonImmuneUids::<Test>::contains_key(netuid));
+        assert!(!AdjustmentInterval::<Test>::contains_key(netuid));
+        assert!(!MaxWeightsLimit::<Test>::contains_key(netuid));
+        assert!(!LastRateLimitedBlock::<Test>::contains_key(
+            RateLimitKey::SetSNOwnerHotkey(netuid)
+        ));
+        assert!(!LastRateLimitedBlock::<Test>::contains_key(
+            RateLimitKey::AddStakeBurn(netuid)
+        ));
+        assert!(!LastRateLimitedBlock::<Test>::contains_key(
+            RateLimitKey::SubnetOwnerRemark(netuid)
+        ));
+        assert!(!LastRateLimitedBlock::<Test>::contains_key(
+            RateLimitKey::OwnerHyperparamUpdate(netuid, Hyperparameter::EmissionWeights)
+        ));
+    });
+}
+
+#[test]
+fn dissolution_alpha_cleanup_advances_cursor_past_other_subnets_with_tiny_budget() {
+    new_test_ext(0).execute_with(|| {
+        let live_netuid = add_dynamic_network(&U256::from(101), &U256::from(1));
+        let dissolving_netuid = add_dynamic_network(&U256::from(102), &U256::from(2));
+        for n in [live_netuid, dissolving_netuid] {
+            setup_reserves(
+                n,
+                (1_000u64 * 1_000_000).into(),
+                (1_000u64 * 10_000_000).into(),
+            );
+        }
+        // Populate many stakers on the live subnet so any small per-block budget hits
+        // only non-matching `TotalHotkeyAlpha` keys on the first step(s).
+        stake_n_hotkeys(live_netuid, 12, 1_000);
+        let diss_hot = U256::from(50_001);
+        let diss_cold = U256::from(60_001);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &diss_cold, &diss_hot
+        ));
+        add_balance_to_coldkey_account(&diss_cold, 1_000_000u64.into());
+        assert_ok!(SubtensorModule::stake_into_subnet(
+            &diss_hot,
+            &diss_cold,
+            dissolving_netuid,
+            1_000_000u64.into(),
+            <Test as Config>::SwapInterface::max_price(),
+            false,
+        ));
+
+        let tiny = <Test as frame_system::Config>::DbWeight::get().reads(2);
+        let mut status = dissolve_cleanup_status(dissolving_netuid);
+        fn run_phase(
+            name: &str,
+            tiny: Weight,
+            mut step_fn: impl FnMut(&mut WeightMeter, Option<Vec<u8>>) -> (bool, Option<Vec<u8>>),
+        ) {
+            let mut cursor = None;
+            for step in 0..200u32 {
+                let mut meter = WeightMeter::with_limit(tiny);
+                let (done, next) = step_fn(&mut meter, cursor.clone());
+                if done {
+                    return;
+                }
+                assert_ne!(next, cursor, "{name} cursor livelocked at step {step}");
+                cursor = next;
+            }
+            panic!("{name} did not terminate");
+        }
+
+        run_phase("Phase 2.1", tiny, |meter, cursor| {
+            SubtensorModule::destroy_alpha_in_out_stakes_get_total_alpha_value(
+                dissolving_netuid,
+                meter,
+                cursor,
+                &mut status,
+            )
+        });
+        assert!(status.subnet_total_alpha_value.unwrap_or(0) > 0);
+        run_phase("Phase 2.2", tiny, |meter, cursor| {
+            SubtensorModule::destroy_alpha_in_out_stakes_settle_stakes(
+                dissolving_netuid,
+                meter,
+                cursor,
+                &mut status,
+            )
+        });
+        run_phase("Phase 2.3", tiny, |meter, cursor| {
+            SubtensorModule::destroy_alpha_in_out_stakes_clean_alpha(
+                dissolving_netuid,
+                meter,
+                cursor,
+            )
+        });
+        assert!(!AlphaV2::<Test>::contains_key((
+            diss_hot,
+            diss_cold,
+            dissolving_netuid
+        )));
+        assert!(AlphaV2::<Test>::contains_key((
+            U256::from(10_000),
+            U256::from(20_000),
+            live_netuid
+        )));
+    });
+}
+
+#[test]
+fn dissolution_settlement_clamps_rounding_overshoot_instead_of_dropping_payout() {
+    new_test_ext(1).execute_with(|| {
+        let owner_hk = U256::from(71_001);
+        let owner_ck = U256::from(71_002);
+        let staker_hk = U256::from(71_003);
+        let staker_ck = U256::from(71_004);
+        let netuid = add_dynamic_network(&owner_hk, &owner_ck);
+        remove_owner_registration_stake(netuid);
+
+        let subnet_acct = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+        let stake_alpha = 1_000_000u64;
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &staker_hk,
+            &staker_ck,
+            netuid,
+            stake_alpha.into(),
+        );
+        // Simulate a 1-rao shortfall in the subnet account relative to computed pro-rata payout.
+        let pot = 500_000u64;
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(pot));
+        let _ = <<Test as crate::Config>::Currency as frame_support::traits::Currency<_>>::make_free_balance_be(
+            &subnet_acct,
+            TaoBalance::from(pot - 1),
+        );
+
+        let mut status = dissolve_cleanup_status(netuid);
+        status.subnet_total_alpha_value = Some(stake_alpha as u128);
+        status.subnet_distributed_tao = Some(0);
+        let bal_before = SubtensorModule::get_coldkey_balance(&staker_ck).to_u64();
+        let mut meter = WeightMeter::with_limit(Weight::MAX);
+        let (done, _) = SubtensorModule::destroy_alpha_in_out_stakes_settle_stakes(
+            netuid,
+            &mut meter,
+            None,
+            &mut status,
+        );
+        assert!(done);
+        // Staker receives pot - 1 instead of 0 from an InsufficientBalance transfer failure.
+        assert_eq!(
+            SubtensorModule::get_coldkey_balance(&staker_ck).to_u64() - bal_before,
+            pot - 1
+        );
+    });
+}

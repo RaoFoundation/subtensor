@@ -79,6 +79,7 @@ fn coldkey_swap_moves_active_lock_without_payment_consent() {
                 &source,
                 ExistentialDeposit::get() + SubtensorModule::get_key_swap_cost(),
             );
+            allow_coldkey_swap(destination, source);
             assert_ok!(SubtensorModule::swap_coldkey(
                 RuntimeOrigin::signed(source),
                 destination,
@@ -1553,6 +1554,7 @@ fn coldkey_swap_after_owner_hotkey_change_keeps_the_subnet() {
             RuntimeOrigin::signed(new_owner),
             false,
         ));
+        allow_coldkey_swap(new_owner, owner);
         assert_ok!(SubtensorModule::do_swap_coldkey(&owner, &new_owner));
 
         assert_eq!(

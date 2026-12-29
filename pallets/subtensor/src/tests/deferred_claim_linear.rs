@@ -753,3 +753,80 @@ fn snapshot_stops_at_the_limit_of_rate_states_like_runtime_494() {
     };
     assert_eq!(run(false), run(true));
 }
+
+#[test]
+fn rebase_deferred_cash_handles_large_rate_times_delta_without_i64f64_overflow() {
+    new_test_ext(1).execute_with(|| {
+        let hotkey = U256::from(91_001);
+        let coldkey = U256::from(91_002);
+        // Product 10^12 * (-10^14) = -10^26 overflows I64F64 (max ~9.2e18) but fits cleanly in i128.
+        let large_rate = I64F64::from_num(1_000_000_000_000i64);
+        DeferredBasketCashRate::<Test>::insert(hotkey, large_rate);
+        frame_support::assert_ok!(SubtensorModule::rebase_deferred_cash(
+            &hotkey,
+            &coldkey,
+            -100_000_000_000_000i128,
+        ));
+        assert_eq!(
+            crate::DeferredBasketCashClaimed::<Test>::get(hotkey, coldkey),
+            -100_000_000_000_000_000_000_000_000i128,
+        );
+
+        // Wide-product debt conversion (debt * factor > I64F64::MAX) settles without overflowing.
+        let origin = NetUid::from(1);
+        let mut debts = BoundedBTreeMap::new();
+        assert!(
+            debts
+                .try_insert(
+                    origin,
+                    DeferredBasketDebt {
+                        generation: 1,
+                        amount: I64F64::from_num(5_000_000_000_000_000_000i64),
+                    },
+                )
+                .is_ok()
+        );
+        DeferredBasketDebts::<Test>::insert(hotkey, coldkey, debts);
+        DeferredBasketConversions::<Test>::insert(
+            (hotkey, origin, 1u64),
+            crate::staking::DeferredBasketConversion {
+                shares_per_alpha: I64F64::from_num(3),
+                cash_per_alpha: I64F64::from_num(0),
+                debt_count: 1,
+            },
+        );
+        frame_support::assert_ok!(SubtensorModule::rebase_deferred_dividends(
+            &hotkey, &coldkey, 0
+        ));
+        assert_eq!(
+            crate::BasketClaimed::<Test>::get(hotkey, coldkey),
+            15_000_000_000_000_000_000i128,
+        );
+        assert!(!DeferredBasketDebts::<Test>::contains_key(hotkey, coldkey));
+        assert!(!DeferredBasketConversions::<Test>::contains_key((
+            hotkey, origin, 1u64
+        )));
+
+        // Claiming deferred cash when `rate * stake` exceeds both `I64F64::MAX` and `u64::MAX`
+        // must neither overflow nor zero the payout, paying the available cash reserve cleanly.
+        let claim_hk = U256::from(91_003);
+        let claim_ck = U256::from(91_004);
+        frame_support::assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &claim_ck, &claim_hk
+        ));
+        let stake = 100_000_000_000_000u64;
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &claim_hk,
+            &claim_ck,
+            NetUid::ROOT,
+            stake.into(),
+        );
+        DeferredBasketCashRate::<Test>::insert(claim_hk, large_rate);
+        let reserve = 5_000_000_000u64;
+        crate::DeferredBasketCashReserve::<Test>::insert(claim_hk, reserve);
+        let (paid, _, _) = SubtensorModule::claim_deferred_dividends(&claim_hk, &claim_ck, true)
+            .expect("wide deferred cash claim must not overflow or zero out");
+        assert_eq!(paid, reserve);
+        assert_eq!(crate::DeferredBasketCashReserve::<Test>::get(claim_hk), 0);
+    });
+}

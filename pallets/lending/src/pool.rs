@@ -123,6 +123,7 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn step_short_slow_price(netuid: NetUid, spot: Price) {
         let next = match ShortSlowPrice::<T>::get(netuid) {
             None => spot,
+            Some(old) if old == spot => spot,
             Some(old) => {
                 let a = short_slow_price_weight();
                 a.saturating_mul(spot).saturating_add(

@@ -11,13 +11,18 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 mod order;
 
-/// Coarse failure classification for protocol-owned basket operations. Callers may recover from
-/// an oversized input by chunking, and may explicitly write off a terminally untradeable asset;
-/// every other error remains fatal so accounting/transfer failures are never mistaken for dust.
+/// Coarse failure classification for protocol-owned basket operations:
+/// - `InputTooLarge`: callers may recover by splitting into smaller chunks.
+/// - `TerminalLiquidity`: pool reserves fell below `MinimumReserve`.
+/// - `ZeroOutput`: input produced 0 output rao (recoverable on live subnets, write-off on dissolved).
+/// - `PriceLimit`: hit the swap price bound (recoverable on live subnets, write-off on dissolved).
+/// - `Other`: fatal error so accounting or transfer failures are never mistaken for dust.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SwapFailureKind {
     InputTooLarge,
     TerminalLiquidity,
+    ZeroOutput,
+    PriceLimit,
     Other,
 }
 

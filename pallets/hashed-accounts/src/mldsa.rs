@@ -298,6 +298,7 @@ impl<T: Config> Pallet<T> {
                 commitment: descriptor.initial_commitment,
             },
         );
+        RegistrationSponsor::<T>::insert(&account, sponsor);
         Self::deposit_event(Event::RegisteredMlDsa {
             account,
             sponsor: sponsor.clone(),
@@ -854,6 +855,8 @@ impl<T: Config> Pallet<T> {
                 {
                     frame_system::Pallet::<T>::inc_sufficients(&validated.account);
                 }
+            } else if frame_system::Pallet::<T>::account_nonce(&validated.account) <= 1u32.into() {
+                RegistrationSponsor::<T>::remove(&validated.account);
             }
             return Ok(());
         }
@@ -928,6 +931,9 @@ impl<T: Config> Pallet<T> {
             record.commitment = validated.next_commitment;
             Ok(())
         })?;
+        if validated.generation == 0 {
+            RegistrationSponsor::<T>::remove(&validated.account);
+        }
         Ok(())
     }
 }

@@ -21,6 +21,15 @@ pub enum TransactionType {
 }
 
 impl TransactionType {
+    /// Owner-keyed subnet rate limits stored in `TransactionKeyLastBlock((owner, netuid, tx_type))`.
+    pub const OWNER_SUBNET_RATE_LIMITS: [Self; 5] = [
+        Self::SetWeightsVersionKey,
+        Self::MechanismCountUpdate,
+        Self::MechanismEmission,
+        Self::MaxUidsTrimming,
+        Self::TempoUpdate,
+    ];
+
     /// Get the rate limit for a specific transaction type
     pub fn rate_limit<T: Config>(&self) -> u64 {
         match self {

@@ -2848,3 +2848,345 @@ fn hotkey_swap_has_no_hard_position_cap() {
         );
     });
 }
+
+#[test]
+fn swap_hotkey_merges_take_cooldowns_and_delegates() {
+    new_test_ext(1).execute_with(|| {
+        let owner = U256::from(100);
+        let third_party = U256::from(101);
+        let staker = U256::from(102);
+        let old_hk = U256::from(200);
+        let new_hk = U256::from(201);
+        let netuid = add_dynamic_network(&U256::from(202), &owner);
+        SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(10_000_u64));
+
+        // 1. All-subnets swap via `do_swap_hotkey` merges LastTxBlockDelegateTake via max
+        //    instead of wiping new_hk's cooldown and preserves Delegates(old_hk) when keep_stake is true.
+        Owner::<Test>::insert(old_hk, third_party);
+        OwnedHotkeys::<Test>::insert(third_party, vec![old_hk]);
+        Owner::<Test>::insert(new_hk, third_party);
+        OwnedHotkeys::<Test>::mutate(third_party, |v| v.push(new_hk));
+        Delegates::<Test>::insert(old_hk, PerU16::from_parts(1_000));
+        Delegates::<Test>::insert(new_hk, PerU16::from_parts(5_000));
+        SubtensorModule::set_last_tx_block_delegate_take(&old_hk, 0);
+        SubtensorModule::set_last_tx_block_delegate_take(&new_hk, 500);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &old_hk,
+            &staker,
+            netuid,
+            AlphaBalance::from(1_000),
+        );
+        add_balance_to_coldkey_account(
+            &third_party,
+            SubtensorModule::get_key_swap_cost() * TaoBalance::from(2u64)
+                + ExistentialDeposit::get(),
+        );
+        assert_ok!(SubtensorModule::do_swap_hotkey(
+            RuntimeOrigin::signed(third_party),
+            &old_hk,
+            &new_hk,
+            None,
+            true,
+        ));
+        assert_eq!(
+            SubtensorModule::get_last_tx_block_delegate_take(&new_hk),
+            500
+        );
+        assert_eq!(Delegates::<Test>::get(old_hk), PerU16::from_parts(1_000));
+
+        // 2. Single-subnet swap onto an existing higher-take hotkey moves delegators cleanly and
+        //    lowers `Delegates[new_sub]` via min (matching all-subnets swaps) instead of stranding
+        //    delegators or raising take.
+        let old_sub = U256::from(300);
+        let new_sub = U256::from(301);
+        Owner::<Test>::insert(old_sub, owner);
+        OwnedHotkeys::<Test>::mutate(owner, |v| v.push(old_sub));
+        Owner::<Test>::insert(new_sub, owner);
+        OwnedHotkeys::<Test>::mutate(owner, |v| v.push(new_sub));
+        Delegates::<Test>::insert(old_sub, PerU16::from_parts(1_000));
+        Delegates::<Test>::insert(new_sub, PerU16::from_parts(10_000));
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &old_sub,
+            &staker,
+            netuid,
+            AlphaBalance::from(500),
+        );
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &old_sub,
+            &owner,
+            netuid,
+            AlphaBalance::from(500),
+        );
+        add_balance_to_coldkey_account(
+            &owner,
+            SubtensorModule::get_key_swap_on_subnet_cost() * TaoBalance::from(2u64)
+                + ExistentialDeposit::get(),
+        );
+        assert_ok!(SubtensorModule::do_swap_hotkey(
+            RuntimeOrigin::signed(owner),
+            &old_sub,
+            &new_sub,
+            Some(netuid),
+            false,
+        ));
+        assert_eq!(Delegates::<Test>::get(new_sub), PerU16::from_parts(1_000));
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&new_sub, &staker, netuid),
+            AlphaBalance::from(500)
+        );
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&new_sub, &owner, netuid),
+            AlphaBalance::from(500)
+        );
+
+        // 3. Single-subnet swap to a fresh hotkey inherits old_fresh's take when third-party
+        //    delegators move, so delegators keep earning without jumping to DefaultDelegateTake.
+        step_block(<Test as crate::Config>::HotkeySwapOnSubnetInterval::get() as u16 + 1);
+        let old_fresh = U256::from(500);
+        let new_fresh = U256::from(501);
+        Owner::<Test>::insert(old_fresh, owner);
+        OwnedHotkeys::<Test>::mutate(owner, |v| v.push(old_fresh));
+        Delegates::<Test>::insert(old_fresh, PerU16::from_parts(1_000));
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &old_fresh,
+            &staker,
+            netuid,
+            AlphaBalance::from(500),
+        );
+        assert_ok!(SubtensorModule::do_swap_hotkey(
+            RuntimeOrigin::signed(owner),
+            &old_fresh,
+            &new_fresh,
+            Some(netuid),
+            false,
+        ));
+        assert_eq!(Delegates::<Test>::get(new_fresh), PerU16::from_parts(1_000));
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+                &old_fresh, &staker, netuid
+            ),
+            AlphaBalance::ZERO
+        );
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+                &new_fresh, &staker, netuid
+            ),
+            AlphaBalance::from(500)
+        );
+
+        // 5. A separated lock in DissolveCleanupQueue on old_hotkey retains Owner(old_hotkey).
+        let old_diss = U256::from(600);
+        let new_diss = U256::from(601);
+        let queued = NetUid::from(99);
+        Owner::<Test>::insert(old_diss, third_party);
+        OwnedHotkeys::<Test>::mutate(third_party, |v| v.push(old_diss));
+        add_balance_to_coldkey_account(
+            &third_party,
+            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
+        );
+        DissolveCleanupQueue::<Test>::put(vec![queued]);
+        LockingColdkeys::<Test>::insert((queued, old_diss, staker), ());
+        assert_ok!(SubtensorModule::do_swap_hotkey(
+            RuntimeOrigin::signed(third_party),
+            &old_diss,
+            &new_diss,
+            None,
+            false,
+        ));
+        assert_eq!(Owner::<Test>::get(old_diss), third_party);
+        assert!(OwnedHotkeys::<Test>::get(third_party).contains(&old_diss));
+    });
+}
+
+#[test]
+fn full_swap_preserves_lower_take_and_single_subnet_keeps_old_childkey_cooldown() {
+    new_test_ext(1).execute_with(|| {
+        let coldkey = U256::from(801);
+        let staker = U256::from(802);
+        let high_hk = U256::from(803);
+        let low_hk = U256::from(804);
+        let other_hk = U256::from(805);
+        let netuid = add_dynamic_network(&high_hk, &coldkey);
+
+        Owner::<Test>::insert(low_hk, coldkey);
+        OwnedHotkeys::<Test>::mutate(coldkey, |v| v.push(low_hk));
+        Delegates::<Test>::insert(high_hk, PerU16::from_parts(11_796));
+        Delegates::<Test>::insert(low_hk, PerU16::from_parts(0));
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &low_hk,
+            &staker,
+            netuid,
+            AlphaBalance::from(1_000),
+        );
+        add_balance_to_coldkey_account(
+            &coldkey,
+            SubtensorModule::get_key_swap_cost()
+                + SubtensorModule::get_key_swap_on_subnet_cost()
+                + ExistentialDeposit::get(),
+        );
+
+        // Full swap of 18%-take hotkey onto owned 0%-take hotkey must keep the lower 0% take.
+        assert_ok!(SubtensorModule::do_swap_hotkey(
+            RuntimeOrigin::signed(coldkey),
+            &high_hk,
+            &low_hk,
+            None,
+            false,
+        ));
+        assert_eq!(Delegates::<Test>::get(low_hk), PerU16::from_parts(0));
+
+        // Single-subnet swap must keep old_hotkey's SetChildkeyTake cooldown intact.
+        System::set_block_number(500);
+        crate::TransactionType::SetChildkeyTake
+            .set_last_block_on_subnet::<Test>(&low_hk, netuid, 450);
+        assert_ok!(SubtensorModule::do_swap_hotkey(
+            RuntimeOrigin::signed(coldkey),
+            &low_hk,
+            &other_hk,
+            Some(netuid),
+            false,
+        ));
+        assert_eq!(
+            crate::TransactionType::SetChildkeyTake.last_block_on_subnet::<Test>(&low_hk, netuid),
+            450
+        );
+        assert_eq!(
+            crate::TransactionType::SetChildkeyTake.last_block_on_subnet::<Test>(&other_hk, netuid),
+            450
+        );
+    });
+}
+
+#[test]
+fn root_hotkey_swap_converts_dissolving_subnet_basket_holding_before_moving_fund() {
+    new_test_ext(1).execute_with(|| {
+        let coldkey = U256::from(821);
+        let old_hk = U256::from(822);
+        let new_hk = U256::from(823);
+        let sn_owner = U256::from(824);
+        let sn_hk = U256::from(825);
+        add_network(NetUid::ROOT, 1, 0);
+        let netuid = add_dynamic_network(&sn_hk, &sn_owner);
+        remove_owner_registration_stake(netuid);
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(100_000_000_000u64));
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(100_000_000_000u64));
+        let subnet_acct = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+        add_balance_to_coldkey_account(&subnet_acct, TaoBalance::from(100_000_000_000u64));
+
+        Owner::<Test>::insert(old_hk, coldkey);
+        OwnedHotkeys::<Test>::insert(coldkey, vec![old_hk]);
+        add_balance_to_coldkey_account(
+            &coldkey,
+            SubtensorModule::get_key_swap_cost() + TaoBalance::from(10_000_000_000u64),
+        );
+        crate::BasketShares::<Test>::insert(old_hk, 1_000_000u64);
+        let escrow = SubtensorModule::get_beta_escrow_account_id();
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &old_hk,
+            &escrow,
+            netuid,
+            AlphaBalance::from(5_000_000_000u64),
+        );
+
+        // Queue `netuid` for dissolution before swapping `old_hk -> new_hk`.
+        crate::NetworksAdded::<Test>::remove(netuid);
+        DissolveCleanupQueue::<Test>::put(vec![netuid]);
+
+        assert_ok!(SubtensorModule::do_swap_hotkey(
+            RuntimeOrigin::signed(coldkey),
+            &old_hk,
+            &new_hk,
+            Some(NetUid::ROOT),
+            false,
+        ));
+        // The dissolving subnet's basket alpha was converted to root before moving the fund.
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&old_hk, &escrow, netuid),
+            AlphaBalance::ZERO
+        );
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&new_hk, &escrow, netuid),
+            AlphaBalance::ZERO
+        );
+        assert!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+                &new_hk,
+                &escrow,
+                NetUid::ROOT
+            ) > AlphaBalance::ZERO
+        );
+    });
+}
+
+#[test]
+fn single_subnet_hotkey_swap_ignores_beta_escrow_for_delegate_take_merge() {
+    new_test_ext(1).execute_with(|| {
+        let coldkey = U256::from(841);
+        let old_hk = U256::from(842);
+        let new_hk = U256::from(843);
+        let netuid = add_dynamic_network(&old_hk, &coldkey);
+        add_balance_to_coldkey_account(
+            &coldkey,
+            SubtensorModule::get_key_swap_cost() + TaoBalance::from(10_000_000_000u64),
+        );
+        Owner::<Test>::insert(new_hk, coldkey);
+        OwnedHotkeys::<Test>::mutate(coldkey, |hks| hks.push(new_hk));
+        Delegates::<Test>::insert(old_hk, sp_runtime::PerU16::from_parts(1_000));
+        Delegates::<Test>::insert(new_hk, sp_runtime::PerU16::from_parts(5_000));
+
+        let escrow = SubtensorModule::get_beta_escrow_account_id();
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &old_hk,
+            &escrow,
+            netuid,
+            AlphaBalance::from(1_000_000u64),
+        );
+        let escrow_before =
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&old_hk, &escrow, netuid);
+
+        assert_ok!(SubtensorModule::do_swap_hotkey(
+            RuntimeOrigin::signed(coldkey),
+            &old_hk,
+            &new_hk,
+            Some(netuid),
+            false,
+        ));
+        // Beta escrow does not move on a non-root single-subnet swap, so it must not lower
+        // `new_hk`'s delegate take.
+        assert_eq!(
+            Delegates::<Test>::get(new_hk),
+            sp_runtime::PerU16::from_parts(5_000)
+        );
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&old_hk, &escrow, netuid),
+            escrow_before
+        );
+
+        // On a root single-subnet swap, the basket fund DOES move, so an escrow root cash
+        // holding must trigger the `Delegates` min-merge to preserve the lower take.
+        System::set_block_number(100_000);
+        add_balance_to_coldkey_account(
+            &coldkey,
+            SubtensorModule::get_key_swap_cost() + TaoBalance::from(10_000_000_000u64),
+        );
+        add_network(NetUid::ROOT, 1, 0);
+        crate::BasketShares::<Test>::insert(old_hk, 1_000_000u64);
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &old_hk,
+            &escrow,
+            NetUid::ROOT,
+            AlphaBalance::from(1_000_000u64),
+        );
+        assert_ok!(SubtensorModule::do_swap_hotkey(
+            RuntimeOrigin::signed(coldkey),
+            &old_hk,
+            &new_hk,
+            Some(NetUid::ROOT),
+            false,
+        ));
+        assert_eq!(
+            Delegates::<Test>::get(new_hk),
+            sp_runtime::PerU16::from_parts(1_000)
+        );
+    });
+}

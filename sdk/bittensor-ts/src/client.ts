@@ -664,9 +664,12 @@ export class BrowserChainClient {
     const keys = runtime.storageKeyBatch(moduleName, itemName, sets)
     const keyHexes = keys.map((key) => hex(key).toLowerCase())
     const uniqueKeys = [...new Set(keyHexes)]
-    const raw = await this.rpc('state_queryStorageAt', [uniqueKeys, blockHash])
-    const changes = ((raw as Array<{ changes?: Array<[string, string | null]> }>)[0]?.changes ?? [])
-    const valueByKey = new Map(changes.map(([key, value]) => [key.toLowerCase(), value]))
+    const valueByKey = new Map<string, string | null>()
+    for (let i = 0; i < uniqueKeys.length; i += 1000) {
+      const raw = await this.rpc('state_queryStorageAt', [uniqueKeys.slice(i, i + 1000), blockHash])
+      const changes = ((raw as Array<{ changes?: Array<[string, string | null]> }>)[0]?.changes ?? [])
+      for (const [key, value] of changes) valueByKey.set(key.toLowerCase(), value)
+    }
     const entry = runtime.storageEntry(moduleName, itemName)
     return keyHexes.map((keyHex) => {
       const value = valueByKey.get(keyHex)

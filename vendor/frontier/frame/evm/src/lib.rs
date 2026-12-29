@@ -1148,6 +1148,14 @@ impl<T: Config> Pallet<T> {
 		let _ = <AccountStorages<T>>::clear_prefix(address, u32::MAX, None);
 	}
 
+	/// True when `address` holds non-EIP-7702 contract code and is not explicitly exempted.
+	pub fn is_contract_sender(address: H160) -> bool {
+		let code = <AccountCodes<T>>::get(address);
+		!code.is_empty()
+			&& !evm::is_delegation_designator(&code)
+			&& !T::AddressMapping::allow_contract_origin(address)
+	}
+
 	/// Create an account.
 	pub fn create_account(
 		address: H160,
@@ -1162,6 +1170,19 @@ impl<T: Config> Pallet<T> {
 		}
 
 		if code.is_empty() {
+			// EIP-7702 revocation clears code and metadata without wiping `AccountNonces`
+			// or `AccountStorages`. Decrement the sufficient added when code was stored
+			// unless this is the last reference keeping a nonzero `frame_system` nonce alive.
+			if !<AccountCodes<T>>::take(address).is_empty() {
+				<AccountCodesMetadata<T>>::remove(address);
+				let account_id = T::AddressMapping::into_account_id(address);
+				if frame_system::Pallet::<T>::providers(&account_id) > 0
+					|| frame_system::Pallet::<T>::sufficients(&account_id) > 1
+					|| frame_system::Pallet::<T>::account_nonce(&account_id).is_zero()
+				{
+					let _ = frame_system::Pallet::<T>::dec_sufficients(&account_id);
+				}
+			}
 			return Ok(());
 		}
 

@@ -4480,9 +4480,12 @@ def swap_coldkey(
 ):
     """Swap the coldkey to a new coldkey.
 
-    Moves the coldkey's balance, stake, and subnet ownership to the new
-    coldkey in one call and charges the key swap cost. This is irreversible.
-    Reserved TAO, such as proxy deposits, and proxy grants stay with the old coldkey.
+    Moves the coldkey's balance, stake, and subnet ownership to a fresh
+    destination coldkey in one call and charges the key swap cost. If the
+    destination already exists on chain, the destination must first grant
+    one-shot consent with `btcli tx allow-coldkey-swap-from`. This is
+    irreversible. Reserved TAO, such as proxy deposits, and proxy grants stay
+    with the old coldkey.
     """
     app_ctx: AppContext = ctx_of(ctx)
     new_coldkey = app_ctx.resolve_address("coldkey_ss58", new_coldkey_ss58)
