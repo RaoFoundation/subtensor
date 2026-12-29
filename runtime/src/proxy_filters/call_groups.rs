@@ -920,6 +920,7 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_gate_temperature),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_price_maturity_lambda),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_price_liquidity_k),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_max_subnet_emission_share),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_price_gate_enabled),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_lock_bonus_bps),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_decay_rate),
