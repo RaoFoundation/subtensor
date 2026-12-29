@@ -5,7 +5,8 @@
 # Exits 0 when all of them passed and 1 otherwise: as soon as one failed or
 # was cancelled, once nothing is left to wait for, or after WAIT_MINUTES
 # (default 20). Writes the reasons to the job summary. With WORKFLOW_FILE only
-# that workflow counts; the devnet deploy waits for it.
+# that workflow counts; the devnet deploy waits for it. It must be one that runs
+# for every push, so that nothing but main's runs has to be read from GitHub.
 #
 # A result counts only when it tested the code being released: a run on main at
 # COMMIT itself (push, or a manual dispatch). Runtime Checks and Bittensor E2E
@@ -42,13 +43,15 @@ workflows=(
   "Runtime Checks (with the mainnet clone upgrade)|runtime-checks.yml|^clone-upgrade "
   "Bittensor E2E Test|check-bittensor-e2e-tests.yml|^rust-e2e shard "
 )
+subject="Main CI"
 effect="This is a warning: it blocks no deploy."
 if [ -n "$only" ]; then
   effect="This stops the devnet deploy."
   for i in "${!workflows[@]}"; do
-    [[ "${workflows[$i]}" == *"|$only|"* ]] || unset "workflows[$i]"
+    [[ "${workflows[$i]}" == *"|$only|" ]] || unset "workflows[$i]"
   done
-  [ "${#workflows[@]}" -eq 1 ] || { echo "unknown workflow file: $only" >&2; exit 2; }
+  [ "${#workflows[@]}" -eq 1 ] || { echo "not a workflow that runs for every push: $only" >&2; exit 2; }
+  subject="${workflows[*]%%|*}"
 fi
 
 gh_api() {
@@ -72,6 +75,7 @@ load_runs() {
   manual=$(gh_api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$commit&branch=main&event=workflow_dispatch&per_page=100" \
     --jq "[.workflow_runs[] | $run_fields]") || return 1
   main_runs=$(jq -c --argjson manual "$manual" '. + $manual' <<<"$pushed") || return 1
+  [ -z "$only" ] || return 0
 
   if [ -z "$pr" ]; then
     pull=$(gh_api "repos/$GITHUB_REPOSITORY/commits/$commit/pulls" \
@@ -314,9 +318,9 @@ while :; do
 done
 
 if [ -z "$bad" ]; then
-  verdict="main CI is green"
+  verdict="$subject: green"
 else
-  verdict="main CI is NOT green"
+  verdict="$subject: NOT green"
 fi
 
 {
@@ -341,5 +345,5 @@ fi
 } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
 [ -n "$bad" ] || exit 0
-echo "::error title=Main CI is not green::$(sed 's/^- //; s/: <.*//' <<<"${bad%$'\n'}" | paste -sd ';' - | sed 's/;/; /g'). $effect"
+echo "::error title=$subject: not green::$(sed 's/^- //; s/: <.*//' <<<"${bad%$'\n'}" | paste -sd ';' - | sed 's/;/; /g'). $effect"
 exit 1
