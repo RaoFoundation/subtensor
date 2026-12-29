@@ -2780,6 +2780,19 @@ pub mod pallet {
     #[pallet::storage]
     pub type FlowPriceLiquidityK<T: Config> = StorageValue<_, u64, ValueQuery>;
 
+    /// Initial value of MaxSubnetEmissionShare (10_000 bps = 100% = no cap).
+    #[pallet::type_value]
+    pub fn DefaultMaxSubnetEmissionShare<T: Config>() -> u16 {
+        10_000
+    }
+
+    /// Maximum emission share any single subnet may receive, in basis points
+    /// (10_000 = 100% = no cap). Excess share above the cap is redistributed
+    /// proportionally to uncapped positive-share subnets via water-filling.
+    #[pallet::storage]
+    pub type MaxSubnetEmissionShare<T: Config> =
+        StorageValue<_, u16, ValueQuery, DefaultMaxSubnetEmissionShare<T>>;
+
     /// Price-only pending initial pool funding recorded at subnet registration:
     /// `(amount_rao, (decay_clock, maturity_clock))`. Never enters CreditedFlow.
     #[pallet::storage]

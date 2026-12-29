@@ -2251,3 +2251,213 @@ fn pool_depth_liquidity_k_edge_cases_zero_tau_and_u64_max() {
         );
     });
 }
+
+#[test]
+fn max_subnet_emission_share_default_is_bit_for_bit_noop() {
+    new_test_ext(1).execute_with(|| {
+        assert_eq!(MaxSubnetEmissionShare::<Test>::get(), 10_000);
+        let nets @ [low, mid, high] = gate_subnets();
+        let baseline = SubtensorModule::get_subnet_block_emissions(&nets, U96F32::from_num(1000));
+        let ro_baseline = SubtensorModule::get_all_emission_gate_info();
+
+        // Explicit 10_000 is bit-for-bit identical to default.
+        MaxSubnetEmissionShare::<Test>::put(10_000);
+        let explicit = SubtensorModule::get_subnet_block_emissions(&nets, U96F32::from_num(1000));
+        let ro_explicit = SubtensorModule::get_all_emission_gate_info();
+        assert_eq!(explicit, baseline);
+        assert_eq!(ro_explicit, ro_baseline);
+
+        // High subnet has > 50% share by default (prices 1, 2, 4).
+        assert!(baseline[&high] > baseline[&mid]);
+        assert!(baseline[&mid] > baseline[&low]);
+    });
+}
+
+#[test]
+fn max_subnet_emission_share_single_subnet_clamped_and_redistributed_proportionally() {
+    new_test_ext(1).execute_with(|| {
+        let nets @ [a, b, c] = gate_subnets();
+        for net in nets {
+            FirstEmissionBlockNumber::<Test>::insert(net, 1);
+            SubtokenEnabled::<Test>::insert(net, true);
+            NetworkRegistrationAllowed::<Test>::insert(net, true);
+        }
+        // Raw prices: a = 7, b = 2, c = 1 => uncapped shares 0.70, 0.20, 0.10.
+        PriceGateEnabled::<Test>::put(false);
+        SubnetMovingPrice::<Test>::insert(a, I96F32::from_num(7));
+        SubnetMovingPrice::<Test>::insert(b, I96F32::from_num(2));
+        SubnetMovingPrice::<Test>::insert(c, I96F32::from_num(1));
+
+        // Cap at 40% (4_000 bps):
+        // Round 1: a (0.70) clamped to 0.40, excess 0.30 split 2:1 between b and c -> b = 0.40, c = 0.20.
+        MaxSubnetEmissionShare::<Test>::put(4_000);
+        let emissions =
+            SubtensorModule::get_subnet_block_emissions(&nets, U96F32::from_num(10_000));
+        assert!(
+            emissions[&a]
+                .to_bits()
+                .abs_diff(U96F32::from_num(4_000).to_bits())
+                <= 2
+        );
+        assert!(
+            emissions[&b]
+                .to_bits()
+                .abs_diff(U96F32::from_num(4_000).to_bits())
+                <= 2
+        );
+        assert!(
+            emissions[&c]
+                .to_bits()
+                .abs_diff(U96F32::from_num(2_000).to_bits())
+                <= 2
+        );
+        let total: U96F32 = emissions
+            .values()
+            .copied()
+            .fold(U96F32::from_num(0), |acc, x| acc + x);
+        assert!(total.to_bits().abs_diff(U96F32::from_num(10_000).to_bits()) <= 4);
+
+        // Read-only API matches live emissions.
+        let infos = SubtensorModule::get_all_emission_gate_info();
+        for net in nets {
+            let info = infos.iter().find(|i| i.netuid == net).unwrap();
+            let expected = U96F32::from_num(
+                U64F64::from_num(10_000u64).saturating_mul(U64F64::from_bits(info.final_weight)),
+            );
+            assert!(emissions[&net].to_bits().abs_diff(expected.to_bits()) <= 2);
+        }
+    });
+}
+
+#[test]
+fn max_subnet_emission_share_cascading_multi_round_water_filling() {
+    new_test_ext(1).execute_with(|| {
+        let [a, b, c] = gate_subnets();
+        let d = NetUid::from(14);
+        NetworksAdded::<Test>::insert(d, true);
+        SubnetMechanism::<Test>::insert(d, 1);
+        let all_nets = [a, b, c, d];
+        for net in all_nets {
+            FirstEmissionBlockNumber::<Test>::insert(net, 1);
+            SubtokenEnabled::<Test>::insert(net, true);
+            NetworkRegistrationAllowed::<Test>::insert(net, true);
+        }
+
+        // Uncapped shares: a = 0.60, b = 0.30, c = 0.08, d = 0.02.
+        // Cap = 35% (3_500 bps):
+        // Round 1: a (0.60) -> 0.35. Remaining 0.65 split across b:c:d = 30:8:2 (sum 40):
+        //   b -> 0.65 * 30/40 = 0.4875 (> 0.35!), c -> 0.13, d -> 0.0325.
+        // Round 2: b (0.4875) -> 0.35. Remaining 0.30 split across c:d = 8:2 (sum 10):
+        //   c -> 0.30 * 8/10 = 0.24, d -> 0.30 * 2/10 = 0.06.
+        // Done: a = 0.35, b = 0.35, c = 0.24, d = 0.06 (sum = 1.00).
+        PriceGateEnabled::<Test>::put(false);
+        SubnetMovingPrice::<Test>::insert(a, I96F32::from_num(60));
+        SubnetMovingPrice::<Test>::insert(b, I96F32::from_num(30));
+        SubnetMovingPrice::<Test>::insert(c, I96F32::from_num(8));
+        SubnetMovingPrice::<Test>::insert(d, I96F32::from_num(2));
+        MaxSubnetEmissionShare::<Test>::put(3_500);
+
+        let emissions =
+            SubtensorModule::get_subnet_block_emissions(&all_nets, U96F32::from_num(10_000));
+        let expected = [(a, 3_500u64), (b, 3_500), (c, 2_400), (d, 600)];
+        for (net, exp) in expected {
+            assert!(
+                emissions[&net]
+                    .to_bits()
+                    .abs_diff(U96F32::from_num(exp).to_bits())
+                    <= 4,
+                "net {net:?}: got {:?}, expected {exp}",
+                emissions[&net]
+            );
+        }
+        let total: U96F32 = emissions
+            .values()
+            .copied()
+            .fold(U96F32::from_num(0), |acc, x| acc + x);
+        assert!(total.to_bits().abs_diff(U96F32::from_num(10_000).to_bits()) <= 4);
+    });
+}
+
+#[test]
+fn max_subnet_emission_share_impossible_cap_distributes_equally_preserving_total() {
+    new_test_ext(1).execute_with(|| {
+        let nets @ [a, b, c] = gate_subnets();
+        PriceGateEnabled::<Test>::put(false);
+        SubnetMovingPrice::<Test>::insert(a, I96F32::from_num(70));
+        SubnetMovingPrice::<Test>::insert(b, I96F32::from_num(20));
+        SubnetMovingPrice::<Test>::insert(c, I96F32::from_num(10));
+
+        // 3 eligible subnets with cap = 2_000 bps (20%): 3 * 2_000 = 6_000 < 10_000.
+        // Cannot cap all 3 at 20% while summing to 100%, so distribute equally (1/3 each).
+        MaxSubnetEmissionShare::<Test>::put(2_000);
+        let emissions = SubtensorModule::get_subnet_block_emissions(&nets, U96F32::from_num(9_000));
+        for net in nets {
+            assert!(
+                emissions[&net]
+                    .to_bits()
+                    .abs_diff(U96F32::from_num(3_000).to_bits())
+                    <= 2,
+                "net {net:?}: got {:?}",
+                emissions[&net]
+            );
+        }
+        let total: U96F32 = emissions
+            .values()
+            .copied()
+            .fold(U96F32::from_num(0), |acc, x| acc + x);
+        assert!(total.to_bits().abs_diff(U96F32::from_num(9_000).to_bits()) <= 4);
+    });
+}
+
+#[test]
+fn max_subnet_emission_share_zero_and_disabled_subnets_receive_no_excess_and_matches_read_api() {
+    new_test_ext(1).execute_with(|| {
+        let [a, b, disabled] = gate_subnets();
+        let zero_price = NetUid::from(14);
+        NetworksAdded::<Test>::insert(zero_price, true);
+        SubnetMechanism::<Test>::insert(zero_price, 1);
+        let all_nets = [a, b, disabled, zero_price];
+        for net in all_nets {
+            FirstEmissionBlockNumber::<Test>::insert(net, 1);
+            SubtokenEnabled::<Test>::insert(net, true);
+            NetworkRegistrationAllowed::<Test>::insert(net, true);
+        }
+
+        PriceGateEnabled::<Test>::put(false);
+        SubnetMovingPrice::<Test>::insert(a, I96F32::from_num(80));
+        SubnetMovingPrice::<Test>::insert(b, I96F32::from_num(20));
+        SubnetMovingPrice::<Test>::insert(disabled, I96F32::from_num(50));
+        SubnetMovingPrice::<Test>::insert(zero_price, I96F32::from_num(0));
+        SubnetEmissionEnabled::<Test>::insert(disabled, false);
+
+        // Only 2 positive enabled subnets (a, b) with cap = 4_000 bps (40%):
+        // 2 * 4_000 < 10_000 => equal split 50/50 between a and b; disabled and zero_price stay 0.
+        MaxSubnetEmissionShare::<Test>::put(4_000);
+        let emissions =
+            SubtensorModule::get_subnet_block_emissions(&all_nets, U96F32::from_num(10_000));
+        assert!(
+            emissions[&a]
+                .to_bits()
+                .abs_diff(U96F32::from_num(5_000).to_bits())
+                <= 2
+        );
+        assert!(
+            emissions[&b]
+                .to_bits()
+                .abs_diff(U96F32::from_num(5_000).to_bits())
+                <= 2
+        );
+        assert_eq!(emissions[&disabled], U96F32::from_num(0));
+        assert_eq!(emissions[&zero_price], U96F32::from_num(0));
+
+        // Read-only API matches live emissions for every subnet.
+        let infos = SubtensorModule::get_all_emission_gate_info();
+        for net in all_nets {
+            let info = infos.iter().find(|i| i.netuid == net).unwrap();
+            let expected = U96F32::from_num(
+                U64F64::from_num(10_000u64).saturating_mul(U64F64::from_bits(info.final_weight)),
+            );
+            assert!(emissions[&net].to_bits().abs_diff(expected.to_bits()) <= 2);
+        }
+    });
+}

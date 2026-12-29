@@ -3737,3 +3737,347 @@ fn gamma_emission_converts_once_after_a_failed_conversion() {
         assert_eq!(conversion_state(source, target), converted);
     });
 }
+
+#[test]
+fn mining_gamma_service_account_is_deterministic_system_account() {
+    new_test_ext(1).execute_with(|| {
+        let service = SubtensorModule::get_mining_gamma_service_account_id();
+        assert_eq!(
+            service,
+            SubtensorModule::get_mining_gamma_service_account_id()
+        );
+        assert!(SubtensorModule::is_system_account(&service));
+        assert_eq!(SubtensorModule::is_subnet_account_id(&service), None);
+    });
+}
+
+#[test]
+fn registration_burn_burns_alpha_via_alpha_assets_and_records_mining_gamma() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = gamma_subnet();
+        let coldkey = U256::from(501);
+        let hotkey = U256::from(502);
+        let burn_tao = TaoBalance::from(2 * TAO);
+        Burn::<Test>::insert(netuid, burn_tao);
+        MinBurn::<Test>::insert(netuid, burn_tao);
+        MaxBurn::<Test>::insert(netuid, burn_tao);
+        add_balance_to_coldkey_account(&coldkey, (10 * TAO).into());
+
+        SubtensorModule::start_flow();
+        let alpha_out_before = SubnetAlphaOut::<Test>::get(netuid);
+        let alpha_burned_before = AlphaAssets::alpha_burned(netuid);
+        let mark = SubtensorModule::gamma_mark(netuid);
+        let service = SubtensorModule::get_mining_gamma_service_account_id();
+        let flow_before = SubtensorModule::credited_flow_at(netuid, SubtensorModule::flow_clocks());
+
+        System::reset_events();
+        assert_ok!(SubtensorModule::burned_register(
+            RuntimeOrigin::signed(coldkey),
+            netuid,
+            hotkey
+        ));
+
+        let alpha_burned_delta =
+            AlphaAssets::alpha_burned(netuid).saturating_sub(alpha_burned_before);
+        assert!(alpha_burned_delta > AlphaBalance::ZERO);
+        // Swap moves bought alpha into SubnetAlphaOut; burn_subnet_alpha records it in
+        // AlphaBurned and does NOT decrement SubnetAlphaOut (matching buy_and_burn_alpha).
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(netuid),
+            alpha_out_before.saturating_add(alpha_burned_delta)
+        );
+
+        // Expected gamma matches mark * alpha_burned_delta * tao_usd_price / 1e9.
+        let value_u64 = mark
+            .saturating_mul(U64F64::saturating_from_num(alpha_burned_delta.to_u64()))
+            .saturating_to_num::<u64>();
+        let expected_gamma = GammaBalance::from(SubtensorModule::mul_div_u64(
+            value_u64,
+            PRICE,
+            1_000_000_000,
+        ));
+        assert!(expected_gamma > GammaBalance::ZERO);
+        assert_eq!(
+            GammaSpent::<Test>::get((netuid, service, hotkey)),
+            expected_gamma
+        );
+
+        // GammaMinted + GammaSpent emitted alongside NeuronRegistered + RAORecycledForRegistration.
+        let events = System::events();
+        assert!(events.iter().any(|r| matches!(
+            &r.event,
+            RuntimeEvent::SubtensorModule(Event::GammaMinted {
+                netuid: n,
+                coldkey: c,
+                hotkey: h,
+                daily_spend_cap: None,
+                tao,
+                alpha,
+                value,
+                gamma,
+            }) if *n == netuid
+                && *c == coldkey
+                && *h == hotkey
+                && *tao == burn_tao
+                && *alpha == alpha_burned_delta
+                && *value == TaoBalance::from(value_u64)
+                && *gamma == expected_gamma
+        )));
+        assert!(events.iter().any(|r| matches!(
+            &r.event,
+            RuntimeEvent::SubtensorModule(Event::GammaSpent {
+                netuid: n,
+                hotkey: h,
+                service: s,
+                amount,
+            }) if *n == netuid && *h == hotkey && *s == service && *amount == expected_gamma
+        )));
+        assert!(events.iter().any(|r| matches!(
+            &r.event,
+            RuntimeEvent::SubtensorModule(Event::NeuronRegistered(n, _, h))
+                if *n == netuid && *h == hotkey
+        )));
+
+        // Flow credit is credited once (flow_registration only, no double counting).
+        let flow_after = SubtensorModule::credited_flow_at(netuid, SubtensorModule::flow_clocks());
+        let flow_delta = flow_after.0.saturating_sub(flow_before.0);
+        // `flow_registration` credits `amount_paid_in` (<= burn_tao because of swap fee), never 2x.
+        assert!(flow_delta > 0);
+        assert!(flow_delta <= i128::from(u64::from(burn_tao)));
+        // Unmatured U did not increase (registration/gamma is immediate credited flow).
+        assert_eq!(flow_after.1, flow_before.1);
+    });
+}
+
+#[test]
+fn registration_with_collateral_keeps_collateral_outside_gamma_path() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = gamma_subnet();
+        let coldkey = U256::from(511);
+        let hotkey = U256::from(512);
+        let total_price = TaoBalance::from(2 * TAO);
+        Burn::<Test>::insert(netuid, total_price);
+        MinBurn::<Test>::insert(netuid, total_price);
+        MaxBurn::<Test>::insert(netuid, total_price);
+        // 50% collateral lock share, 50% burned share.
+        CollateralLockShare::<Test>::insert(netuid, u16::MAX / 2);
+        add_balance_to_coldkey_account(&coldkey, (10 * TAO).into());
+
+        SubtensorModule::start_flow();
+        let alpha_out_before = SubnetAlphaOut::<Test>::get(netuid);
+        let alpha_burned_before = AlphaAssets::alpha_burned(netuid);
+        let service = SubtensorModule::get_mining_gamma_service_account_id();
+
+        System::reset_events();
+        assert_ok!(SubtensorModule::burned_register(
+            RuntimeOrigin::signed(coldkey),
+            netuid,
+            hotkey
+        ));
+
+        let burned_alpha = AlphaAssets::alpha_burned(netuid).saturating_sub(alpha_burned_before);
+        let locked_alpha = MinerCollateral::<Test>::get((netuid, hotkey, coldkey))
+            .unwrap()
+            .locked;
+        assert!(burned_alpha > AlphaBalance::ZERO);
+        assert!(locked_alpha > AlphaBalance::ZERO);
+        // SubnetAlphaOut increased by total bought alpha (burned_alpha + locked_alpha) from the
+        // swap, and was NOT decremented by burned_alpha.
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(netuid),
+            alpha_out_before
+                .saturating_add(burned_alpha)
+                .saturating_add(locked_alpha)
+        );
+        // GammaMinted reflects ONLY the burned share, not the locked collateral.
+        let events = System::events();
+        assert!(events.iter().any(|r| matches!(
+            &r.event,
+            RuntimeEvent::SubtensorModule(Event::GammaMinted {
+                netuid: n,
+                alpha,
+                ..
+            }) if *n == netuid && *alpha == burned_alpha
+        )));
+        assert!(GammaSpent::<Test>::get((netuid, service, hotkey)) > GammaBalance::ZERO);
+        assert!(events.iter().any(|r| matches!(
+            &r.event,
+            RuntimeEvent::SubtensorModule(Event::CollateralLocked {
+                netuid: n,
+                hotkey: h,
+                locked,
+                ..
+            }) if *n == netuid && *h == hotkey && *locked == locked_alpha
+        )));
+        // Collateral share entered unmatured U via flow_buy.
+        let flow_after = SubtensorModule::credited_flow_at(netuid, SubtensorModule::flow_clocks());
+        assert!(flow_after.1 > U64F64::from_num(0));
+    });
+}
+
+#[test]
+fn commitment_burn_burns_alpha_and_records_mining_gamma() {
+    use pallet_commitments::CommitBurnInterface;
+
+    new_test_ext(1).execute_with(|| {
+        let netuid = gamma_subnet();
+        let coldkey = U256::from(521);
+        let hotkey = U256::from(522);
+        let amount = TaoBalance::from(TAO);
+        add_balance_to_coldkey_account(&coldkey, (10 * TAO).into());
+
+        let alpha_out_before = SubnetAlphaOut::<Test>::get(netuid);
+        let alpha_burned_before = AlphaAssets::alpha_burned(netuid);
+        let mark = SubtensorModule::gamma_mark(netuid);
+        let service = SubtensorModule::get_mining_gamma_service_account_id();
+
+        System::reset_events();
+        let burned =
+            <SubtensorModule as CommitBurnInterface<U256>>::pay(netuid, &coldkey, &hotkey, amount)
+                .unwrap();
+
+        assert!(burned > AlphaBalance::ZERO);
+        assert_eq!(
+            AlphaAssets::alpha_burned(netuid).saturating_sub(alpha_burned_before),
+            burned
+        );
+        // Swap adds `burned` to SubnetAlphaOut; burn_subnet_alpha does NOT decrement it.
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(netuid),
+            alpha_out_before.saturating_add(burned)
+        );
+
+        let value_u64 = mark
+            .saturating_mul(U64F64::saturating_from_num(burned.to_u64()))
+            .saturating_to_num::<u64>();
+        let expected_gamma = GammaBalance::from(SubtensorModule::mul_div_u64(
+            value_u64,
+            PRICE,
+            1_000_000_000,
+        ));
+        assert!(expected_gamma > GammaBalance::ZERO);
+        assert_eq!(
+            GammaSpent::<Test>::get((netuid, service, hotkey)),
+            expected_gamma
+        );
+        assert!(System::events().iter().any(|r| matches!(
+            &r.event,
+            RuntimeEvent::SubtensorModule(Event::GammaSpent {
+                netuid: n,
+                hotkey: h,
+                service: s,
+                amount,
+            }) if *n == netuid && *h == hotkey && *s == service && *amount == expected_gamma
+        )));
+    });
+}
+
+#[test]
+fn mining_gamma_never_blocks_registration_or_commitment_when_oracle_or_gamma_unavailable_or_dust() {
+    use pallet_commitments::CommitBurnInterface;
+
+    new_test_ext(1).execute_with(|| {
+        let netuid = gamma_subnet();
+        let service = SubtensorModule::get_mining_gamma_service_account_id();
+
+        // 1. Missing TAO/USD oracle: registration and commitment burns both succeed and burn alpha.
+        TaoUsdPrice::<Test>::kill();
+        let ck1 = U256::from(531);
+        let hk1 = U256::from(532);
+        add_balance_to_coldkey_account(&ck1, (10 * TAO).into());
+        Burn::<Test>::insert(netuid, TaoBalance::from(TAO));
+        MinBurn::<Test>::insert(netuid, TaoBalance::from(TAO));
+        MaxBurn::<Test>::insert(netuid, TaoBalance::from(TAO));
+
+        let burned_before = AlphaAssets::alpha_burned(netuid);
+        assert_ok!(SubtensorModule::burned_register(
+            RuntimeOrigin::signed(ck1),
+            netuid,
+            hk1
+        ));
+        assert!(AlphaAssets::alpha_burned(netuid) > burned_before);
+        assert_eq!(
+            GammaSpent::<Test>::get((netuid, service, hk1)),
+            GammaBalance::ZERO
+        );
+
+        let burned_before = AlphaAssets::alpha_burned(netuid);
+        let paid = <SubtensorModule as CommitBurnInterface<U256>>::pay(
+            netuid,
+            &ck1,
+            &hk1,
+            TaoBalance::from(TAO),
+        )
+        .unwrap();
+        assert!(paid > AlphaBalance::ZERO);
+        assert_eq!(
+            AlphaAssets::alpha_burned(netuid).saturating_sub(burned_before),
+            paid
+        );
+        assert_eq!(
+            GammaSpent::<Test>::get((netuid, service, hk1)),
+            GammaBalance::ZERO
+        );
+
+        // 2. Stale TAO/USD oracle: still succeeds and burns alpha without recording gamma.
+        assert_ok!(SubtensorModule::feed_tao_usd_price(
+            RuntimeOrigin::signed(U256::from(ORACLE)),
+            PRICE
+        ));
+        step_block(crate::TAO_USD_PRICE_MAX_AGE as u16 + 1);
+        let ck2 = U256::from(533);
+        let hk2 = U256::from(534);
+        add_balance_to_coldkey_account(&ck2, (10 * TAO).into());
+        let burned_before = AlphaAssets::alpha_burned(netuid);
+        assert_ok!(SubtensorModule::burned_register(
+            RuntimeOrigin::signed(ck2),
+            netuid,
+            hk2
+        ));
+        assert!(AlphaAssets::alpha_burned(netuid) > burned_before);
+        assert_eq!(
+            GammaSpent::<Test>::get((netuid, service, hk2)),
+            GammaBalance::ZERO
+        );
+
+        // 3. GammaEnabled=false and SubnetGammaEnabled=false with fresh oracle:
+        //    still succeeds, burns alpha, and still records mining gamma.
+        assert_ok!(SubtensorModule::feed_tao_usd_price(
+            RuntimeOrigin::signed(U256::from(ORACLE)),
+            PRICE
+        ));
+        GammaEnabled::<Test>::put(false);
+        SubnetGammaEnabled::<Test>::insert(netuid, false);
+        let ck3 = U256::from(535);
+        let hk3 = U256::from(536);
+        add_balance_to_coldkey_account(&ck3, (10 * TAO).into());
+        let burned_before = AlphaAssets::alpha_burned(netuid);
+        assert_ok!(SubtensorModule::burned_register(
+            RuntimeOrigin::signed(ck3),
+            netuid,
+            hk3
+        ));
+        assert!(AlphaAssets::alpha_burned(netuid) > burned_before);
+        assert!(GammaSpent::<Test>::get((netuid, service, hk3)) > GammaBalance::ZERO);
+
+        // 4. Sub-MIN_GAMMA_AMOUNT burn: still succeeds, burns alpha, and records positive gamma
+        //    even though it is below MIN_GAMMA_AMOUNT.
+        let ck4 = U256::from(537);
+        let hk4 = U256::from(538);
+        add_balance_to_coldkey_account(&ck4, (10 * TAO).into());
+        // 10_000 rao TAO at PRICE=$400 => ~4_000_000 gamma units (< MIN_GAMMA_AMOUNT = 10_000_000).
+        let tiny_tao = TaoBalance::from(10_000u64);
+        let burned_before = AlphaAssets::alpha_burned(netuid);
+        let paid =
+            <SubtensorModule as CommitBurnInterface<U256>>::pay(netuid, &ck4, &hk4, tiny_tao)
+                .unwrap();
+        assert!(paid > AlphaBalance::ZERO);
+        assert_eq!(
+            AlphaAssets::alpha_burned(netuid).saturating_sub(burned_before),
+            paid
+        );
+        let recorded = GammaSpent::<Test>::get((netuid, service, hk4));
+        assert!(recorded > GammaBalance::ZERO);
+        assert!(recorded.to_u64() < crate::MIN_GAMMA_AMOUNT);
+    });
+}

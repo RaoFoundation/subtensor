@@ -180,6 +180,7 @@ export const storage = Object.freeze({
     PriceGateEnabled: ["SubtensorModule", "PriceGateEnabled"] as const,
     FlowPriceMaturityLambda: ["SubtensorModule", "FlowPriceMaturityLambda"] as const,
     FlowPriceLiquidityK: ["SubtensorModule", "FlowPriceLiquidityK"] as const,
+    MaxSubnetEmissionShare: ["SubtensorModule", "MaxSubnetEmissionShare"] as const,
     SubnetInitialFunding: ["SubtensorModule", "SubnetInitialFunding"] as const,
     FlowMaturityRate: ["SubtensorModule", "FlowMaturityRate"] as const,
     FlowCoverCapBps: ["SubtensorModule", "FlowCoverCapBps"] as const,
@@ -1386,6 +1387,7 @@ export const calls = Object.freeze({
     sudo_set_max_epochs_per_block(max_epochs_per_block: number): GeneratedCall { return ["AdminUtils", "sudo_set_max_epochs_per_block", { "max_epochs_per_block": max_epochs_per_block }] },
     sudo_set_max_mechanism_count(max_mechanism_count: number): GeneratedCall { return ["AdminUtils", "sudo_set_max_mechanism_count", { "max_mechanism_count": max_mechanism_count }] },
     sudo_set_max_registrations_per_block(netuid: number, max_registrations_per_block: number): GeneratedCall { return ["AdminUtils", "sudo_set_max_registrations_per_block", { "netuid": netuid, "max_registrations_per_block": max_registrations_per_block }] },
+    sudo_set_max_subnet_emission_share(value: number): GeneratedCall { return ["AdminUtils", "sudo_set_max_subnet_emission_share", { "value": value }] },
     sudo_set_max_timelocked_commits_per_hotkey(netuid: number, max_commits: number): GeneratedCall { return ["AdminUtils", "sudo_set_max_timelocked_commits_per_hotkey", { "netuid": netuid, "max_commits": max_commits }] },
     sudo_set_mechanism_count(netuid: number, mechanism_count: number): GeneratedCall { return ["AdminUtils", "sudo_set_mechanism_count", { "netuid": netuid, "mechanism_count": mechanism_count }] },
     sudo_set_mechanism_emission_split(netuid: number, maybe_split: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_mechanism_emission_split", { "netuid": netuid, "maybe_split": maybe_split }] },
@@ -3874,6 +3876,13 @@ export const callDescriptors = [
     "args": [
       "netuid",
       "max_registrations_per_block"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_max_subnet_emission_share",
+    "args": [
+      "value"
     ]
   },
   {
