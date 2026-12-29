@@ -412,4 +412,104 @@ mod tests {
             HardForks::ReinitializeSetId { new_set_id: 3 }
         ));
     }
+
+    #[test]
+    fn warp_proof_responses_do_not_preimport_intermediate_headers_or_target_parent() {
+        use sc_network_sync::{
+            mock::MockBlockDownloader,
+            service::network::NetworkServiceProvider,
+            strategy::{
+                SyncingAction,
+                warp::{WarpSync, WarpSyncConfig, WarpSyncPhase},
+            },
+        };
+
+        let alice = sp_core::ed25519::Pair::from_seed(&[1; 32]);
+        let bob = sp_core::ed25519::Pair::from_seed(&[2; 32]);
+        let charlie = sp_core::ed25519::Pair::from_seed(&[3; 32]);
+        let alice_auths: AuthorityList = vec![(AuthorityId::from(alice.public().0), 1)];
+        let bob_auths: AuthorityList = vec![(AuthorityId::from(bob.public().0), 1)];
+        let charlie_auths: AuthorityList = vec![(AuthorityId::from(charlie.public().0), 1)];
+        let Some(authority_set) = AuthoritySet::genesis(alice_auths) else {
+            panic!("valid genesis authority set");
+        };
+        let authority_set: SharedAuthoritySet<H256, NumberFor<Block>> = authority_set.into();
+        let backend = Arc::new(sc_client_api::in_mem::Backend::<Block>::new());
+        let provider: Arc<dyn WarpSyncProvider<Block>> = Arc::new(network_provider(
+            FINNEY_GENESIS,
+            ChainType::Live,
+            backend,
+            authority_set,
+            None,
+        ));
+
+        let mut downloader = MockBlockDownloader::new();
+        downloader
+            .expect_download_blocks()
+            .returning(|_, _| Ok(Err(sc_network::RequestFailure::Refused)));
+        let client = Arc::new(sc_client_api::in_mem::Blockchain::<Block>::new());
+        let mut warp = WarpSync::new(
+            client,
+            WarpSyncConfig::WithProvider(provider),
+            Some(sc_network::ProtocolName::Static("/subtensor/sync/warp")),
+            Arc::new(downloader),
+            Some(1),
+        );
+
+        let partial_rotation = make_header(5, Some(bob_auths));
+        let parent_rotation = make_header(10, Some(charlie_auths));
+        let target_header = Header::new(
+            11,
+            Default::default(),
+            Default::default(),
+            parent_rotation.hash(),
+            Default::default(),
+        );
+        let partial =
+            encode_warp_proof(&[sign_legacy_fragment(&partial_rotation, 3, &alice)], false);
+        let complete = encode_warp_proof(
+            &[
+                sign_legacy_fragment(&parent_rotation, 4, &bob),
+                sign_legacy_fragment(&target_header, 5, &charlie),
+            ],
+            true,
+        );
+
+        let peer_id = sc_network::PeerId::random();
+        warp.add_peer(peer_id, target_header.hash(), 11);
+        let net_provider = NetworkServiceProvider::new();
+        let net_handle = net_provider.handle();
+        assert_eq!(warp.actions(&net_handle).count(), 1);
+
+        warp.on_warp_proof_response(&peer_id, partial);
+        let after_partial: Vec<_> = warp.actions(&net_handle).collect();
+        assert!(
+            !after_partial
+                .iter()
+                .any(|a| matches!(a, SyncingAction::ImportBlocks { .. })),
+            "partial warp proof must not pre-import intermediate headers"
+        );
+        assert!(matches!(
+            warp.progress().phase,
+            WarpSyncPhase::DownloadingWarpProofs
+        ));
+
+        warp.on_warp_proof_response(&peer_id, complete);
+        let after_complete: Vec<_> = warp.actions(&net_handle).collect();
+        assert!(
+            !after_complete
+                .iter()
+                .any(|a| matches!(a, SyncingAction::ImportBlocks { .. })),
+            "complete warp proof must not pre-import detached target parent"
+        );
+        assert!(matches!(
+            warp.progress().phase,
+            WarpSyncPhase::DownloadingTargetBlock
+        ));
+        assert!(
+            after_complete
+                .iter()
+                .any(|a| matches!(a, SyncingAction::StartRequest { .. }))
+        );
+    }
 }
