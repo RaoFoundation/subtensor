@@ -82,6 +82,7 @@ pub enum ProxyType {
     JustUtility,
     JustProxy,
 }
+#[allow(clippy::derivable_impls)]
 impl Default for ProxyType {
     fn default() -> Self {
         Self::Any

@@ -110,6 +110,21 @@ impl From<MultiSignature> for SubtensorSignature {
             MultiSignature::Ed25519(sig) => Self::Ed25519(sig),
             MultiSignature::Sr25519(sig) => Self::Sr25519(sig),
             MultiSignature::Ecdsa(sig) => Self::Ecdsa(sig),
+            MultiSignature::Eth(_) => {
+                unimplemented!("MultiSignature::Eth is unsupported by SubtensorSignature")
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "MultiSignature::Eth is unsupported by SubtensorSignature")]
+    fn from_multi_signature_rejects_eth() {
+        let eth = sp_core::ecdsa::KeccakSignature::from_raw([4u8; 65]);
+        let _ = SubtensorSignature::from(MultiSignature::Eth(eth));
     }
 }

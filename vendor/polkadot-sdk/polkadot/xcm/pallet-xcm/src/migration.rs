@@ -59,7 +59,7 @@ pub mod data {
 			for locked in self.iter_mut() {
 				if locked.1.identify_version() < to_xcm_version {
 					let Ok(new_unlocker) = locked.1.clone().into_version(to_xcm_version) else {
-						return Err(())
+						return Err(());
 					};
 					locked.1 = new_unlocker;
 					was_modified = true;
@@ -80,34 +80,37 @@ pub mod data {
 
 		fn needs_migration(&self, minimal_allowed_xcm_version: XcmVersion) -> bool {
 			match &self {
-				QueryStatus::Pending { responder, maybe_match_querier, .. } =>
+				QueryStatus::Pending { responder, maybe_match_querier, .. } => {
 					responder.identify_version() < minimal_allowed_xcm_version ||
 						maybe_match_querier
 							.as_ref()
 							.map(|v| v.identify_version() < minimal_allowed_xcm_version)
-							.unwrap_or(false),
-				QueryStatus::VersionNotifier { origin, .. } =>
-					origin.identify_version() < minimal_allowed_xcm_version,
-				QueryStatus::Ready { response, .. } =>
-					response.identify_version() < minimal_allowed_xcm_version,
+							.unwrap_or(false)
+				},
+				QueryStatus::VersionNotifier { origin, .. } => {
+					origin.identify_version() < minimal_allowed_xcm_version
+				},
+				QueryStatus::Ready { response, .. } => {
+					response.identify_version() < minimal_allowed_xcm_version
+				},
 			}
 		}
 
 		fn try_migrate(self, to_xcm_version: XcmVersion) -> Result<Option<Self::MigratedData>, ()> {
 			if !self.needs_migration(to_xcm_version) {
-				return Ok(None)
+				return Ok(None);
 			}
 
 			// do migration
 			match self {
 				QueryStatus::Pending { responder, maybe_match_querier, maybe_notify, timeout } => {
 					let Ok(responder) = responder.into_version(to_xcm_version) else {
-						return Err(())
+						return Err(());
 					};
 					let Ok(maybe_match_querier) =
 						maybe_match_querier.map(|mmq| mmq.into_version(to_xcm_version)).transpose()
 					else {
-						return Err(())
+						return Err(());
 					};
 					Ok(Some(QueryStatus::Pending {
 						responder,
@@ -137,7 +140,7 @@ pub mod data {
 
 		fn try_migrate(self, to_xcm_version: XcmVersion) -> Result<Option<Self::MigratedData>, ()> {
 			if !self.needs_migration(to_xcm_version) {
-				return Ok(None)
+				return Ok(None);
 			}
 
 			let Ok(asset_id) = self.2.into_version(to_xcm_version) else { return Err(()) };
@@ -158,7 +161,7 @@ pub mod data {
 
 		fn try_migrate(self, to_xcm_version: XcmVersion) -> Result<Option<Self::MigratedData>, ()> {
 			if !self.needs_migration(to_xcm_version) {
-				return Ok(None)
+				return Ok(None);
 			}
 
 			let RemoteLockedFungibleRecord { amount, owner, locker, consumers } = self;
@@ -189,12 +192,12 @@ pub mod data {
 			required_version: XcmVersion,
 		) -> Result<Option<Self::MigratedData>, ()> {
 			if !self.needs_migration(required_version) {
-				return Ok(None)
+				return Ok(None);
 			}
 
 			let key = if self.0.identify_version() != required_version {
 				let Ok(converted_key) = self.0.clone().into_version(required_version) else {
-					return Err(())
+					return Err(());
 				};
 				converted_key
 			} else {
@@ -225,7 +228,6 @@ pub mod data {
 
 			// check and migrate `Queries`
 			let queries_to_migrate = Queries::<T>::iter().filter_map(|(id, data)| {
-				weight.saturating_add(T::DbWeight::get().reads(1));
 				match data.try_migrate(required_xcm_version) {
 					Ok(Some(new_data)) => Some((id, new_data)),
 					Ok(None) => None,
@@ -248,13 +250,12 @@ pub mod data {
 					"Migrating `Queries`"
 				);
 				Queries::<T>::insert(id, new_data);
-				weight.saturating_add(T::DbWeight::get().writes(1));
+				weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
 			}
 
 			// check and migrate `LockedFungibles`
 			let locked_fungibles_to_migrate =
 				LockedFungibles::<T>::iter().filter_map(|(id, data)| {
-					weight.saturating_add(T::DbWeight::get().reads(1));
 					match data.try_migrate(required_xcm_version) {
 						Ok(Some(new_data)) => Some((id, new_data)),
 						Ok(None) => None,
@@ -277,13 +278,12 @@ pub mod data {
 					"Migrating `LockedFungibles`"
 				);
 				LockedFungibles::<T>::insert(id, new_data);
-				weight.saturating_add(T::DbWeight::get().writes(1));
+				weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
 			}
 
 			// check and migrate `RemoteLockedFungibles` - 1. step - just data
 			let remote_locked_fungibles_to_migrate =
 				RemoteLockedFungibles::<T>::iter().filter_map(|(id, data)| {
-					weight.saturating_add(T::DbWeight::get().reads(1));
 					match data.try_migrate(required_xcm_version) {
 						Ok(Some(new_data)) => Some((id, new_data)),
 						Ok(None) => None,
@@ -309,7 +309,7 @@ pub mod data {
 					"Migrating `RemoteLockedFungibles` data"
 				);
 				RemoteLockedFungibles::<T>::insert(id, new_data);
-				weight.saturating_add(T::DbWeight::get().writes(1));
+				weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
 			}
 
 			// check and migrate `RemoteLockedFungibles` - 2. step - key
@@ -335,7 +335,7 @@ pub mod data {
 					}
 				});
 			for (old_key, new_key) in remote_locked_fungibles_keys_to_migrate {
-				weight.saturating_add(T::DbWeight::get().reads(1));
+				weight.saturating_accrue(T::DbWeight::get().reads(1));
 				// make sure, that we don't override accidentally other data
 				if RemoteLockedFungibles::<T>::get(&new_key).is_some() {
 					tracing::error!(
@@ -366,12 +366,12 @@ pub mod data {
 					_,
 					_,
 				>(&old_key, &new_key);
-				weight.saturating_add(T::DbWeight::get().writes(1));
+				weight.saturating_accrue(T::DbWeight::get().writes(1));
 			}
 
 			// check and migrate `AuthorizedAliases`
 			let aliases_to_migrate = AuthorizedAliases::<T>::iter().filter_map(|(id, data)| {
-				weight.saturating_add(T::DbWeight::get().reads(1));
+				weight.saturating_accrue(T::DbWeight::get().reads(1));
 				match (&id, data, PhantomData::<T>).try_migrate(required_xcm_version) {
 					Ok(Some((new_id, new_data))) => Some((id, new_id, new_data)),
 					Ok(None) => None,
@@ -399,7 +399,7 @@ pub mod data {
 				count = count + 1;
 			}
 			// two writes per key, one to remove old entry, one to write new entry
-			weight.saturating_add(T::DbWeight::get().writes(count * 2));
+			weight.saturating_accrue(T::DbWeight::get().writes(count * 2));
 		}
 	}
 }
@@ -420,7 +420,7 @@ pub mod v1 {
 
 			if StorageVersion::get::<Pallet<T>>() != 0 {
 				tracing::warn!("skipping v1, should be removed");
-				return weight
+				return weight;
 			}
 
 			weight.saturating_accrue(T::DbWeight::get().writes(1));
@@ -450,6 +450,123 @@ pub mod v1 {
 		0,
 		1,
 		VersionUncheckedMigrateToV1<T>,
+		crate::pallet::Pallet<T>,
+		<T as frame_system::Config>::DbWeight,
+	>;
+}
+
+pub mod v2 {
+	//! Trapped assets are held by the trap account, see [`Config::TrapAccountLocation`].
+	//!
+	//! Before this version, trapped fungibles stayed counted in total issuance without being in
+	//! any balance (sum of balances < total issuance) and claims minted them back. Those traps
+	//! cannot be moved into the trap account, since only the hash of each `(origin, assets)` pair
+	//! is recorded. They stay where they are, without needing a migration:
+	//! [`crate::LegacyAssetTraps`] uses the `AssetTraps` storage prefix they were recorded under,
+	//! and new traps are recorded in [`crate::HeldAssetTraps`] and
+	//! [`crate::HeldNonFungibleAssetTraps`]. Legacy traps stay claimable the old way.
+
+	use super::*;
+	#[cfg(feature = "try-runtime")]
+	#[allow(deprecated)]
+	use crate::{BalanceOf, HeldAssetTraps, HeldNonFungibleAssetTraps, LegacyAssetTraps};
+	#[cfg(feature = "try-runtime")]
+	use alloc::vec::Vec;
+	use frame_support::traits::Currency;
+	#[cfg(feature = "try-runtime")]
+	use sp_core::H256;
+	#[cfg(feature = "try-runtime")]
+	use sp_runtime::traits::Saturating;
+
+	const LOG_TARGET: &str = "runtime::xcm::pallet-xcm::migration::v2";
+
+	/// Sets the trap account up.
+	///
+	/// The trap account is topped up to the native existential deposit, so that amounts of any
+	/// size can be trapped and claimed without dusting. This is minted and is the only change to
+	/// total issuance this migration makes.
+	///
+	/// The existing asset traps are already in [`crate::LegacyAssetTraps`], which uses the storage
+	/// prefix they were recorded under, so this migration doesn't touch them and its cost doesn't
+	/// depend on how many there are.
+	///
+	/// Use [`MigrateToV2`], which only runs this on storage version 1.
+	pub struct VersionUncheckedMigrateToV2<T>(PhantomData<T>);
+	impl<T: Config> UncheckedOnRuntimeUpgrade for VersionUncheckedMigrateToV2<T> {
+		fn on_runtime_upgrade() -> Weight {
+			let mut weight = T::DbWeight::get().reads(1);
+
+			let Some(trap_account) = Pallet::<T>::trap_account() else {
+				tracing::error!(
+					target: LOG_TARGET,
+					"`TrapAccountLocation` does not convert to an account, trap account not funded",
+				);
+				return weight;
+			};
+			let ed = T::Currency::minimum_balance();
+			let free = T::Currency::free_balance(&trap_account);
+			weight.saturating_accrue(T::DbWeight::get().reads(1));
+			if free < ed {
+				tracing::info!(
+					target: LOG_TARGET,
+					?trap_account,
+					"Funding the trap account with the existential deposit",
+				);
+				// Dropping the imbalance adds the minted amount to total issuance.
+				let _ = T::Currency::deposit_creating(&trap_account, ed - free);
+				weight.saturating_accrue(T::DbWeight::get().writes(2));
+			}
+			weight
+		}
+
+		#[cfg(feature = "try-runtime")]
+		#[allow(deprecated)]
+		fn pre_upgrade() -> Result<Vec<u8>, sp_runtime::TryRuntimeError> {
+			let trap_account = Pallet::<T>::trap_account()
+				.ok_or("`TrapAccountLocation` does not convert to an account")?;
+			ensure!(
+				HeldAssetTraps::<T>::iter_keys().next().is_none() &&
+					HeldNonFungibleAssetTraps::<T>::iter_keys().next().is_none(),
+				"held asset traps exist before the upgrade"
+			);
+			let mut legacy: Vec<(H256, u32)> = LegacyAssetTraps::<T>::iter().collect();
+			legacy.sort();
+			let state: (BalanceOf<T>, BalanceOf<T>, Vec<(H256, u32)>) =
+				(T::Currency::total_issuance(), T::Currency::free_balance(&trap_account), legacy);
+			Ok(state.encode())
+		}
+
+		#[cfg(feature = "try-runtime")]
+		#[allow(deprecated)]
+		fn post_upgrade(state: Vec<u8>) -> Result<(), sp_runtime::TryRuntimeError> {
+			let (issuance_before, free_before, legacy_before): (
+				BalanceOf<T>,
+				BalanceOf<T>,
+				Vec<(H256, u32)>,
+			) = Decode::decode(&mut &state[..]).map_err(|_| "cannot decode pre-upgrade state")?;
+			let mut legacy: Vec<(H256, u32)> = LegacyAssetTraps::<T>::iter().collect();
+			legacy.sort();
+			ensure!(legacy == legacy_before, "`LegacyAssetTraps` changed during the upgrade");
+			ensure!(
+				HeldAssetTraps::<T>::iter_keys().next().is_none() &&
+					HeldNonFungibleAssetTraps::<T>::iter_keys().next().is_none(),
+				"held asset traps exist after the upgrade"
+			);
+			Pallet::<T>::try_state_trap_account()?;
+			let topped_up = T::Currency::minimum_balance().saturating_sub(free_before);
+			ensure!(
+				T::Currency::total_issuance() == issuance_before.saturating_add(topped_up),
+				"total issuance changed by more than the existential deposit top-up"
+			);
+			Ok(())
+		}
+	}
+
+	/// Version checked migration to v2, see [`VersionUncheckedMigrateToV2`].
+	pub type MigrateToV2<T> = frame_support::migrations::VersionedMigration<
+		1,
+		2,
+		VersionUncheckedMigrateToV2<T>,
 		crate::pallet::Pallet<T>,
 		<T as frame_system::Config>::DbWeight,
 	>;

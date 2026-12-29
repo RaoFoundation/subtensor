@@ -2999,6 +2999,7 @@ fn amm_fees_follow_the_sealing_author_across_immediate_rotations() {
 
         let initialize = |number: u32| {
             let slot = u64::from(number);
+            System::set_block_number(number.saturating_sub(1));
             System::initialize(
                 &number,
                 &Default::default(),

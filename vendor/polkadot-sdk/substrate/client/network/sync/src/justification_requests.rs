@@ -89,7 +89,7 @@ pub(crate) struct ExtraRequests<B: BlockT> {
 	/// previous requests without response
 	failed_requests: HashMap<ExtraRequest<B>, Vec<(PeerId, Instant)>>,
 	/// successful requests
-	importing_requests: HashSet<ExtraRequest<B>>,
+	importing_requests: HashMap<ExtraRequest<B>, PeerId>,
 	/// requests for already-finalized historical blocks (e.g. recovered missing boundary
 	/// justifications) that must survive advancing finality until the proof is stored.
 	historical_requests: HashSet<ExtraRequest<B>>,
@@ -109,7 +109,7 @@ impl<B: BlockT> ExtraRequests<B> {
 			pending_requests: VecDeque::new(),
 			active_requests: HashMap::new(),
 			failed_requests: HashMap::new(),
-			importing_requests: HashSet::new(),
+			importing_requests: HashMap::new(),
 			historical_requests: HashSet::new(),
 			request_type_name,
 			metrics: metrics_registry.and_then(|registry| {
@@ -142,7 +142,7 @@ impl<B: BlockT> ExtraRequests<B> {
 
 	/// Returns an iterator-like struct that yields peers which extra
 	/// requests can be sent to.
-	pub(crate) fn matcher(&mut self) -> Matcher<B> {
+	pub(crate) fn matcher(&mut self) -> Matcher<'_, B> {
 		Matcher::new(self)
 	}
 
@@ -176,7 +176,7 @@ impl<B: BlockT> ExtraRequests<B> {
 	/// advancing finality until the justification is successfully imported.
 	pub(crate) fn schedule_historical(&mut self, request: ExtraRequest<B>) {
 		if self.historical_requests.insert(request) &&
-			!self.importing_requests.contains(&request) &&
+			!self.importing_requests.contains_key(&request) &&
 			!self.active_requests.values().any(|active| active == &request) &&
 			!self.pending_requests.contains(&request)
 		{
@@ -187,8 +187,8 @@ impl<B: BlockT> ExtraRequests<B> {
 		}
 	}
 
-	/// Retry any pending request if a peer disconnected.
-	pub(crate) fn peer_disconnected(&mut self, who: &PeerId) {
+	/// Requeue a canceled request without recording a failure against the peer.
+	pub(crate) fn cancel_request(&mut self, who: &PeerId) {
 		if let Some(request) = self.active_requests.remove(who) {
 			self.pending_requests.push_front(request);
 			if let Some(metrics) = &self.metrics {
@@ -218,12 +218,12 @@ impl<B: BlockT> ExtraRequests<B> {
 					self.request_type_name, who, request,
 				);
 
-				if self.importing_requests.insert(request) {
+				if self.importing_requests.insert(request, who).is_none() {
 					if let Some(metrics) = &self.metrics {
 						metrics.importing.inc();
 					}
 				}
-				return Some((who, request.0, request.1, r))
+				return Some((who, request.0, request.1, r));
 			} else {
 				trace!(target: LOG_TARGET,
 					"Empty {} response from {:?} for {:?}",
@@ -258,7 +258,7 @@ impl<B: BlockT> ExtraRequests<B> {
 		let request = (*best_finalized_hash, best_finalized_number);
 
 		if self.try_finalize_root::<()>(request, Ok(request), false) {
-			return Ok(())
+			return Ok(());
 		}
 
 		if best_finalized_number > self.best_seen_finalized_number {
@@ -306,9 +306,9 @@ impl<B: BlockT> ExtraRequests<B> {
 		result: Result<ExtraRequest<B>, E>,
 		reschedule_on_failure: bool,
 	) -> bool {
-		if !self.importing_requests.remove(&request) {
-			return false
-		}
+		let Some(importer) = self.importing_requests.remove(&request) else {
+			return false;
+		};
 		if let Some(metrics) = &self.metrics {
 			metrics.importing.dec();
 		}
@@ -326,8 +326,15 @@ impl<B: BlockT> ExtraRequests<B> {
 				},
 				Err(_) =>
 					if reschedule_on_failure {
+						self.failed_requests
+							.entry(request)
+							.or_default()
+							.push((importer, Instant::now()));
 						self.pending_requests.push_front(request);
 						if let Some(metrics) = &self.metrics {
+							metrics
+								.failed
+								.set(self.failed_requests.len().try_into().unwrap_or(u64::MAX));
 							metrics.pending.inc();
 						}
 					},
@@ -339,12 +346,19 @@ impl<B: BlockT> ExtraRequests<B> {
 			Ok(req) => (req.0, req.1),
 			Err(_) => {
 				if reschedule_on_failure {
+					self.failed_requests
+						.entry(request)
+						.or_default()
+						.push((importer, Instant::now()));
 					self.pending_requests.push_front(request);
 					if let Some(metrics) = &self.metrics {
+						metrics
+							.failed
+							.set(self.failed_requests.len().try_into().unwrap_or(u64::MAX));
 						metrics.pending.inc();
 					}
 				}
-				return true
+				return true;
 			},
 		};
 
@@ -353,7 +367,7 @@ impl<B: BlockT> ExtraRequests<B> {
 				"‼️ Imported {:?} {:?} which isn't a root in the tree: {:?}",
 				finalized_hash, finalized_number, self.tree.roots().collect::<Vec<_>>()
 			);
-			return true
+			return true;
 		}
 
 		let historical = &self.historical_requests;
@@ -417,7 +431,7 @@ impl<'a, B: BlockT> Matcher<'a, B> {
 		peers: &HashMap<PeerId, PeerSync<B>>,
 	) -> Option<(PeerId, ExtraRequest<B>)> {
 		if self.remaining == 0 {
-			return None
+			return None;
 		}
 
 		// clean up previously failed requests so we can retry again
@@ -441,11 +455,11 @@ impl<'a, B: BlockT> Matcher<'a, B> {
 				// only ask peers that have synced at least up to the block number that we're asking
 				// the extra for
 				if sync.best_number < request.1 {
-					continue
+					continue;
 				}
 				// don't request to any peers that already have pending requests
 				if self.extras.active_requests.contains_key(peer) {
-					continue
+					continue;
 				}
 				// only ask if the same request has not failed for this peer before
 				if self
@@ -455,7 +469,7 @@ impl<'a, B: BlockT> Matcher<'a, B> {
 					.map(|rr| rr.iter().any(|i| &i.0 == peer))
 					.unwrap_or(false)
 				{
-					continue
+					continue;
 				}
 				self.extras.active_requests.insert(*peer, request);
 				if let Some(metrics) = &self.extras.metrics {
@@ -467,7 +481,7 @@ impl<'a, B: BlockT> Matcher<'a, B> {
 					self.extras.request_type_name, peer, request,
 				);
 
-				return Some((*peer, request))
+				return Some((*peer, request));
 			}
 
 			self.extras.pending_requests.push_back(request);
@@ -477,7 +491,7 @@ impl<'a, B: BlockT> Matcher<'a, B> {
 			self.remaining -= 1;
 
 			if self.remaining == 0 {
-				break
+				break;
 			}
 		}
 
@@ -562,7 +576,7 @@ mod tests {
 				requests.active_requests.values().cloned().collect::<HashSet<_>>();
 
 			for peer in &active_peers {
-				requests.peer_disconnected(peer)
+				requests.cancel_request(peer)
 			}
 
 			assert!(requests.active_requests.is_empty());
@@ -615,6 +629,39 @@ mod tests {
 	}
 
 	#[test]
+	fn failed_import_is_retried_with_another_peer() {
+		let mut requests = ExtraRequests::<Block>::new("test", None);
+		let peers = (0..2)
+			.map(|_| {
+				let peer_id = PeerId::random();
+				let sync = PeerSync {
+					peer_id,
+					common_number: 0,
+					best_hash: Hash::random(),
+					best_number: 1,
+					state: PeerSyncState::Available,
+				};
+				(peer_id, sync)
+			})
+			.collect::<HashMap<_, _>>();
+		let request = (Hash::random(), 1);
+		requests.schedule(request, |a, b| Ok(a[0] >= b[0]));
+
+		let (first, _) = requests.matcher().next(&peers).unwrap();
+		assert!(requests.on_response(first, Some(())).is_some());
+		assert!(requests.try_finalize_root::<()>(request, Err(()), true));
+
+		let (second, r) = requests.matcher().next(&peers).unwrap();
+		assert_eq!(r, request);
+		assert_ne!(first, second);
+		assert!(requests.on_response(second, Some(())).is_some());
+		assert!(requests.try_finalize_root::<()>(request, Err(()), true));
+
+		assert!(requests.matcher().next(&peers).is_none());
+		assert_eq!(requests.pending_requests().collect::<Vec<_>>(), vec![&request]);
+	}
+
+	#[test]
 	fn request_is_rescheduled_when_earlier_block_is_finalized() {
 		sp_tracing::try_init_simple();
 
@@ -637,7 +684,7 @@ mod tests {
 		finality_proofs.schedule((hash6, 6), is_descendent_of);
 
 		// receive finality proof for #5
-		finality_proofs.importing_requests.insert((hash6, 6));
+		finality_proofs.importing_requests.insert((hash6, 6), PeerId::random());
 		finality_proofs.on_block_finalized(&hash5, 5, is_descendent_of).unwrap();
 		finality_proofs.try_finalize_root::<()>((hash6, 6), Ok((hash5, 5)), true);
 
@@ -645,7 +692,7 @@ mod tests {
 		assert_eq!(finality_proofs.pending_requests.iter().collect::<Vec<_>>(), vec![&(hash6, 6)]);
 
 		// receive finality proof for #7
-		finality_proofs.importing_requests.insert((hash6, 6));
+		finality_proofs.importing_requests.insert((hash6, 6), PeerId::random());
 		finality_proofs.on_block_finalized(&hash6, 6, is_descendent_of).unwrap();
 		finality_proofs.on_block_finalized(&hash7, 7, is_descendent_of).unwrap();
 		finality_proofs.try_finalize_root::<()>((hash6, 6), Ok((hash7, 7)), true);
@@ -672,7 +719,7 @@ mod tests {
 		finality_proofs.schedule((hash4, 4), is_descendent_of);
 
 		// receive finality notification for #5 (missing notification for #4!!!)
-		finality_proofs.importing_requests.insert((hash4, 5));
+		finality_proofs.importing_requests.insert((hash4, 5), PeerId::random());
 		finality_proofs.on_block_finalized(&hash5, 5, is_descendent_of).unwrap();
 		assert_eq!(finality_proofs.tree.roots().count(), 0);
 	}
@@ -693,8 +740,10 @@ mod tests {
 		requests.on_block_finalized(&hash7, 7, is_descendent_of).unwrap();
 		assert_eq!(requests.pending_requests().collect::<Vec<_>>(), vec![&(hash5, 5)]);
 
-		// Peer serves the justification; import failure reschedules, import success clears it.
+		// Peer serves the justification; import failure records that peer as failed and retries
+		// with another peer, while import success clears the historical request.
 		let peer = PeerId::random();
+		let peer2 = PeerId::random();
 		let mut peers = HashMap::new();
 		peers.insert(
 			peer,
@@ -715,9 +764,20 @@ mod tests {
 		assert!(requests.on_response(peer, Some(vec![1u8])).is_some());
 		assert!(requests.try_finalize_root((hash5, 5), Err::<_, ()>(()), true));
 		assert_eq!(requests.pending_requests().collect::<Vec<_>>(), vec![&(hash5, 5)]);
-
-		assert_eq!(requests.matcher().next(&peers), Some((peer, (hash5, 5))));
-		assert!(requests.on_response(peer, Some(vec![2u8])).is_some());
+		// Failed importer is skipped until backoff expires; another peer is tried instead.
+		assert_eq!(requests.matcher().next(&peers), None);
+		peers.insert(
+			peer2,
+			PeerSync {
+				peer_id: peer2,
+				common_number: 7,
+				best_hash: hash7,
+				best_number: 7,
+				state: PeerSyncState::Available,
+			},
+		);
+		assert_eq!(requests.matcher().next(&peers), Some((peer2, (hash5, 5))));
+		assert!(requests.on_response(peer2, Some(vec![2u8])).is_some());
 		assert!(requests.try_finalize_root((hash5, 5), Ok::<_, ()>((hash5, 5)), true));
 		assert_eq!(requests.pending_requests().count(), 0);
 		assert_eq!(requests.active_requests().count(), 0);

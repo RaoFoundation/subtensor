@@ -487,7 +487,10 @@ fn dissolve_two_stakers_pro_rata_distribution() {
             rem.sort_by_key(|&(_c, r)| core::cmp::Reverse(r));
             let leftover = pot - distributed;
             for _ in 0..leftover as usize {
-                distributed += 1;
+                #[allow(unused_assignments)]
+                {
+                    distributed += 1;
+                }
             }
         }
         // Recompute exact expected shares using the same logic

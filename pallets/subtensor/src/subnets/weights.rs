@@ -1633,6 +1633,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Returns true if the uids and weights correspond to a self weight on the uid.
+    #[allow(clippy::needless_bool)]
     pub fn is_self_weight(uid: u16, uids: &[u16], weights: &[u16]) -> bool {
         if weights.len() != 1 {
             return false;

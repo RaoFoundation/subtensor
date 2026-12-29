@@ -70,7 +70,7 @@ impl<B: BlockT, C> EthConfig<B, C> for () {
 }
 
 /// Eth API implementation.
-pub struct Eth<B: BlockT, C, P, CT, BE, CIDP, EC> {
+pub struct Eth<B: BlockT, C, P: ?Sized, CT, BE, CIDP, EC> {
 	pool: Arc<P>,
 	graph: Arc<P>,
 	client: Arc<C>,
@@ -93,7 +93,7 @@ pub struct Eth<B: BlockT, C, P, CT, BE, CIDP, EC> {
 	_marker: PhantomData<(BE, EC)>,
 }
 
-impl<B, C, P, CT, BE, CIDP, EC> Eth<B, C, P, CT, BE, CIDP, EC>
+impl<B, C, P: ?Sized, CT, BE, CIDP, EC> Eth<B, C, P, CT, BE, CIDP, EC>
 where
 	B: BlockT,
 	C: ProvideRuntimeApi<B>,
@@ -245,7 +245,7 @@ where
 	}
 }
 
-impl<B, C, P, CT, BE, CIDP, EC> Eth<B, C, P, CT, BE, CIDP, EC>
+impl<B, C, P: ?Sized, CT, BE, CIDP, EC> Eth<B, C, P, CT, BE, CIDP, EC>
 where
 	B: BlockT,
 	EC: EthConfig<B, C>,
@@ -294,7 +294,7 @@ where
 }
 
 #[async_trait]
-impl<B, C, P, CT, BE, CIDP, EC> EthApiServer for Eth<B, C, P, CT, BE, CIDP, EC>
+impl<B, C, P: ?Sized, CT, BE, CIDP, EC> EthApiServer for Eth<B, C, P, CT, BE, CIDP, EC>
 where
 	B: BlockT,
 	C: CallApiAt<B> + ProvideRuntimeApi<B>,

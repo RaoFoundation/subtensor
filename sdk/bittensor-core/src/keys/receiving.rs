@@ -356,7 +356,7 @@ mod tests {
         ] {
             assert!(decode_hashed_receiving_address(&invalid).is_err());
         }
-        for replacement in [b' ', b'\n', b'=', b'+', b'/'] {
+        for replacement in *b" \n=+/" {
             let mut invalid = address.as_bytes().to_vec();
             invalid[20] = replacement;
             assert!(

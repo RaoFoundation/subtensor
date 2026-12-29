@@ -454,7 +454,7 @@ fn parse_slice(data: &[u8], from: usize, to: usize) -> Result<&[u8], PrecompileF
     } else {
         log::error!(
             "fail to get slice from data, {:?}, from {}, to {}",
-            &data,
+            data,
             from,
             to
         );

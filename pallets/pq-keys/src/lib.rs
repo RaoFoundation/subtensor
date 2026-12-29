@@ -1,5 +1,7 @@
 //! Bind an existing account to an ML-DSA-65 or SLH-DSA-SHAKE-128s key without moving account state.
 #![cfg_attr(not(feature = "std"), no_std)]
+// polkadot-stable2612 deprecates ValidateUnsigned (removal after April 2027).
+#![allow(deprecated, clippy::let_unit_value)]
 
 extern crate alloc;
 

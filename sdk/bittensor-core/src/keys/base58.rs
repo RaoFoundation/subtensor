@@ -41,7 +41,7 @@ pub fn base58_encode(input: &[u8]) -> String {
         }
         limbs.push(limb);
     }
-    for chunk in bytes[head..].chunks_exact(4) {
+    for chunk in bytes[head..].as_chunks::<4>().0 {
         limbs.push(u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
     }
 

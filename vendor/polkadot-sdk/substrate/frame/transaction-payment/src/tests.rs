@@ -282,7 +282,7 @@ fn query_info_and_fee_details_works() {
 	let call = RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 2, value: 69 });
 	let origin = 111111;
 	let extra = ();
-	let xt = UncheckedExtrinsic::new_signed(call.clone(), origin, (), extra);
+	let xt = UncheckedExtrinsic::<_, _, _, _>::new_signed(call.clone(), origin, (), extra);
 	let info = xt.get_dispatch_info();
 	let ext = xt.encode();
 	let len = ext.len() as u32;
@@ -422,6 +422,39 @@ fn compute_fee_works_without_multiplier() {
 				pays_fee: Pays::Yes,
 			};
 			assert_eq!(Pallet::<Runtime>::compute_fee(0, &dispatch_info, 0), 1100);
+		});
+}
+
+#[test]
+fn base_fee_is_charged_for_the_length() {
+	ExtBuilder::default()
+		.base_weight(Weight::from_parts(100, 0))
+		.byte_fee(10)
+		.balance_factor(0)
+		.build()
+		.execute_with(|| {
+			DecodeRefTimePerByte::set(3);
+			let dispatch_info = DispatchInfo {
+				call_weight: Weight::from_parts(1000, 0),
+				extension_weight: Weight::zero(),
+				class: DispatchClass::Normal,
+				pays_fee: Pays::Yes,
+			};
+
+			// No length: the base fee is the fee of the base weight.
+			assert_eq!(Pallet::<Runtime>::compute_fee(0, &dispatch_info, 0), 1100);
+
+			// 42 bytes add 3 each to the base weight.
+			let inclusion_fee = Pallet::<Runtime>::compute_fee_details(42, &dispatch_info, 0)
+				.inclusion_fee
+				.unwrap();
+			assert_eq!(inclusion_fee.base_fee, 100 + 3 * 42);
+			assert_eq!(inclusion_fee.len_fee, 420);
+			assert_eq!(inclusion_fee.adjusted_weight_fee, 1000);
+
+			// The multiplier applies to the weight fee only.
+			NextFeeMultiplier::<Runtime>::put(Multiplier::saturating_from_rational(3, 2));
+			assert_eq!(Pallet::<Runtime>::compute_fee(42, &dispatch_info, 0), 226 + 420 + 1500);
 		});
 }
 

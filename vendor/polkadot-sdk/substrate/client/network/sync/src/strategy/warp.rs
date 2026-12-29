@@ -18,7 +18,6 @@
 
 //! Warp syncing strategy. Bootstraps chain by downloading warp proofs and state.
 
-pub use sp_consensus_grandpa::{AuthorityList, SetId};
 
 use crate::{
 	block_relay_protocol::{BlockDownloader, BlockResponseError},
@@ -40,8 +39,8 @@ use sc_network_common::sync::message::{
 use sc_network_types::PeerId;
 use sp_blockchain::HeaderBackend;
 use sp_runtime::{
-	traits::{Block as BlockT, Header, NumberFor, Zero},
-	Justifications, SaturatedConversion,
+	traits::{Block as BlockT, Hash as HashT, HashingFor, Header, NumberFor, Zero},
+	Justifications, SaturatedConversion, StateVersion,
 };
 use std::{any::Any, collections::HashMap, fmt, sync::Arc};
 
@@ -58,12 +57,25 @@ pub struct WarpProofRequest<B: BlockT> {
 	pub begin: B::Hash,
 }
 
+/// Verifier for warp sync proofs. Each verifier operates in a specific context.
+pub trait Verifier<Block: BlockT>: Send + Sync {
+	/// Verify a warp sync proof.
+	fn verify(
+		&mut self,
+		proof: &EncodedProof,
+	) -> Result<VerificationResult<Block>, Box<dyn std::error::Error + Send + Sync>>;
+	/// Hash to be used as the starting point for the next proof request.
+	fn next_proof_context(&self) -> Block::Hash;
+	/// Get status text for progress reporting
+	fn status(&self) -> Option<String>;
+}
+
 /// Proof verification result.
 pub enum VerificationResult<Block: BlockT> {
 	/// Proof is valid, but the target was not reached.
-	Partial(SetId, AuthorityList, Block::Hash),
+	Partial(Vec<(Block::Header, Justifications)>),
 	/// Target finality is proved.
-	Complete(SetId, AuthorityList, Block::Header),
+	Complete(Block::Header, Vec<(Block::Header, Justifications)>),
 }
 
 /// Warp sync backend. Handles retrieving and verifying warp sync proofs.
@@ -74,16 +86,13 @@ pub trait WarpSyncProvider<Block: BlockT>: Send + Sync {
 		&self,
 		start: Block::Hash,
 	) -> Result<EncodedProof, Box<dyn std::error::Error + Send + Sync>>;
-	/// Verify warp proof against current set of authorities.
-	fn verify(
-		&self,
-		proof: &EncodedProof,
-		set_id: SetId,
-		authorities: AuthorityList,
-	) -> Result<VerificationResult<Block>, Box<dyn std::error::Error + Send + Sync>>;
-	/// Get current list of authorities. This is supposed to be genesis authorities when starting
-	/// sync.
-	fn current_authorities(&self) -> AuthorityList;
+	/// Create a verifier for warp sync proofs.
+	fn create_verifier(&self) -> Box<dyn Verifier<Block>>;
+	/// Whether a state sync recorded by an earlier warp proof may be resumed under the
+	/// checkpoint and authority configuration this provider verifies with now.
+	fn resumed_download_matches_trust_config(&self) -> bool {
+		true
+	}
 }
 
 mod rep {
@@ -113,7 +122,7 @@ mod rep {
 pub enum WarpSyncPhase<Block: BlockT> {
 	/// Waiting for peers to connect.
 	AwaitingPeers { required_peers: usize },
-	/// Downloading and verifying grandpa warp proofs.
+	/// Downloading and verifying warp proofs.
 	DownloadingWarpProofs,
 	/// Downloading target block.
 	DownloadingTargetBlock,
@@ -130,8 +139,9 @@ pub enum WarpSyncPhase<Block: BlockT> {
 impl<Block: BlockT> fmt::Display for WarpSyncPhase<Block> {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
 		match self {
-			Self::AwaitingPeers { required_peers } =>
-				write!(f, "Waiting for {required_peers} peers to be connected"),
+			Self::AwaitingPeers { required_peers } => {
+				write!(f, "Waiting for {required_peers} peers to be connected")
+			},
 			Self::DownloadingWarpProofs => write!(f, "Downloading finality proofs"),
 			Self::DownloadingTargetBlock => write!(f, "Downloading target block"),
 			Self::DownloadingState => write!(f, "Downloading state"),
@@ -149,6 +159,8 @@ pub struct WarpSyncProgress<Block: BlockT> {
 	pub phase: WarpSyncPhase<Block>,
 	/// Total bytes downloaded so far.
 	pub total_bytes: u64,
+	/// Optional status text from the verifier.
+	pub status: Option<String>,
 }
 
 /// Warp sync configuration as accepted by [`WarpSync`].
@@ -166,12 +178,7 @@ enum Phase<B: BlockT> {
 	/// Waiting for enough peers to connect.
 	WaitingForPeers { warp_sync_provider: Arc<dyn WarpSyncProvider<B>> },
 	/// Downloading warp proofs.
-	WarpProof {
-		set_id: SetId,
-		authorities: AuthorityList,
-		last_hash: B::Hash,
-		warp_sync_provider: Arc<dyn WarpSyncProvider<B>>,
-	},
+	WarpProof { verifier: Box<dyn Verifier<B>> },
 	/// Downloading target block.
 	TargetBlock(B::Header),
 	/// Warp sync is complete.
@@ -202,9 +209,8 @@ pub struct WarpSyncResult<B: BlockT> {
 }
 
 /// Warp sync state machine. Accumulates warp proofs and state.
-pub struct WarpSync<B: BlockT, Client> {
+pub struct WarpSync<B: BlockT> {
 	phase: Phase<B>,
-	client: Arc<Client>,
 	total_proof_bytes: u64,
 	total_state_bytes: u64,
 	peers: HashMap<PeerId, Peer<B>>,
@@ -217,10 +223,9 @@ pub struct WarpSync<B: BlockT, Client> {
 	min_peers_to_start_warp_sync: usize,
 }
 
-impl<B, Client> WarpSync<B, Client>
+impl<B> WarpSync<B>
 where
 	B: BlockT,
-	Client: HeaderBackend<B> + 'static,
 {
 	/// Strategy key used by warp sync.
 	pub const STRATEGY_KEY: StrategyKey = StrategyKey::new("Warp");
@@ -228,13 +233,16 @@ where
 	/// Create a new instance. When passing a warp sync provider we will be checking for proof and
 	/// authorities. Alternatively we can pass a target block when we want to skip downloading
 	/// proofs, in this case we will continue polling until the target block is known.
-	pub fn new(
+	pub fn new<Client>(
 		client: Arc<Client>,
 		warp_sync_config: WarpSyncConfig<B>,
 		protocol_name: Option<ProtocolName>,
 		block_downloader: Arc<dyn BlockDownloader<B>>,
 		min_peers_to_start_warp_sync: Option<usize>,
-	) -> Self {
+	) -> Self
+	where
+		Client: HeaderBackend<B> + 'static,
+	{
 		let min_peers_to_start_warp_sync =
 			min_peers_to_start_warp_sync.unwrap_or(MIN_PEERS_TO_START_WARP_SYNC);
 		if client.info().finalized_state.is_some() {
@@ -243,7 +251,6 @@ where
 				"Can't use warp sync mode with a partially synced database. Reverting to full sync mode."
 			);
 			return Self {
-				client,
 				phase: Phase::Complete,
 				total_proof_bytes: 0,
 				total_state_bytes: 0,
@@ -254,17 +261,17 @@ where
 				actions: vec![SyncingAction::Finished],
 				result: None,
 				min_peers_to_start_warp_sync,
-			}
+			};
 		}
 
 		let phase = match warp_sync_config {
-			WarpSyncConfig::WithProvider(warp_sync_provider) =>
-				Phase::WaitingForPeers { warp_sync_provider },
+			WarpSyncConfig::WithProvider(warp_sync_provider) => {
+				Phase::WaitingForPeers { warp_sync_provider }
+			},
 			WarpSyncConfig::WithTarget(target_header) => Phase::TargetBlock(target_header),
 		};
 
 		Self {
-			client,
 			phase,
 			total_proof_bytes: 0,
 			total_state_bytes: 0,
@@ -324,16 +331,12 @@ where
 		let Phase::WaitingForPeers { warp_sync_provider } = &self.phase else { return };
 
 		if self.peers.len() < self.min_peers_to_start_warp_sync {
-			return
+			return;
 		}
 
-		self.phase = Phase::WarpProof {
-			set_id: 0,
-			authorities: warp_sync_provider.current_authorities(),
-			last_hash: self.client.info().genesis_hash,
-			warp_sync_provider: Arc::clone(warp_sync_provider),
-		};
-		trace!(target: LOG_TARGET, "Started warp sync with {} peers.", self.peers.len());
+		let verifier = warp_sync_provider.create_verifier();
+		self.phase = Phase::WarpProof { verifier };
+		debug!(target: LOG_TARGET, "Started warp sync with {} peers.", self.peers.len());
 	}
 
 	pub fn on_generic_response(
@@ -394,33 +397,29 @@ where
 			peer.state = PeerState::Available;
 		}
 
-		let Phase::WarpProof { set_id, authorities, last_hash, warp_sync_provider } =
-			&mut self.phase
-		else {
+		let Phase::WarpProof { verifier } = &mut self.phase else {
 			debug!(target: LOG_TARGET, "Unexpected warp proof response");
 			self.actions
 				.push(SyncingAction::DropPeer(BadPeer(*peer_id, rep::UNEXPECTED_RESPONSE)));
-			return
+			return;
 		};
 
-		match warp_sync_provider.verify(&response, *set_id, authorities.clone()) {
+		match verifier.verify(&response) {
 			Err(e) => {
 				debug!(target: LOG_TARGET, "Bad warp proof response: {}", e);
 				self.actions
 					.push(SyncingAction::DropPeer(BadPeer(*peer_id, rep::BAD_WARP_PROOF)))
 			},
-			Ok(VerificationResult::Partial(new_set_id, new_authorities, new_last_hash)) => {
-				log::debug!(target: LOG_TARGET, "Verified partial proof, set_id={:?}", new_set_id);
-				*set_id = new_set_id;
-				*authorities = new_authorities;
-				*last_hash = new_last_hash;
+			Ok(VerificationResult::Partial(_proofs)) => {
+				// Do not pre-import detached intermediate warp-proof headers; gap sync imports
+				// them with full ancestry, canonical lookups, justifications, and authority state.
+				debug!(target: LOG_TARGET, "Verified partial proof");
 				self.total_proof_bytes += response.0.len() as u64;
 			},
-			Ok(VerificationResult::Complete(new_set_id, _, header)) => {
-				log::debug!(
+			Ok(VerificationResult::Complete(header, _proofs)) => {
+				debug!(
 					target: LOG_TARGET,
-					"Verified complete proof, set_id={:?}. Continuing with target block download: {} ({}).",
-					new_set_id,
+					"Verified complete proof. Continuing with target block download: {} ({}).",
 					header.hash(),
 					header.number(),
 				);
@@ -454,7 +453,7 @@ where
 
 		let Phase::TargetBlock(header) = &mut self.phase else {
 			debug!(target: LOG_TARGET, "Unexpected target block response from {peer_id}");
-			return Err(BadPeer(peer_id, rep::UNEXPECTED_RESPONSE))
+			return Err(BadPeer(peer_id, rep::UNEXPECTED_RESPONSE));
 		};
 
 		if blocks.is_empty() {
@@ -462,7 +461,7 @@ where
 				target: LOG_TARGET,
 				"Downloading target block failed: empty block response from {peer_id}",
 			);
-			return Err(BadPeer(peer_id, rep::NO_BLOCK))
+			return Err(BadPeer(peer_id, rep::NO_BLOCK));
 		}
 
 		if blocks.len() > 1 {
@@ -471,7 +470,7 @@ where
 				"Too many blocks ({}) in warp target block response from {peer_id}",
 				blocks.len(),
 			);
-			return Err(BadPeer(peer_id, rep::NOT_REQUESTED))
+			return Err(BadPeer(peer_id, rep::NOT_REQUESTED));
 		}
 
 		validate_blocks::<B>(&blocks, &peer_id, Some(request))?;
@@ -483,7 +482,7 @@ where
 				target: LOG_TARGET,
 				"Downloading target block failed: missing header in response from {peer_id}.",
 			);
-			return Err(BadPeer(peer_id, rep::VERIFICATION_FAIL))
+			return Err(BadPeer(peer_id, rep::VERIFICATION_FAIL));
 		};
 
 		if block_header != header {
@@ -491,15 +490,26 @@ where
 				target: LOG_TARGET,
 				"Downloading target block failed: different header in response from {peer_id}.",
 			);
-			return Err(BadPeer(peer_id, rep::VERIFICATION_FAIL))
+			return Err(BadPeer(peer_id, rep::VERIFICATION_FAIL));
 		}
 
-		if block.body.is_none() {
+		let Some(body) = &block.body else {
 			debug!(
 				target: LOG_TARGET,
 				"Downloading target block failed: missing body in response from {peer_id}.",
 			);
-			return Err(BadPeer(peer_id, rep::VERIFICATION_FAIL))
+			return Err(BadPeer(peer_id, rep::VERIFICATION_FAIL));
+		};
+
+		// The warp proof vouches for the header only. The state sync records the body next to
+		// its target, and the import of the target refuses a body that does not match.
+		if !body_matches_extrinsics_root::<B>(header, body) {
+			debug!(
+				target: LOG_TARGET,
+				"Downloading target block failed: the body in the response from {peer_id} does \
+				 not match the extrinsics root.",
+			);
+			return Err(BadPeer(peer_id, rep::VERIFICATION_FAIL));
 		}
 
 		self.result = Some(WarpSyncResult {
@@ -520,7 +530,7 @@ where
 	) -> Option<PeerId> {
 		let mut targets: Vec<_> = self.peers.values().map(|p| p.best_number).collect();
 		if targets.is_empty() {
-			return None
+			return None;
 		}
 		targets.sort();
 		let median = targets[targets.len() / 2];
@@ -533,7 +543,7 @@ where
 				self.disconnected_peers.is_peer_available(peer_id)
 			{
 				peer.state = new_state;
-				return Some(*peer_id)
+				return Some(*peer_id);
 			}
 		}
 		None
@@ -541,10 +551,10 @@ where
 
 	/// Produce warp proof request.
 	fn warp_proof_request(&mut self) -> Option<(PeerId, ProtocolName, WarpProofRequest<B>)> {
-		let Phase::WarpProof { last_hash, .. } = &self.phase else { return None };
+		let Phase::WarpProof { verifier } = &self.phase else { return None };
 
-		// Copy `last_hash` early to cut the borrowing tie.
-		let begin = *last_hash;
+		// Copy verifier context early to cut the borrowing tie.
+		let begin = verifier.next_proof_context();
 
 		if self
 			.peers
@@ -552,7 +562,7 @@ where
 			.any(|peer| matches!(peer.state, PeerState::DownloadingProofs))
 		{
 			// Only one warp proof request at a time is possible.
-			return None
+			return None;
 		}
 
 		let peer_id = self.schedule_next_peer(PeerState::DownloadingProofs, None)?;
@@ -581,7 +591,7 @@ where
 			.any(|peer| matches!(peer.state, PeerState::DownloadingTargetBlock))
 		{
 			// Only one target block request at a time is possible.
-			return None
+			return None;
 		}
 
 		// Cut the borrowing tie.
@@ -620,18 +630,22 @@ where
 					required_peers: self.min_peers_to_start_warp_sync,
 				},
 				total_bytes: self.total_proof_bytes,
+				status: None,
 			},
-			Phase::WarpProof { .. } => WarpSyncProgress {
+			Phase::WarpProof { verifier } => WarpSyncProgress {
 				phase: WarpSyncPhase::DownloadingWarpProofs,
 				total_bytes: self.total_proof_bytes,
+				status: verifier.status(),
 			},
 			Phase::TargetBlock(_) => WarpSyncProgress {
 				phase: WarpSyncPhase::DownloadingTargetBlock,
 				total_bytes: self.total_proof_bytes,
+				status: None,
 			},
 			Phase::Complete => WarpSyncProgress {
 				phase: WarpSyncPhase::Complete,
 				total_bytes: self.total_proof_bytes + self.total_state_bytes,
+				status: None,
 			},
 		}
 	}
@@ -697,7 +711,6 @@ where
 						}))
 					}
 					.boxed(),
-					remove_obsolete: false,
 				}
 			});
 		self.actions.extend(warp_proof_request);
@@ -721,9 +734,6 @@ where
 						))
 					}
 					.boxed(),
-					// Sending block request implies dropping obsolete pending response as we are
-					// not interested in it anymore.
-					remove_obsolete: true,
 				}
 			});
 		self.actions.extend(target_block_request);
@@ -738,20 +748,35 @@ where
 	}
 }
 
+/// Whether `body` hashes to the extrinsics root of `header`.
+fn body_matches_extrinsics_root<B: BlockT>(header: &B::Header, body: &[B::Extrinsic]) -> bool {
+	let extrinsics = body.iter().map(Encode::encode).collect::<Vec<_>>();
+	let expected = *header.extrinsics_root();
+
+	// The trie layout of the extrinsics root depends on the `system_version` of the runtime, which
+	// is not known before the state is downloaded, so both layouts are accepted.
+	HashingFor::<B>::ordered_trie_root(extrinsics.clone(), StateVersion::V0) == expected ||
+		HashingFor::<B>::ordered_trie_root(extrinsics, StateVersion::V1) == expected
+}
+
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
 	use super::*;
 	use crate::{mock::MockBlockDownloader, service::network::NetworkServiceProvider};
 	use sc_block_builder::BlockBuilderBuilder;
 	use sp_blockchain::{BlockStatus, Error as BlockchainError, HeaderBackend, Info};
-	use sp_consensus_grandpa::{AuthorityList, SetId};
 	use sp_core::H256;
-	use sp_runtime::traits::{Block as BlockT, Header as HeaderT, NumberFor};
+	use sp_runtime::{
+		traits::{Block as BlockT, Header as HeaderT, NumberFor},
+		ConsensusEngineId,
+	};
 	use std::{io::ErrorKind, sync::Arc};
 	use substrate_test_runtime_client::{
 		runtime::{Block, Hash},
 		BlockBuilderExt, DefaultTestClientBuilderExt, TestClientBuilder, TestClientBuilderExt,
 	};
+
+	pub const TEST_ENGINE_ID: ConsensusEngineId = *b"TEST";
 
 	mockall::mock! {
 		pub Client<B: BlockT> {}
@@ -776,13 +801,20 @@ mod test {
 				&self,
 				start: B::Hash,
 			) -> Result<EncodedProof, Box<dyn std::error::Error + Send + Sync>>;
+			fn create_verifier(&self) -> Box<dyn super::Verifier<B>>;
+		}
+	}
+
+	mockall::mock! {
+		pub Verifier<B: BlockT> {}
+
+		impl<B: BlockT> super::Verifier<B> for Verifier<B> {
 			fn verify(
-				&self,
+				&mut self,
 				proof: &EncodedProof,
-				set_id: SetId,
-				authorities: AuthorityList,
 			) -> Result<VerificationResult<B>, Box<dyn std::error::Error + Send + Sync>>;
-			fn current_authorities(&self) -> AuthorityList;
+			fn next_proof_context(&self) -> B::Hash;
+			fn status(&self) -> Option<String>;
 		}
 	}
 
@@ -925,10 +957,12 @@ mod test {
 	fn warp_sync_is_started_only_when_there_is_enough_peers() {
 		let client = mock_client_without_state();
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
+		let mut verifier = MockVerifier::<Block>::new();
+		verifier.expect_next_proof_context().returning(|| Hash::random());
+		verifier
+			.expect_verify()
+			.returning(|_| unreachable!("verify should not be called in this test"));
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync = WarpSync::new(
 			Arc::new(client),
@@ -979,10 +1013,12 @@ mod test {
 		for _ in 0..100 {
 			let client = mock_client_without_state();
 			let mut provider = MockWarpSyncProvider::<Block>::new();
-			provider
-				.expect_current_authorities()
-				.once()
-				.return_const(AuthorityList::default());
+			let mut verifier = MockVerifier::<Block>::new();
+			verifier.expect_next_proof_context().returning(|| Hash::random());
+			verifier
+				.expect_verify()
+				.returning(|_| unreachable!("verify should not be called in this test"));
+			provider.expect_create_verifier().return_once(move || Box::new(verifier));
 			let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 			let mut warp_sync = WarpSync::new(
 				Arc::new(client),
@@ -1006,10 +1042,12 @@ mod test {
 		for _ in 0..10 {
 			let client = mock_client_without_state();
 			let mut provider = MockWarpSyncProvider::<Block>::new();
-			provider
-				.expect_current_authorities()
-				.once()
-				.return_const(AuthorityList::default());
+			let mut verifier = MockVerifier::<Block>::new();
+			verifier.expect_next_proof_context().returning(|| Hash::random());
+			verifier
+				.expect_verify()
+				.returning(|_| unreachable!("verify should not be called in this test"));
+			provider.expect_create_verifier().return_once(move || Box::new(verifier));
 			let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 			let mut warp_sync = WarpSync::new(
 				Arc::new(client),
@@ -1032,10 +1070,12 @@ mod test {
 	fn backedoff_number_peer_is_not_scheduled() {
 		let client = mock_client_without_state();
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
+		let mut verifier = MockVerifier::<Block>::new();
+		verifier.expect_next_proof_context().returning(|| Hash::random());
+		verifier
+			.expect_verify()
+			.returning(|_| unreachable!("verify should not be called in this test"));
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync = WarpSync::new(
 			Arc::new(client),
@@ -1082,10 +1122,12 @@ mod test {
 	fn no_warp_proof_request_in_another_phase() {
 		let client = mock_client_without_state();
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
+		let mut verifier = MockVerifier::<Block>::new();
+		verifier.expect_next_proof_context().returning(|| Hash::random());
+		verifier
+			.expect_verify()
+			.returning(|_| unreachable!("verify should not be called in this test"));
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync = WarpSync::new(
 			Arc::new(client),
@@ -1117,10 +1159,13 @@ mod test {
 	fn warp_proof_request_starts_at_last_hash() {
 		let client = mock_client_without_state();
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
+		let mut verifier = MockVerifier::<Block>::new();
+		let known_last_hash = Hash::random();
+		verifier.expect_next_proof_context().returning(move || known_last_hash);
+		verifier
+			.expect_verify()
+			.returning(|_| unreachable!("verify should not be called in this test"));
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync = WarpSync::new(
 			Arc::new(client),
@@ -1136,16 +1181,6 @@ mod test {
 		}
 		assert!(matches!(warp_sync.phase, Phase::WarpProof { .. }));
 
-		let known_last_hash = Hash::random();
-
-		// Manually set last hash to known value.
-		match &mut warp_sync.phase {
-			Phase::WarpProof { last_hash, .. } => {
-				*last_hash = known_last_hash;
-			},
-			_ => panic!("Invalid phase."),
-		}
-
 		let (_peer_id, _protocol_name, request) = warp_sync.warp_proof_request().unwrap();
 		assert_eq!(request.begin, known_last_hash);
 	}
@@ -1154,10 +1189,12 @@ mod test {
 	fn no_parallel_warp_proof_requests() {
 		let client = mock_client_without_state();
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
+		let mut verifier = MockVerifier::<Block>::new();
+		verifier.expect_next_proof_context().returning(|| Hash::random());
+		verifier
+			.expect_verify()
+			.returning(|_| unreachable!("verify should not be called in this test"));
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync = WarpSync::new(
 			Arc::new(client),
@@ -1183,14 +1220,13 @@ mod test {
 	fn bad_warp_proof_response_drops_peer() {
 		let client = mock_client_without_state();
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
+		let mut verifier = MockVerifier::<Block>::new();
+		verifier.expect_next_proof_context().returning(|| Hash::random());
 		// Warp proof verification fails.
-		provider.expect_verify().return_once(|_proof, _set_id, _authorities| {
+		verifier.expect_verify().return_once(|_proof| {
 			Err(Box::new(std::io::Error::new(ErrorKind::Other, "test-verification-failure")))
 		});
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync = WarpSync::new(
 			Arc::new(client),
@@ -1230,55 +1266,8 @@ mod test {
 
 	#[test]
 	fn partial_warp_proof_doesnt_advance_phase() {
-		let client = mock_client_without_state();
-		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
-		// Warp proof is partial.
-		provider.expect_verify().return_once(|_proof, set_id, authorities| {
-			Ok(VerificationResult::Partial(set_id, authorities, Hash::random()))
-		});
-		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
-		let mut warp_sync = WarpSync::new(
-			Arc::new(client),
-			config,
-			Some(ProtocolName::Static("")),
-			Arc::new(MockBlockDownloader::new()),
-			None,
-		);
-
-		// Make sure we have enough peers to make a request.
-		for best_number in 1..11 {
-			warp_sync.add_peer(PeerId::random(), Hash::random(), best_number);
-		}
-		assert!(matches!(warp_sync.phase, Phase::WarpProof { .. }));
-
-		let network_provider = NetworkServiceProvider::new();
-		let network_handle = network_provider.handle();
-
-		// Consume `SendWarpProofRequest` action.
-		let actions = warp_sync.actions(&network_handle).collect::<Vec<_>>();
-		assert_eq!(actions.len(), 1);
-		let SyncingAction::StartRequest { peer_id: request_peer_id, .. } = actions[0] else {
-			panic!("Invalid action");
-		};
-
-		warp_sync.on_warp_proof_response(&request_peer_id, EncodedProof(Vec::new()));
-
-		assert!(warp_sync.actions.is_empty(), "No extra actions generated");
-		assert!(matches!(warp_sync.phase, Phase::WarpProof { .. }));
-	}
-
-	#[test]
-	fn complete_warp_proof_advances_phase() {
 		let client = Arc::new(TestClientBuilder::new().set_no_genesis().build());
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
 		let target_block = BlockBuilderBuilder::new(&*client)
 			.on_parent_block(client.chain_info().best_hash)
 			.with_parent_block_number(client.chain_info().best_number)
@@ -1288,10 +1277,20 @@ mod test {
 			.unwrap()
 			.block;
 		let target_header = target_block.header().clone();
-		// Warp proof is complete.
-		provider.expect_verify().return_once(move |_proof, set_id, authorities| {
-			Ok(VerificationResult::Complete(set_id, authorities, target_header))
+		let justifications = Justifications::new(vec![(TEST_ENGINE_ID, vec![1, 2, 3, 4, 5])]);
+		// Warp proof is partial.
+		let mut verifier = MockVerifier::<Block>::new();
+		let context = client.info().genesis_hash;
+		verifier.expect_next_proof_context().returning(move || context);
+		let header_for_verify = target_header.clone();
+		let just_for_verify = justifications.clone();
+		verifier.expect_verify().return_once(move |_proof| {
+			Ok(VerificationResult::Partial(vec![(
+				header_for_verify.clone(),
+				just_for_verify.clone(),
+			)]))
 		});
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync = WarpSync::new(
 			client,
@@ -1314,25 +1313,139 @@ mod test {
 		let actions = warp_sync.actions(&network_handle).collect::<Vec<_>>();
 		assert_eq!(actions.len(), 1);
 		let SyncingAction::StartRequest { peer_id: request_peer_id, .. } = actions[0] else {
-			panic!("Invalid action.");
+			panic!("Invalid action");
 		};
 
-		warp_sync.on_warp_proof_response(&request_peer_id, EncodedProof(Vec::new()));
+		warp_sync.on_warp_proof_response(&request_peer_id, EncodedProof(vec![1, 2, 3]));
 
-		assert!(warp_sync.actions.is_empty(), "No extra actions generated.");
-		assert!(
-			matches!(warp_sync.phase, Phase::TargetBlock(header) if header == *target_block.header())
+		// Intermediate warp-proof headers must not be pre-imported; gap sync imports them later.
+		assert!(warp_sync.actions.is_empty());
+		assert_eq!(warp_sync.total_proof_bytes, 3);
+		assert!(matches!(warp_sync.phase, Phase::WarpProof { .. }));
+	}
+
+	#[test]
+	fn complete_warp_proof_advances_phase() {
+		use crate::{pending_responses::PendingResponses, service::network::ToServiceCommand};
+		use futures::{executor::block_on, StreamExt};
+
+		// Initialize logging
+		sp_tracing::try_init_simple();
+
+		let client = Arc::new(TestClientBuilder::new().set_no_genesis().build());
+		let mut provider = MockWarpSyncProvider::<Block>::new();
+
+		// Building both blocks manually. Can't use BlockBuilderBuilder to build one block on top of
+		// another, if no genesis is set (required for warp sync to make sure finalized_state is not
+		// set)
+		let warp_synced_header = <<Block as BlockT>::Header as HeaderT>::new(
+			1,
+			Default::default(),
+			Default::default(),
+			client.chain_info().best_hash,
+			Default::default(),
 		);
+
+		// Build target_block on top of warp_synced_block
+		let target_header = <<Block as BlockT>::Header as HeaderT>::new(
+			2,
+			Default::default(),
+			Default::default(),
+			warp_synced_header.hash(),
+			Default::default(),
+		);
+		let warp_justifications = Justifications::new(vec![(TEST_ENGINE_ID, vec![1, 2, 3, 4, 5])]);
+		let target_justifications =
+			Justifications::new(vec![(TEST_ENGINE_ID, vec![6, 7, 8, 9, 10])]);
+
+		// Warp proof is complete and contains both blocks.
+		let mut verifier = MockVerifier::<Block>::new();
+		let context = client.info().genesis_hash;
+		verifier.expect_next_proof_context().returning(move || context);
+		let warp_synced_header_for_verify = warp_synced_header.clone();
+		let warp_just_for_verify = warp_justifications.clone();
+		let target_header_for_verify = target_header.clone();
+		let target_just_for_verify = target_justifications.clone();
+		verifier.expect_verify().return_once(move |_proof| {
+			Ok(VerificationResult::Complete(
+				target_header_for_verify.clone(),
+				vec![
+					(warp_synced_header_for_verify, warp_just_for_verify),
+					(target_header_for_verify, target_just_for_verify),
+				],
+			))
+		});
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
+		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
+		let mut warp_sync = WarpSync::new(
+			client,
+			config,
+			Some(ProtocolName::Static("")),
+			Arc::new(MockBlockDownloader::new()),
+			Some(1),
+		);
+
+		// One peer must serve both the proof and the subsequent target-block request.
+		let peer_id = PeerId::random();
+		warp_sync.add_peer(peer_id, Hash::random(), 10);
+		assert!(matches!(warp_sync.phase, Phase::WarpProof { .. }));
+
+		let (tx, mut rx) = sc_utils::mpsc::tracing_unbounded("warp_test", 10);
+		let network_handle = NetworkServiceHandle::new(tx);
+		let mut pending = PendingResponses::new();
+		let mut actions = warp_sync.actions(&network_handle).collect::<Vec<_>>();
+		assert_eq!(actions.len(), 1);
+		let SyncingAction::StartRequest { peer_id: request_peer_id, key, request } =
+			actions.pop().unwrap()
+		else {
+			panic!("Expected warp proof request.");
+		};
+		assert_eq!(request_peer_id, peer_id);
+		pending.insert(request_peer_id, key, request);
+		let ToServiceCommand::StartRequest(_, protocol, _, response_tx, _) =
+			block_on(rx.next()).unwrap()
+		else {
+			panic!("Expected network request.");
+		};
+		response_tx.send(Ok((Vec::new(), protocol))).unwrap();
+		let event = block_on(pending.next()).unwrap();
+		// Receiving the proof already frees this peer's request slot.
+		assert_eq!(pending.len(), 0);
+		let (response, _) = event.response.unwrap().unwrap();
+		warp_sync.on_warp_proof_response(
+			&event.peer_id,
+			EncodedProof(*response.downcast::<Vec<u8>>().unwrap()),
+		);
+
+		// Intermediate warp-proof headers (including the target's parent right after an authority
+		// rotation) must not be pre-imported; transition straight to Phase::TargetBlock.
+		assert!(warp_sync.actions.is_empty());
+		assert!(matches!(&warp_sync.phase, Phase::TargetBlock(header) if *header == target_header));
+
+		let mut actions = warp_sync.actions(&network_handle).collect::<Vec<_>>();
+		assert_eq!(actions.len(), 1);
+		let SyncingAction::StartRequest { peer_id: target_peer, key, request } =
+			actions.pop().unwrap()
+		else {
+			panic!("Expected target block request.");
+		};
+		assert_eq!(target_peer, request_peer_id);
+		// No explicit cancellation or implicit removal is needed between these requests.
+		pending.insert(target_peer, key, request);
+		assert_eq!(pending.len(), 1);
+		assert_eq!(warp_sync.actions(&network_handle).count(), 0);
 	}
 
 	#[test]
 	fn no_target_block_requests_in_another_phase() {
 		let client = mock_client_without_state();
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
+		let mut verifier = MockVerifier::<Block>::new();
+		verifier.expect_next_proof_context().returning(|| Hash::random());
+		verifier
+			.expect_verify()
+			.returning(|_| unreachable!("verify should not be called in this test"));
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync = WarpSync::new(
 			Arc::new(client),
@@ -1357,10 +1470,9 @@ mod test {
 	fn target_block_request_is_correct() {
 		let client = Arc::new(TestClientBuilder::new().set_no_genesis().build());
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
+		let mut verifier = MockVerifier::<Block>::new();
+		let header_for_ctx = client.info().genesis_hash;
+		verifier.expect_next_proof_context().returning(move || header_for_ctx);
 		let target_block = BlockBuilderBuilder::new(&*client)
 			.on_parent_block(client.chain_info().best_hash)
 			.with_parent_block_number(client.chain_info().best_number)
@@ -1371,9 +1483,11 @@ mod test {
 			.block;
 		let target_header = target_block.header().clone();
 		// Warp proof is complete.
-		provider.expect_verify().return_once(move |_proof, set_id, authorities| {
-			Ok(VerificationResult::Complete(set_id, authorities, target_header))
+		let header_for_verify = target_header.clone();
+		verifier.expect_verify().return_once(move |_proof| {
+			Ok(VerificationResult::Complete(header_for_verify, Default::default()))
 		});
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync =
 			WarpSync::new(client, config, None, Arc::new(MockBlockDownloader::new()), None);
@@ -1431,10 +1545,9 @@ mod test {
 	fn no_parallel_target_block_requests() {
 		let client = Arc::new(TestClientBuilder::new().set_no_genesis().build());
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
+		let mut verifier = MockVerifier::<Block>::new();
+		let header_for_ctx = client.info().genesis_hash;
+		verifier.expect_next_proof_context().returning(move || header_for_ctx);
 		let target_block = BlockBuilderBuilder::new(&*client)
 			.on_parent_block(client.chain_info().best_hash)
 			.with_parent_block_number(client.chain_info().best_number)
@@ -1445,9 +1558,11 @@ mod test {
 			.block;
 		let target_header = target_block.header().clone();
 		// Warp proof is complete.
-		provider.expect_verify().return_once(move |_proof, set_id, authorities| {
-			Ok(VerificationResult::Complete(set_id, authorities, target_header))
+		let header_for_verify = target_header.clone();
+		verifier.expect_verify().return_once(move |_proof| {
+			Ok(VerificationResult::Complete(header_for_verify, Default::default()))
 		});
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync =
 			WarpSync::new(client, config, None, Arc::new(MockBlockDownloader::new()), None);
@@ -1470,10 +1585,9 @@ mod test {
 	fn target_block_response_with_no_blocks_drops_peer() {
 		let client = Arc::new(TestClientBuilder::new().set_no_genesis().build());
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
+		let mut verifier = MockVerifier::<Block>::new();
+		let header_for_ctx = client.info().genesis_hash;
+		verifier.expect_next_proof_context().returning(move || header_for_ctx);
 		let target_block = BlockBuilderBuilder::new(&*client)
 			.on_parent_block(client.chain_info().best_hash)
 			.with_parent_block_number(client.chain_info().best_number)
@@ -1484,9 +1598,11 @@ mod test {
 			.block;
 		let target_header = target_block.header().clone();
 		// Warp proof is complete.
-		provider.expect_verify().return_once(move |_proof, set_id, authorities| {
-			Ok(VerificationResult::Complete(set_id, authorities, target_header))
+		let header_for_verify = target_header.clone();
+		verifier.expect_verify().return_once(move |_proof| {
+			Ok(VerificationResult::Complete(header_for_verify, Default::default()))
 		});
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync =
 			WarpSync::new(client, config, None, Arc::new(MockBlockDownloader::new()), None);
@@ -1514,10 +1630,9 @@ mod test {
 	fn target_block_response_with_extra_blocks_drops_peer() {
 		let client = Arc::new(TestClientBuilder::new().set_no_genesis().build());
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
+		let mut verifier = MockVerifier::<Block>::new();
+		let header_for_ctx = client.info().genesis_hash;
+		verifier.expect_next_proof_context().returning(move || header_for_ctx);
 		let target_block = BlockBuilderBuilder::new(&*client)
 			.on_parent_block(client.chain_info().best_hash)
 			.with_parent_block_number(client.chain_info().best_number)
@@ -1539,9 +1654,11 @@ mod test {
 
 		let target_header = target_block.header().clone();
 		// Warp proof is complete.
-		provider.expect_verify().return_once(move |_proof, set_id, authorities| {
-			Ok(VerificationResult::Complete(set_id, authorities, target_header))
+		let header_for_verify = target_header.clone();
+		verifier.expect_verify().return_once(move |_proof| {
+			Ok(VerificationResult::Complete(header_for_verify, Default::default()))
 		});
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync =
 			WarpSync::new(client, config, None, Arc::new(MockBlockDownloader::new()), None);
@@ -1562,7 +1679,6 @@ mod test {
 				hash: target_block.header().hash(),
 				header: Some(target_block.header().clone()),
 				body: Some(target_block.extrinsics().iter().cloned().collect::<Vec<_>>()),
-				indexed_body: None,
 				receipt: None,
 				message_queue: None,
 				justification: None,
@@ -1572,7 +1688,6 @@ mod test {
 				hash: extra_block.header().hash(),
 				header: Some(extra_block.header().clone()),
 				body: Some(extra_block.extrinsics().iter().cloned().collect::<Vec<_>>()),
-				indexed_body: None,
 				receipt: None,
 				message_queue: None,
 				justification: None,
@@ -1592,10 +1707,9 @@ mod test {
 
 		let client = Arc::new(TestClientBuilder::new().set_no_genesis().build());
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
+		let mut verifier = MockVerifier::<Block>::new();
+		let header_for_ctx = client.info().genesis_hash;
+		verifier.expect_next_proof_context().returning(move || header_for_ctx);
 		let target_block = BlockBuilderBuilder::new(&*client)
 			.on_parent_block(client.chain_info().best_hash)
 			.with_parent_block_number(client.chain_info().best_number)
@@ -1617,9 +1731,11 @@ mod test {
 
 		let target_header = target_block.header().clone();
 		// Warp proof is complete.
-		provider.expect_verify().return_once(move |_proof, set_id, authorities| {
-			Ok(VerificationResult::Complete(set_id, authorities, target_header))
+		let header_for_verify = target_header.clone();
+		verifier.expect_verify().return_once(move |_proof| {
+			Ok(VerificationResult::Complete(header_for_verify, Default::default()))
 		});
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync =
 			WarpSync::new(client, config, None, Arc::new(MockBlockDownloader::new()), None);
@@ -1639,7 +1755,6 @@ mod test {
 			hash: wrong_block.header().hash(),
 			header: Some(wrong_block.header().clone()),
 			body: Some(wrong_block.extrinsics().iter().cloned().collect::<Vec<_>>()),
-			indexed_body: None,
 			receipt: None,
 			message_queue: None,
 			justification: None,
@@ -1652,14 +1767,80 @@ mod test {
 		));
 	}
 
+	/// The warp proof vouches for the header of the target block, not for its body. A body that
+	/// does not hash to the extrinsics root is refused, and the target block is asked for again.
+	#[test]
+	fn target_block_response_with_wrong_body_drops_peer() {
+		sp_tracing::try_init_simple();
+
+		let client = Arc::new(TestClientBuilder::new().set_no_genesis().build());
+		let mut provider = MockWarpSyncProvider::<Block>::new();
+		let mut verifier = MockVerifier::<Block>::new();
+		let header_for_ctx = client.info().genesis_hash;
+		verifier.expect_next_proof_context().returning(move || header_for_ctx);
+		let target_block = BlockBuilderBuilder::new(&*client)
+			.on_parent_block(client.chain_info().best_hash)
+			.with_parent_block_number(client.chain_info().best_number)
+			.build()
+			.unwrap()
+			.build()
+			.unwrap()
+			.block;
+
+		let mut other_block_builder = BlockBuilderBuilder::new(&*client)
+			.on_parent_block(client.chain_info().best_hash)
+			.with_parent_block_number(client.chain_info().best_number)
+			.build()
+			.unwrap();
+		other_block_builder
+			.push_storage_change(vec![1, 2, 3], Some(vec![4, 5, 6]))
+			.unwrap();
+		let other_block = other_block_builder.build().unwrap().block;
+		assert_ne!(target_block.extrinsics(), other_block.extrinsics());
+
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
+		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
+		let mut warp_sync =
+			WarpSync::new(client, config, None, Arc::new(MockBlockDownloader::new()), None);
+
+		// Make sure we have enough peers to make a request.
+		for best_number in 1..11 {
+			warp_sync.add_peer(PeerId::random(), Hash::random(), best_number);
+		}
+
+		// Manually set `TargetBlock` phase.
+		warp_sync.phase = Phase::TargetBlock(target_block.header().clone());
+
+		let (peer_id, request) = warp_sync.target_block_request().unwrap();
+
+		// The right header with the body of another block.
+		let response = vec![BlockData::<Block> {
+			hash: target_block.header().hash(),
+			header: Some(target_block.header().clone()),
+			body: Some(other_block.extrinsics().iter().cloned().collect::<Vec<_>>()),
+			receipt: None,
+			message_queue: None,
+			justification: None,
+			justifications: None,
+		}];
+		// Peer is dropped.
+		assert!(matches!(
+			warp_sync.on_block_response_inner(peer_id, request, response),
+			Err(BadPeer(id, _rep)) if id == peer_id,
+		));
+		// Nothing is handed to the state sync, and the target block is still wanted.
+		assert!(warp_sync.result.is_none());
+		assert!(matches!(warp_sync.phase, Phase::TargetBlock(_)));
+		assert!(warp_sync.target_block_request().is_some());
+	}
+
 	#[test]
 	fn correct_target_block_response_sets_strategy_result() {
 		let client = Arc::new(TestClientBuilder::new().set_no_genesis().build());
 		let mut provider = MockWarpSyncProvider::<Block>::new();
-		provider
-			.expect_current_authorities()
-			.once()
-			.return_const(AuthorityList::default());
+		let mut verifier = MockVerifier::<Block>::new();
+		let header_for_ctx = client.info().genesis_hash;
+		verifier.expect_next_proof_context().returning(move || header_for_ctx);
 		let mut target_block_builder = BlockBuilderBuilder::new(&*client)
 			.on_parent_block(client.chain_info().best_hash)
 			.with_parent_block_number(client.chain_info().best_number)
@@ -1671,9 +1852,11 @@ mod test {
 		let target_block = target_block_builder.build().unwrap().block;
 		let target_header = target_block.header().clone();
 		// Warp proof is complete.
-		provider.expect_verify().return_once(move |_proof, set_id, authorities| {
-			Ok(VerificationResult::Complete(set_id, authorities, target_header))
+		let header_for_verify = target_header.clone();
+		verifier.expect_verify().return_once(move |_proof| {
+			Ok(VerificationResult::Complete(header_for_verify, Default::default()))
 		});
+		provider.expect_create_verifier().return_once(move || Box::new(verifier));
 		let config = WarpSyncConfig::WithProvider(Arc::new(provider));
 		let mut warp_sync =
 			WarpSync::new(client, config, None, Arc::new(MockBlockDownloader::new()), None);
@@ -1695,7 +1878,6 @@ mod test {
 			hash: target_block.header().hash(),
 			header: Some(target_block.header().clone()),
 			body: body.clone(),
-			indexed_body: None,
 			receipt: None,
 			message_queue: None,
 			justification: None,

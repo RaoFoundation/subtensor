@@ -113,15 +113,14 @@ where
 		let mut out = Vec::new();
 		let chain_info = self.inner.info();
 
-		// request justifications for all pending changes for which change blocks have already been
-		// imported
+		// Request justifications for stored effective blocks, which may be above the best block
+		// during header-only sync.
 		let pending_changes: Vec<_> =
 			self.authority_set.inner().pending_changes().cloned().collect();
 
 		for pending_change in pending_changes {
 			if pending_change.delay_kind == DelayKind::Finalized &&
-				pending_change.effective_number() > chain_info.finalized_number &&
-				pending_change.effective_number() <= chain_info.best_number
+				pending_change.effective_number() > chain_info.finalized_number
 			{
 				let effective_block_hash = if !pending_change.delay.is_zero() {
 					self.select_chain
@@ -390,10 +389,11 @@ where
 		&self,
 		header: &Block::Header,
 		hash: Block::Hash,
+		skip_state: bool,
 	) -> Result<Option<PendingChange<Block::Hash, NumberFor<Block>>>, ConsensusError> {
 		// check for forced authority set hard forks
 		if let Some(change) = self.authority_set_hard_forks.lock().get(&hash) {
-			return Ok(Some(change.clone()))
+			return Ok(Some(change.clone()));
 		}
 
 		if header.number().is_zero() {
@@ -402,33 +402,49 @@ where
 
 		// Select the authority codec from the parent state that executed this block,
 		// propagating lookup errors instead of silently dropping handoff digests.
+		// During header-only / light-state sync (`StateAction::Skip`), parent state may
+		// intentionally not exist on disk; fall back to stateless exact-length decoding
+		// while still forbidding legacy digests once the tracked authority set is PQ.
 		let runtime_api = self.inner.runtime_api();
-		let has_pq_api = runtime_api
+		let (has_pq_api, allow_legacy_digest) = match runtime_api
 			.has_api_with::<dyn sp_consensus_grandpa::PqGrandpaConsensusApi<Block>, _>(
 				*header.parent_hash(),
 				|v| v >= 3,
-			)
-			.map_err(|e| {
-				ConsensusError::ClientImport(format!(
+			) {
+			Ok(false) => (false, true),
+			Ok(true) => {
+				let pq_from_set_id =
+					runtime_api.pq_grandpa_from_set_id(*header.parent_hash()).map_err(|e| {
+						ConsensusError::ClientImport(format!(
+							"Could not inspect PQ GRANDPA activation at parent {:?}: {e}",
+							header.parent_hash(),
+						))
+					})?;
+				let current_set_id = self.current_set_id(*header.parent_hash())?;
+				let allow_legacy = !sp_consensus_grandpa::slh_grandpa_enabled(
+					current_set_id.saturating_add(1),
+					pq_from_set_id,
+				);
+				(true, allow_legacy)
+			},
+			Err(_) if skip_state => {
+				let inner = self.authority_set.inner();
+				let activation = self.authority_set.merge_pq_grandpa_activation(&inner);
+				let allow_legacy = !sp_consensus_grandpa::slh_grandpa_enabled(
+					inner.set_id.saturating_add(1),
+					activation.value(),
+				) && matches!(
+					crate::authorities::authorities_use_pq(&inner.current_authorities),
+					Ok(false)
+				);
+				(true, allow_legacy)
+			},
+			Err(e) => {
+				return Err(ConsensusError::ClientImport(format!(
 					"Could not inspect GRANDPA authority codec at parent {:?}: {e}",
 					header.parent_hash(),
-				))
-			})?;
-		let allow_legacy_digest = if !has_pq_api {
-			true
-		} else {
-			let pq_from_set_id =
-				runtime_api.pq_grandpa_from_set_id(*header.parent_hash()).map_err(|e| {
-					ConsensusError::ClientImport(format!(
-						"Could not inspect PQ GRANDPA activation at parent {:?}: {e}",
-						header.parent_hash(),
-					))
-				})?;
-			let current_set_id = self.current_set_id(*header.parent_hash())?;
-			!sp_consensus_grandpa::slh_grandpa_enabled(
-				current_set_id.saturating_add(1),
-				pq_from_set_id,
-			)
+				)));
+			},
 		};
 		// check for forced change. Pre-PQ runtimes (including runtime-first 501 rollouts
 		// while all voters are classical) emit raw 32-byte legacy digests so v498 nodes
@@ -453,7 +469,7 @@ where
 				canon_height: *header.number(),
 				canon_hash: hash,
 				delay_kind: DelayKind::Best { median_last_finalized },
-			}))
+			}));
 		}
 
 		// check normal scheduled change.
@@ -487,6 +503,17 @@ where
 		hash: Block::Hash,
 		initial_sync: bool,
 	) -> Result<PendingSetChanges<Block>, ConsensusError> {
+		// For warp synced block we can skip authority set change tracking for warp synced blocks,
+		// because authority sets will be reconstructed after sync completes from the finalized
+		// state.
+		if block.origin == BlockOrigin::WarpSync {
+			return Ok(PendingSetChanges {
+				just_in_case: None,
+				applied_changes: AppliedChanges::None,
+				do_pause: false,
+			});
+		}
+
 		// when we update the authorities, we need to hold the lock
 		// until the block is written to prevent a race if we need to restore
 		// the old authority set on error or panic.
@@ -526,7 +553,8 @@ where
 		}
 
 		let number = *(block.header.number());
-		let maybe_change = self.check_new_change(&block.header, hash)?;
+		let skip_state = matches!(block.state_action, sc_consensus::StateAction::Skip);
+		let maybe_change = self.check_new_change(&block.header, hash, skip_state)?;
 
 		// returns a function for checking whether a block is a descendent of another
 		// consistent with querying client directly after importing the block.
@@ -660,7 +688,7 @@ where
 					self.inner.storage(hash, &sc_client_api::StorageKey(k.to_vec()))
 				{
 					if let Ok(id) = SetId::decode(&mut id.0.as_ref()) {
-						return Ok(id)
+						return Ok(id);
 					}
 				}
 			}
@@ -693,20 +721,25 @@ where
 				NewAuthoritySet { canon_number: number, canon_hash: hash, set_id, authorities };
 			Ok((authority_set, new_set))
 		};
-		let verified_set = self.authority_set.warp_sync_authority_set(&hash);
+		let verified_set = match self.authority_set.warp_sync_authority_set(&hash) {
+			Some(set) => Some(set),
+			None => crate::aux_schema::load_warp_sync_authority_set(&*self.inner, &hash)
+				.map_err(|e| ConsensusError::ClientImport(e.to_string()))?,
+		};
 
 		let pending_change_key =
 			[sp_core::hashing::twox_128(b"Grandpa"), sp_core::hashing::twox_128(b"PendingChange")]
 				.concat();
-		if let sc_consensus::StateAction::ApplyChanges(sc_consensus::StorageChanges::Import(
-			ref imported_state,
-		)) = block.state_action
-		{
-			let has_pending_change = imported_state.state.0.iter().any(|level| {
-				level.state_root.is_empty() &&
-					level.parent_storage_keys.is_empty() &&
-					level.key_values.iter().any(|(key, _)| key == &pending_change_key)
-			});
+		if matches!(
+			block.state_action,
+			sc_consensus::StateAction::ApplyChanges(sc_consensus::StorageChanges::Import)
+		) {
+			let state_root = *block.header.state_root();
+			let has_pending_change = self
+				.inner
+				.partial_state_storage(state_root, &sc_client_api::StorageKey(pending_change_key))
+				.map_err(|e| ConsensusError::ClientImport(e.to_string()))?
+				.is_some();
 			if has_pending_change {
 				return Err(ConsensusError::ClientImport(
 						"Cannot initialize GRANDPA authority set from state snapshot while a delayed PendingChange is active because the signing set alone cannot restore its pending handoff".into(),
@@ -741,6 +774,9 @@ where
 			crate::PQ_ACTIVATION_SET_ID_KEY.to_vec(),
 			activation.value().map(|id| id.encode()),
 		));
+		block
+			.auxiliary
+			.push((crate::aux_schema::WARP_SYNC_AUTHORITY_SET_KEY.to_vec(), None));
 		block.finalized = true;
 		let import_result = (&*self.inner).import_block(block).await;
 		match import_result {
@@ -787,19 +823,20 @@ where
 			Ok(BlockStatus::InChain) => {
 				// Strip justifications when re-importing an existing block.
 				let _justifications = block.justifications.take();
-				return (&*self.inner).import_block(block).await
+				return (&*self.inner).import_block(block).await;
 			},
 			Ok(BlockStatus::Unknown) => {},
 			Err(e) => return Err(ConsensusError::ClientImport(e.to_string())),
 		}
 
 		if block.with_state() {
-			return self.import_state(block).await
+			return self.import_state(block).await;
 		}
 
 		if number <= self.inner.info().finalized_number {
 			// Importing an old block (e.g. gap sync where parent state may be pruned).
 			// Detect authority changes statelessly so pruned state never skips a change.
+			let mut pending_changes = None;
 			let has_change = self.authority_set_hard_forks.lock().contains_key(&hash) ||
 				find_forced_change_stateless::<Block>(&block.header).is_some() ||
 				find_scheduled_change_stateless::<Block>(&block.header, true).is_some();
@@ -820,7 +857,12 @@ where
 					}
 				}
 				let mut authority_set = self.authority_set.inner_locked();
-				authority_set.authority_set_changes.insert(number);
+				let old_set = authority_set.clone();
+				authority_set
+					.authority_set_changes
+					.insert(number)
+					.map_err(|e| ConsensusError::ClientImport(e.to_string()))?;
+
 				crate::aux_schema::update_authority_set::<Block, _, _>(
 					&authority_set,
 					None,
@@ -830,8 +872,34 @@ where
 							.extend(insert.iter().map(|(k, v)| (k.to_vec(), Some(v.to_vec()))))
 					},
 				);
+
+				// The authority set remains locked until the block is imported.
+				// This ensures the in memory authority set cannot diverge from the DB one.
+				// If the block import fails, the authority set is not committed on the DB.
+				pending_changes = Some(PendingSetChanges::<Block> {
+					just_in_case: Some((old_set, authority_set.release_mutex())),
+					applied_changes: AppliedChanges::None,
+					do_pause: false,
+				});
 			}
-			return (&*self.inner).import_block(block).await
+
+			let import_result = self.inner.import_block(block).await;
+			if let Some(pending_changes) = pending_changes {
+				match &import_result {
+					Ok(ImportResult::Imported(_)) => {
+						pending_changes.defuse();
+					},
+					other => {
+						debug!(
+							target: LOG_TARGET,
+							"Restoring old authority set after unsuccessful block import: {other:?}"
+						);
+						pending_changes.revert();
+					},
+				}
+			}
+
+			return import_result;
 		}
 
 		// on initial sync we will restrict logging under info to avoid spam.
@@ -852,7 +920,7 @@ where
 						"Restoring old authority set after block import result: {:?}", r,
 					);
 					pending_changes.revert();
-					return Ok(r)
+					return Ok(r);
 				},
 				Err(e) => {
 					debug!(
@@ -860,7 +928,7 @@ where
 						"Restoring old authority set after block import error: {}", e,
 					);
 					pending_changes.revert();
-					return Err(ConsensusError::ClientImport(e.to_string()))
+					return Err(ConsensusError::ClientImport(e.to_string()));
 				},
 			}
 		};
@@ -951,7 +1019,7 @@ where
 					);
 				}
 			},
-			None =>
+			None => {
 				if needs_justification {
 					debug!(
 						target: LOG_TARGET,
@@ -960,7 +1028,8 @@ where
 					);
 
 					imported_aux.needs_justification = true;
-				},
+				}
+			},
 		}
 
 		Ok(ImportResult::Imported(imported_aux))
@@ -1041,7 +1110,7 @@ where
 	///
 	/// If `enacts_change` is set to true, then finalizing this block *must*
 	/// enact an authority set change, the function will panic otherwise.
-	fn import_justification(
+	pub(crate) fn import_justification(
 		&self,
 		hash: Block::Hash,
 		number: NumberFor<Block>,
@@ -1055,7 +1124,7 @@ where
 			// justification import pipeline similar to what we do for `BlockImport`. In the
 			// meantime we'll just drop the justification, since this is only used for BEEFY which
 			// is still WIP.
-			return Ok(())
+			return Ok(());
 		}
 
 		if !enacts_change {
@@ -1097,7 +1166,12 @@ where
 							&voters,
 							activation.value(),
 						)
-							.map_err(|e| ConsensusError::ClientImport(e.to_string()))?;
+						.map_err(|e| match e {
+							sp_blockchain::Error::OutdatedJustification => {
+								ConsensusError::OutdatedJustification
+							},
+							_ => ConsensusError::ClientImport(e.to_string()),
+						})?;
 						self.inner
 							.append_justification(
 								hash,
@@ -1116,34 +1190,42 @@ where
 						)
 					};
 					aux_res.map_err(|e| ConsensusError::ClientImport(e.to_string()))?;
-					return Ok(())
+					return Ok(());
 				}
 			}
 		}
 
-		let (set_id, voters, activation) = self.authority_set.current_set_and_activation();
+		// Decode without holding the authority-set lock; verification must happen
+		// under the lock so it is atomic with the finalization below.
+		let decoded = GrandpaJustification::<Block>::decode_for_verification(&justification.1)
+			.map_err(|e| ConsensusError::ClientImport(e.to_string()))?;
+
+		let authority_set = self.authority_set.inner();
+		let activation = self.authority_set.merge_pq_grandpa_activation(&authority_set);
 		if !activation.is_available() {
 			return Err(ConsensusError::ClientImport(
 				"Cannot verify GRANDPA justification for invalid authority set".into(),
 			));
 		}
 
-		let justification = GrandpaJustification::decode_and_verify_finalizes_with_activation(
-			&justification.1,
-			(hash, number),
-			set_id,
-			&voters,
-			activation.value(),
-		);
-
-		let justification = match justification {
-			Err(e) => return Err(ConsensusError::ClientImport(e.to_string())),
-			Ok(justification) => justification,
-		};
+		let justification = decoded
+			.verify_finalizes_with_activation(
+				(hash, number),
+				authority_set.set_id,
+				&authority_set.current_voter_set(),
+				activation.value(),
+			)
+			.map_err(|e| match e {
+				sp_blockchain::Error::OutdatedJustification => {
+					ConsensusError::OutdatedJustification
+				},
+				_ => ConsensusError::ClientImport(e.to_string()),
+			})?;
 
 		let result = environment::finalize_block(
 			self.inner.clone(),
 			&self.authority_set,
+			authority_set,
 			None,
 			hash,
 			number,
@@ -1166,7 +1248,7 @@ where
 				// send the command to the voter
 				let _ = self.send_voter_commands.unbounded_send(command);
 			},
-			Err(CommandOrError::Error(e)) =>
+			Err(CommandOrError::Error(e)) => {
 				return Err(match e {
 					Error::Grandpa(error) => ConsensusError::ClientImport(error.to_string()),
 					Error::Network(error) => ConsensusError::ClientImport(error),
@@ -1176,8 +1258,12 @@ where
 					Error::Signing(error) => ConsensusError::ClientImport(error),
 					Error::Timer(error) => ConsensusError::ClientImport(error.to_string()),
 					Error::RuntimeApi(error) => ConsensusError::ClientImport(error.to_string()),
-				}),
+				})
+			},
 			Ok(_) => {
+				// Verification above and finalization below share the same authority-set
+				// lock, so a competing finalizer cannot advance the set in between.
+				// Reaching this arm with `enacts_change` set would be a genuine bug.
 				assert!(
 					!enacts_change,
 					"returns Ok when no authority set change should be enacted; qed;"

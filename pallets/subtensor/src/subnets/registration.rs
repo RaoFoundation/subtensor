@@ -756,6 +756,7 @@ impl<T: Config> Pallet<T> {
         !overflowed
     }
 
+    #[allow(clippy::expect_used)]
     pub fn get_block_hash_from_u64(block_number: u64) -> H256 {
         let block_number: BlockNumberFor<T> = TryInto::<BlockNumberFor<T>>::try_into(block_number)
             .ok()

@@ -53,7 +53,7 @@ if [[ "${1:-}" == component && "${2:-}" == list && "${3:-}" == --installed ]]; t
   exit 0
 fi
 if [[ "${1:-}" == toolchain && "${2:-}" == list ]]; then
-  printf '%s\n' ${MOCK_RUST_TOOLCHAINS:-1.89-x86_64-unknown-linux-gnu}
+  printf '%s\n' ${MOCK_RUST_TOOLCHAINS:-1.101.0-x86_64-unknown-linux-gnu}
   exit 0
 fi
 if [[ "${1:-}" == toolchain && "${2:-}" == install ]]; then

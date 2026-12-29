@@ -34,15 +34,14 @@ use polkadot_node_core_pvf_common::{
 	execute::{JobResponse, WorkerError, WorkerResponse},
 	SecurityStatus,
 };
-use polkadot_node_primitives::PoV;
 use polkadot_node_subsystem::{messages::PvfExecKind, ActiveLeavesUpdate};
-use polkadot_primitives::{ExecutorParams, ExecutorParamsHash, Hash, PersistedValidationData};
+use polkadot_parachain_primitives::primitives::ValidationResult;
+use polkadot_primitives::{ExecutorParamsHash, Hash};
 use slotmap::HopSlotMap;
 use std::{
 	collections::{HashMap, VecDeque},
 	fmt,
 	path::PathBuf,
-	sync::Arc,
 	time::{Duration, Instant},
 };
 use strum::{EnumIter, IntoEnumIterator};
@@ -73,20 +72,15 @@ pub enum FromQueue {
 #[derive(Debug)]
 pub struct PendingExecutionRequest {
 	pub exec_timeout: Duration,
-	pub pvd: Arc<PersistedValidationData>,
-	pub pov: Arc<PoV>,
-	pub executor_params: ExecutorParams,
+	pub validation_context: polkadot_node_core_pvf_common::execute::ValidationContext,
 	pub result_tx: ResultSender,
 	pub exec_kind: PvfExecKind,
 }
 
 struct ExecuteJob {
 	artifact: ArtifactPathId,
-	exec_timeout: Duration,
 	exec_kind: PvfExecKind,
-	pvd: Arc<PersistedValidationData>,
-	pov: Arc<PoV>,
-	executor_params: ExecutorParams,
+	validation_context: polkadot_node_core_pvf_common::execute::ValidationContext,
 	result_tx: ResultSender,
 	waiting_since: Instant,
 }
@@ -151,6 +145,7 @@ enum QueueEvent {
 		ArtifactId,
 		ResultSender,
 	),
+	ArtifactRemoved(ResultSender, Result<ValidationResult, ValidationError>),
 }
 
 type Mux = FuturesUnordered<BoxFuture<'static, QueueEvent>>;
@@ -177,6 +172,9 @@ struct Queue {
 
 	/// Active leaves and their ancestors to check the viability of backing jobs.
 	active_leaves: HashMap<Hash, Vec<Hash>>,
+
+	/// Enable logging support for PVFs?
+	enable_pvf_logging: bool,
 }
 
 impl Queue {
@@ -190,6 +188,7 @@ impl Queue {
 		security_status: SecurityStatus,
 		to_queue_rx: mpsc::Receiver<ToQueue>,
 		from_queue_tx: mpsc::UnboundedSender<FromQueue>,
+		enable_pvf_logging: bool,
 	) -> Self {
 		Self {
 			metrics,
@@ -208,6 +207,7 @@ impl Queue {
 				capacity: worker_capacity,
 			},
 			active_leaves: Default::default(),
+			enable_pvf_logging,
 		}
 	}
 
@@ -254,9 +254,11 @@ impl Queue {
 			if let Some(finished_worker) = finished_worker {
 				if let Some(worker_data) = self.workers.running.get(finished_worker) {
 					for (i, job) in queue.iter().enumerate() {
-						if worker_data.executor_params_hash == job.executor_params.hash() {
+						if worker_data.executor_params_hash ==
+							job.validation_context.executor_params.hash()
+						{
 							(worker, job_index) = (Some(finished_worker), i);
-							break
+							break;
 						}
 					}
 				}
@@ -265,7 +267,9 @@ impl Queue {
 
 		if worker.is_none() {
 			// Try to obtain a worker for the job
-			worker = self.workers.find_available(queue[job_index].executor_params.hash());
+			worker = self
+				.workers
+				.find_available(queue[job_index].validation_context.executor_params.hash());
 		}
 
 		if worker.is_none() {
@@ -280,7 +284,7 @@ impl Queue {
 
 		if worker.is_none() && !self.workers.can_afford_one_more() {
 			// Bad luck, no worker slot can be used to execute the job
-			return
+			return;
 		}
 
 		let job = queue.remove(job_index).expect("Job is just checked to be in queue; qed");
@@ -319,12 +323,12 @@ impl Queue {
 				.iter()
 				.enumerate()
 				.filter_map(|(index, job)| {
-					let relay_parent = match job.exec_kind {
+					let scheduling_parent = match job.exec_kind {
 						PvfExecKind::Backing(x) | PvfExecKind::BackingSystemParas(x) => x,
 						_ => return None,
 					};
 					let in_active_fork = self.active_leaves.iter().any(|(hash, ancestors)| {
-						*hash == relay_parent || ancestors.contains(&relay_parent)
+						*hash == scheduling_parent || ancestors.contains(&scheduling_parent)
 					});
 					if in_active_fork {
 						None
@@ -336,7 +340,7 @@ impl Queue {
 
 			for &index in to_remove.iter().rev() {
 				if index > queue.len() {
-					continue
+					continue;
 				}
 
 				let Some(job) = queue.remove(index) else { continue };
@@ -374,10 +378,8 @@ fn handle_to_queue(queue: &mut Queue, to_queue: ToQueue) {
 		},
 		ToQueue::Enqueue { artifact, pending_execution_request } => {
 			let PendingExecutionRequest {
-				exec_timeout,
-				pvd,
-				pov,
-				executor_params,
+				exec_timeout: _,
+				validation_context,
 				result_tx,
 				exec_kind,
 			} = pending_execution_request;
@@ -386,15 +388,12 @@ fn handle_to_queue(queue: &mut Queue, to_queue: ToQueue) {
 				validation_code_hash = ?artifact.id.code_hash,
 				"enqueueing an artifact for execution",
 			);
-			queue.metrics.observe_pov_size(pov.block_data.0.len(), true);
+			queue.metrics.observe_pov_size(validation_context.pov.block_data.0.len(), true);
 			queue.metrics.execute_enqueued();
 			let job = ExecuteJob {
 				artifact,
-				exec_timeout,
 				exec_kind,
-				pvd,
-				pov,
-				executor_params,
+				validation_context,
 				result_tx,
 				waiting_since: Instant::now(),
 			};
@@ -412,6 +411,9 @@ async fn handle_mux(queue: &mut Queue, event: QueueEvent) {
 		QueueEvent::FinishWork(worker, outcome, artifact_id, result_tx) => {
 			handle_job_finish(queue, worker, outcome, artifact_id, result_tx).await;
 		},
+		QueueEvent::ArtifactRemoved(result_tx, result) => {
+			let _ = result_tx.send(result);
+		},
 	}
 }
 
@@ -426,7 +428,7 @@ fn handle_worker_spawned(
 	let worker = queue.workers.running.insert(WorkerData {
 		idle: Some(idle),
 		handle,
-		executor_params_hash: job.executor_params.hash(),
+		executor_params_hash: job.validation_context.executor_params.hash(),
 	});
 
 	gum::debug!(target: LOG_TARGET, ?worker, "execute worker spawned");
@@ -525,13 +527,15 @@ async fn handle_job_finish(
 		},
 
 		Err(WorkerInterfaceError::InternalError(err)) |
-		Err(WorkerInterfaceError::WorkerError(WorkerError::InternalError(err))) =>
-			(None, Err(ValidationError::Internal(err)), None, None, None),
+		Err(WorkerInterfaceError::WorkerError(WorkerError::InternalError(err))) => {
+			(None, Err(ValidationError::Internal(err)), None, None, None)
+		},
 		// Either the worker or the job timed out. Kill the worker in either case. Treated as
 		// definitely-invalid, because if we timed out, there's no time left for a retry.
 		Err(WorkerInterfaceError::HardTimeout) |
-		Err(WorkerInterfaceError::WorkerError(WorkerError::JobTimedOut)) =>
-			(None, Err(ValidationError::Invalid(InvalidCandidate::HardTimeout)), None, None, None),
+		Err(WorkerInterfaceError::WorkerError(WorkerError::JobTimedOut)) => {
+			(None, Err(ValidationError::Invalid(InvalidCandidate::HardTimeout)), None, None, None)
+		},
 		// "Maybe invalid" errors (will retry).
 		Err(WorkerInterfaceError::CommunicationErr(_err)) => (
 			None,
@@ -581,14 +585,22 @@ async fn handle_job_finish(
 	}
 
 	if let Some(sync_channel) = sync_channel {
-		// err means the sender is dropped (the artifact is already removed from the cache)
-		// so that's legitimate to ignore the result
-		let _ = sync_channel.await;
+		// A retry must find the artifact removed, but awaiting the host here could deadlock: it may
+		// be blocked sending to this queue.
+		queue.mux.push(
+			async move {
+				// err means the sender is dropped (the artifact is already removed from the cache)
+				// so that's legitimate to ignore the result
+				let _ = sync_channel.await;
+				QueueEvent::ArtifactRemoved(result_tx, result)
+			}
+			.boxed(),
+		);
+	} else {
+		// First we send the result. It may fail due to the other end of the channel being dropped,
+		// that's legitimate and we don't treat that as an error.
+		let _ = result_tx.send(result);
 	}
-
-	// First we send the result. It may fail due to the other end of the channel being dropped,
-	// that's legitimate and we don't treat that as an error.
-	let _ = result_tx.send(result);
 
 	// Then, we should deal with the worker:
 	//
@@ -600,7 +612,7 @@ async fn handle_job_finish(
 	if let Some(idle_worker) = idle_worker {
 		if let Some(data) = queue.workers.running.get_mut(worker) {
 			data.idle = Some(idle_worker);
-			return queue.try_assign_next_job(Some(worker))
+			return queue.try_assign_next_job(Some(worker));
 		}
 	} else {
 		// Note it's possible that the worker was purged already by `purge_dead`
@@ -624,6 +636,7 @@ fn spawn_extra_worker(queue: &mut Queue, job: ExecuteJob) {
 			queue.spawn_timeout,
 			queue.node_version.clone(),
 			queue.security_status.clone(),
+			queue.enable_pvf_logging,
 		)
 		.boxed(),
 	);
@@ -644,6 +657,7 @@ async fn spawn_worker_task(
 	spawn_timeout: Duration,
 	node_version: Option<String>,
 	security_status: SecurityStatus,
+	enable_pvf_logging: bool,
 ) -> QueueEvent {
 	use futures_timer::Delay;
 
@@ -651,10 +665,11 @@ async fn spawn_worker_task(
 		match super::worker_interface::spawn(
 			&program_path,
 			&cache_path,
-			job.executor_params.clone(),
+			job.validation_context.executor_params.clone(),
 			spawn_timeout,
 			node_version.as_deref(),
 			security_status.clone(),
+			enable_pvf_logging,
 		)
 		.await
 		{
@@ -688,7 +703,7 @@ fn assign(queue: &mut Queue, worker: Worker, job: ExecuteJob) {
 			.get(worker)
 			.expect("caller must provide existing worker; qed")
 			.executor_params_hash,
-		job.executor_params.hash()
+		job.validation_context.executor_params.hash()
 	);
 
 	let idle = queue.workers.claim_idle(worker).expect(
@@ -706,9 +721,7 @@ fn assign(queue: &mut Queue, worker: Worker, job: ExecuteJob) {
 			let result = super::worker_interface::start_work(
 				idle,
 				job.artifact.clone(),
-				job.exec_timeout,
-				job.pvd,
-				job.pov,
+				job.validation_context,
 			)
 			.await;
 			QueueEvent::FinishWork(worker, result, job.artifact.id, job.result_tx)
@@ -725,6 +738,7 @@ pub fn start(
 	spawn_timeout: Duration,
 	node_version: Option<String>,
 	security_status: SecurityStatus,
+	enable_pvf_logging: bool,
 ) -> (mpsc::Sender<ToQueue>, mpsc::UnboundedReceiver<FromQueue>, impl Future<Output = ()>) {
 	let (to_queue_tx, to_queue_rx) = mpsc::channel(20);
 	let (from_queue_tx, from_queue_rx) = mpsc::unbounded();
@@ -739,6 +753,7 @@ pub fn start(
 		security_status,
 		to_queue_rx,
 		from_queue_tx,
+		enable_pvf_logging,
 	)
 	.run();
 	(to_queue_tx, from_queue_rx, run)
@@ -869,7 +884,7 @@ impl Unscheduled {
 			.filter_map(|(p, c)| if *p >= *priority { Some(c) } else { None })
 			.sum();
 		if total_scheduled_at_priority_or_lower == 0 {
-			return false
+			return false;
 		}
 
 		let has_reached_threshold = count * 100 / total_scheduled_at_priority_or_lower >= threshold;
@@ -907,14 +922,58 @@ impl Unscheduled {
 }
 
 #[cfg(test)]
-mod tests {
-	use polkadot_node_primitives::BlockData;
+pub(crate) mod tests {
+	use assert_matches::assert_matches;
+	use polkadot_node_core_pvf_common::execute::ValidationContext;
+	use polkadot_node_primitives::{BlockData, PoV};
 	use polkadot_node_subsystem_test_helpers::mock::new_leaf;
+	use polkadot_primitives::{
+		CandidateReceiptV2 as CandidateReceipt, ExecutorParams, PersistedValidationData,
+	};
+	use polkadot_primitives_test_helpers::dummy_candidate_receipt;
 	use sp_core::H256;
+	use std::sync::Arc;
 
 	use super::*;
-	use crate::testing::artifact_id;
+	use crate::{testing::artifact_id, worker_interface::WorkerDir};
 	use std::time::Duration;
+
+	pub(crate) async fn run_queue_with_runtime_construction_error(
+		to_queue_rx: mpsc::Receiver<ToQueue>,
+		from_queue_tx: mpsc::UnboundedSender<FromQueue>,
+		artifact_id: ArtifactId,
+		result_tx: ResultSender,
+	) -> impl Future<Output = ()> {
+		let queue = Queue::new(
+			Metrics::default(),
+			PathBuf::new(),
+			PathBuf::new(),
+			0,
+			Duration::from_secs(1),
+			None,
+			SecurityStatus::default(),
+			to_queue_rx,
+			from_queue_tx,
+			false,
+		);
+		let (stream, _) = tokio::net::UnixStream::pair().unwrap();
+		let worker_dir = WorkerDir::new("test", &std::env::temp_dir()).await.unwrap();
+		let job_finished = QueueEvent::FinishWork(
+			Worker::default(),
+			Ok(WorkerInterfaceResponse {
+				worker_response: WorkerResponse {
+					job_response: JobResponse::RuntimeConstruction("test".into()),
+					duration: Duration::ZERO,
+					pov_size: 0,
+				},
+				idle_worker: IdleWorker { stream, pid: 0, worker_dir },
+			}),
+			artifact_id,
+			result_tx,
+		);
+		queue.mux.push(async move { job_finished }.boxed());
+		queue.run()
+	}
 
 	fn create_execution_job() -> ExecuteJob {
 		let (result_tx, _result_rx) = oneshot::channel();
@@ -925,17 +984,26 @@ mod tests {
 			max_pov_size: 4096 * 1024,
 		});
 		let pov = Arc::new(PoV { block_data: BlockData(b"pov".to_vec()) });
+		let candidate_receipt = dummy_candidate_receipt(H256::default());
+
+		let candidate_receipt: CandidateReceipt = candidate_receipt.into();
+		let validation_context = ValidationContext {
+			candidate_receipt,
+			pvd,
+			pov,
+			executor_params: ExecutorParams::default(),
+			exec_timeout: Duration::from_secs(10),
+			v3_seen: false,
+		};
+
 		ExecuteJob {
 			artifact: ArtifactPathId {
 				id: artifact_id(0),
 				path: PathBuf::new(),
 				checksum: Default::default(),
 			},
-			exec_timeout: Duration::from_secs(10),
 			exec_kind: PvfExecKind::Approval,
-			pvd,
-			pov,
-			executor_params: ExecutorParams::default(),
+			validation_context,
 			result_tx,
 			waiting_since: Instant::now(),
 		}
@@ -1086,6 +1154,7 @@ mod tests {
 			SecurityStatus::default(),
 			to_queue_rx,
 			from_queue_tx,
+			false,
 		);
 		let old_relay_parent = Hash::random();
 		let relevant_relay_parent = Hash::random();
@@ -1093,34 +1162,48 @@ mod tests {
 		assert_eq!(queue.unscheduled.unscheduled.values().map(|x| x.len()).sum::<usize>(), 0);
 		let mut result_rxs = vec![];
 		let (result_tx, _result_rx) = oneshot::channel();
+		let relevant_candidate: CandidateReceipt =
+			dummy_candidate_receipt(relevant_relay_parent).into();
+		let relevant_validation_context = ValidationContext {
+			candidate_receipt: relevant_candidate,
+			pvd: Arc::new(PersistedValidationData::default()),
+			pov: Arc::new(PoV { block_data: BlockData(Vec::new()) }),
+			executor_params: ExecutorParams::default(),
+			exec_timeout: Duration::from_secs(1),
+			v3_seen: false,
+		};
 		let relevant_job = ExecuteJob {
 			artifact: ArtifactPathId {
 				id: artifact_id(0),
 				path: PathBuf::new(),
 				checksum: Default::default(),
 			},
-			exec_timeout: Duration::from_secs(1),
 			exec_kind: PvfExecKind::Backing(relevant_relay_parent),
-			pvd: Arc::new(PersistedValidationData::default()),
-			pov: Arc::new(PoV { block_data: BlockData(Vec::new()) }),
-			executor_params: ExecutorParams::default(),
+			validation_context: relevant_validation_context,
 			result_tx,
 			waiting_since: Instant::now(),
 		};
 		queue.unscheduled.add(relevant_job, Priority::Backing);
 		for _ in 0..10 {
 			let (result_tx, result_rx) = oneshot::channel();
+			let expired_candidate: CandidateReceipt =
+				dummy_candidate_receipt(old_relay_parent).into();
+			let expired_validation_context = ValidationContext {
+				candidate_receipt: expired_candidate,
+				pvd: Arc::new(PersistedValidationData::default()),
+				pov: Arc::new(PoV { block_data: BlockData(Vec::new()) }),
+				executor_params: ExecutorParams::default(),
+				exec_timeout: Duration::from_secs(1),
+				v3_seen: false,
+			};
 			let expired_job = ExecuteJob {
 				artifact: ArtifactPathId {
 					id: artifact_id(0),
 					path: PathBuf::new(),
 					checksum: Default::default(),
 				},
-				exec_timeout: Duration::from_secs(1),
 				exec_kind: PvfExecKind::Backing(old_relay_parent),
-				pvd: Arc::new(PersistedValidationData::default()),
-				pov: Arc::new(PoV { block_data: BlockData(Vec::new()) }),
-				executor_params: ExecutorParams::default(),
+				validation_context: expired_validation_context,
 				result_tx,
 				waiting_since: Instant::now(),
 			};
@@ -1140,5 +1223,37 @@ mod tests {
 			assert!(matches!(rx.await, Ok(Err(ValidationError::ExecutionDeadline))));
 		}
 		assert_eq!(queue.unscheduled.unscheduled.values().map(|x| x.len()).sum::<usize>(), 1);
+	}
+
+	#[tokio::test]
+	async fn job_result_is_delivered_only_after_host_confirms_artifact_removal() {
+		let (_to_queue_tx, to_queue_rx) = mpsc::channel(1);
+		let (from_queue_tx, mut from_queue_rx) = mpsc::unbounded();
+		let (result_tx, mut result_rx) = oneshot::channel();
+		let mut run_queue = run_queue_with_runtime_construction_error(
+			to_queue_rx,
+			from_queue_tx,
+			artifact_id(1),
+			result_tx,
+		)
+		.await
+		.boxed();
+
+		assert!(futures::poll!(&mut run_queue).is_pending());
+		let reply_to = assert_matches!(
+			from_queue_rx.try_recv(),
+			Ok(FromQueue::RemoveArtifact { reply_to, .. }) => reply_to
+		);
+		assert!(futures::poll!(&mut run_queue).is_pending());
+		assert_matches!(result_rx.try_recv(), Ok(None), "a retry could still find the artifact");
+
+		reply_to.send(()).unwrap();
+		assert!(futures::poll!(&mut run_queue).is_pending());
+		assert_matches!(
+			result_rx.try_recv(),
+			Ok(Some(Err(ValidationError::PossiblyInvalid(
+				PossiblyInvalidError::RuntimeConstruction(_)
+			))))
+		);
 	}
 }

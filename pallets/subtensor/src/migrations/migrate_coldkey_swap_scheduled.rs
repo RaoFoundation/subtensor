@@ -50,7 +50,7 @@ pub fn migrate_coldkey_swap_scheduled<T: Config>() -> Weight {
             old::ColdkeySwapScheduled::<T>::remove(coldkey);
             log::warn!(
                 "Was unable to decode old coldkey_swap_scheduled for coldkey {:?}",
-                &coldkey
+                coldkey
             );
         }
     }

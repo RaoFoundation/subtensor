@@ -33,6 +33,10 @@ use xcm::{
 
 trait WeighAssets {
 	fn weigh_assets(&self, weight: Weight) -> Weight;
+
+	fn weigh_assets_with_base(&self, base: Weight, per_asset: Weight) -> Weight {
+		base.saturating_add(self.weigh_assets(per_asset))
+	}
 }
 
 const MAX_ASSETS: u64 = 100;
@@ -47,12 +51,14 @@ impl WeighAssets for AssetFilter {
 					WildFungibility::Fungible => weight,
 					// Magic number 2 has to do with the fact that we could have up to 2 times
 					// MaxAssetsIntoHolding in the worst-case scenario.
-					WildFungibility::NonFungible =>
-						weight.saturating_mul((MaxAssetsIntoHolding::get() * 2) as u64),
+					WildFungibility::NonFungible => {
+						weight.saturating_mul((MaxAssetsIntoHolding::get() * 2) as u64)
+					},
 				},
 				AllCounted(count) => weight.saturating_mul(MAX_ASSETS.min((*count as u64).max(1))),
-				AllOfCounted { count, .. } =>
-					weight.saturating_mul(MAX_ASSETS.min((*count as u64).max(1))),
+				AllOfCounted { count, .. } => {
+					weight.saturating_mul(MAX_ASSETS.min((*count as u64).max(1)))
+				},
 			},
 		}
 	}
@@ -111,7 +117,10 @@ impl<Call> XcmWeightInfo<Call> for AssetHubWestendXcmWeight<Call> {
 		assets.weigh_assets(XcmFungibleWeight::<Runtime>::transfer_asset())
 	}
 	fn transfer_reserve_asset(assets: &Assets, _dest: &Location, _xcm: &Xcm<()>) -> Weight {
-		assets.weigh_assets(XcmFungibleWeight::<Runtime>::transfer_reserve_asset())
+		assets.weigh_assets_with_base(
+			XcmFungibleWeight::<Runtime>::transfer_reserve_asset(),
+			XcmFungibleWeight::<Runtime>::transfer_asset(),
+		)
 	}
 	fn transact(
 		_origin_type: &OriginKind,
@@ -150,7 +159,10 @@ impl<Call> XcmWeightInfo<Call> for AssetHubWestendXcmWeight<Call> {
 		assets.weigh_assets(XcmFungibleWeight::<Runtime>::deposit_asset())
 	}
 	fn deposit_reserve_asset(assets: &AssetFilter, _dest: &Location, _xcm: &Xcm<()>) -> Weight {
-		assets.weigh_assets(XcmFungibleWeight::<Runtime>::deposit_reserve_asset())
+		assets.weigh_assets_with_base(
+			XcmFungibleWeight::<Runtime>::deposit_reserve_asset(),
+			XcmFungibleWeight::<Runtime>::transfer_asset(),
+		)
 	}
 	fn exchange_asset(give: &AssetFilter, receive: &Assets, _maximal: &bool) -> Weight {
 		let base_weight = XcmGeneric::<Runtime>::exchange_asset();
@@ -163,10 +175,16 @@ impl<Call> XcmWeightInfo<Call> for AssetHubWestendXcmWeight<Call> {
 		_reserve: &Location,
 		_xcm: &Xcm<()>,
 	) -> Weight {
-		assets.weigh_assets(XcmFungibleWeight::<Runtime>::initiate_reserve_withdraw())
+		assets.weigh_assets_with_base(
+			XcmFungibleWeight::<Runtime>::initiate_reserve_withdraw(),
+			XcmFungibleWeight::<Runtime>::transfer_asset(),
+		)
 	}
 	fn initiate_teleport(assets: &AssetFilter, _dest: &Location, _xcm: &Xcm<()>) -> Weight {
-		assets.weigh_assets(XcmFungibleWeight::<Runtime>::initiate_teleport())
+		assets.weigh_assets_with_base(
+			XcmFungibleWeight::<Runtime>::initiate_teleport(),
+			XcmFungibleWeight::<Runtime>::transfer_asset(),
+		)
 	}
 	fn initiate_transfer(
 		_dest: &Location,
@@ -175,17 +193,13 @@ impl<Call> XcmWeightInfo<Call> for AssetHubWestendXcmWeight<Call> {
 		assets: &BoundedVec<AssetTransferFilter, MaxAssetTransferFilters>,
 		_xcm: &Xcm<()>,
 	) -> Weight {
-		let base_weight = XcmFungibleWeight::<Runtime>::initiate_transfer();
-		let mut weight = if let Some(remote_fees) = remote_fees {
-			let fees = remote_fees.inner();
-			fees.weigh_assets(base_weight)
-		} else {
-			base_weight
-		};
+		let per_asset = XcmFungibleWeight::<Runtime>::transfer_asset();
+		let mut weight = XcmFungibleWeight::<Runtime>::initiate_transfer();
+		if let Some(remote_fees) = remote_fees {
+			weight = weight.saturating_add(remote_fees.inner().weigh_assets(per_asset));
+		}
 		for asset_filter in assets {
-			let assets = asset_filter.inner();
-			let extra = assets.weigh_assets(XcmFungibleWeight::<Runtime>::initiate_transfer());
-			weight = weight.saturating_add(extra);
+			weight = weight.saturating_add(asset_filter.inner().weigh_assets(per_asset));
 		}
 		weight
 	}
@@ -221,8 +235,8 @@ impl<Call> XcmWeightInfo<Call> for AssetHubWestendXcmWeight<Call> {
 		}
 		weight
 	}
-	fn claim_asset(_assets: &Assets, _ticket: &Location) -> Weight {
-		XcmGeneric::<Runtime>::claim_asset()
+	fn claim_asset(assets: &Assets, _ticket: &Location) -> Weight {
+		assets.weigh_assets(XcmGeneric::<Runtime>::claim_asset())
 	}
 	fn trap(_code: &u64) -> Weight {
 		XcmGeneric::<Runtime>::trap()
@@ -301,5 +315,27 @@ impl<Call> XcmWeightInfo<Call> for AssetHubWestendXcmWeight<Call> {
 	}
 	fn execute_with_origin(_: &Option<InteriorLocation>, _: &Xcm<Call>) -> Weight {
 		XcmGeneric::<Runtime>::execute_with_origin()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Claiming more assets must cost more: the instruction does per-asset work, so a flat
+	/// weight here is a way to build overweight blocks.
+	#[test]
+	fn claim_asset_weight_scales_with_number_of_assets() {
+		let ticket = Location::here();
+		let one_asset: Assets = (Location::parent(), 100u128).into();
+		let two_assets: Assets = Vec::from([
+			(Location::parent(), 100u128).into(),
+			(Location::new(0, [PalletInstance(50), GeneralIndex(1)]), 100u128).into(),
+		])
+		.into();
+
+		let weight_one = AssetHubWestendXcmWeight::<()>::claim_asset(&one_asset, &ticket);
+		let weight_two = AssetHubWestendXcmWeight::<()>::claim_asset(&two_assets, &ticket);
+		assert!(weight_two.ref_time() > weight_one.ref_time());
 	}
 }

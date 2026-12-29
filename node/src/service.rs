@@ -20,7 +20,6 @@ use sc_service::{Configuration, PartialComponents, TaskManager, error::Error as 
 use sc_telemetry::{Telemetry, TelemetryHandle, TelemetryWorker, log};
 use sc_transaction_pool::TransactionPoolHandle;
 use sc_transaction_pool_api::OffchainTransactionPoolFactory;
-use sc_transaction_pool_api::TransactionPool as _;
 use sp_core::H256;
 use sp_core::crypto::KeyTypeId;
 use sp_keystore::Keystore;
@@ -60,28 +59,13 @@ fn warp_sync_provider(
     authority_set: sc_consensus_grandpa::SharedAuthoritySet<H256, NumberFor<Block>>,
     trusted_checkpoint: Option<sc_consensus_grandpa::AuthoritySetHardFork<Block>>,
 ) -> WarpSyncConfig<Block> {
-    let warp_sync_config = grandpa_warp_sync::config(genesis_hash, chain_type);
-    log::warn!("{}", warp_sync_config.log_message());
-    let initial_set_id = warp_sync_config.one_time_initial_set_id(trusted_checkpoint.is_some());
-    let required_checkpoint = trusted_checkpoint
-        .as_ref()
-        .map(|checkpoint| checkpoint.block);
-    let mut inner = sc_consensus_grandpa::warp_proof::NetworkProvider::new(
+    let provider: Arc<dyn WarpSyncProvider<Block>> = Arc::new(grandpa_warp_sync::network_provider(
+        genesis_hash,
+        chain_type,
         backend,
         authority_set,
-        warp_sync_config.into_hard_forks(trusted_checkpoint),
-    )
-    .with_verified_state_import();
-    if let Some(block) = required_checkpoint {
-        inner = inner.with_required_checkpoint(block);
-    }
-    let provider: Arc<dyn WarpSyncProvider<Block>> = match initial_set_id {
-        Some(initial_set_id) => Arc::new(grandpa_warp_sync::InitialSetIdProvider::new(
-            inner,
-            initial_set_id,
-        )),
-        None => Arc::new(inner),
-    };
+        trusted_checkpoint,
+    ));
 
     WarpSyncConfig::WithProvider(provider)
 }
@@ -95,7 +79,7 @@ pub type BIQ<'a> = Box<
             &TaskManager,
             Option<TelemetryHandle>,
             GrandpaBlockImport,
-            Arc<TransactionPoolHandle<Block, FullClient>>,
+            Arc<TransactionPoolHandle<Block>>,
         ) -> Result<(BasicQueue<Block>, BoxBlockImport<Block>), sc_service::Error>
         + 'a,
 >;
@@ -111,7 +95,7 @@ pub fn new_partial(
         FullBackend,
         FullSelectChain,
         BasicQueue<Block>,
-        TransactionPoolHandle<Block, FullClient>,
+        TransactionPoolHandle<Block>,
         (
             Option<Telemetry>,
             BoxBlockImport<Block>,
@@ -140,6 +124,7 @@ pub fn new_partial(
             config,
             telemetry.as_ref().map(|(_, telemetry)| telemetry.handle()),
             executor,
+            vec![Arc::new(sc_consensus_grandpa::GrandpaPruningFilter)],
         )?;
     // Before GRANDPA loads its state, or creates a new one.
     crate::purge_grandpa_rounds::ensure_not_interrupted(&config.database)?;
@@ -230,16 +215,14 @@ pub fn new_partial(
         }
     };
 
-    let transaction_pool = Arc::from(
-        sc_transaction_pool::Builder::new(
-            task_manager.spawn_essential_handle(),
-            client.clone(),
-            config.role.is_authority().into(),
-        )
-        .with_options(config.transaction_pool.clone())
-        .with_prometheus(config.prometheus_registry())
-        .build(),
-    );
+    let transaction_pool = sc_transaction_pool::Builder::new(
+        task_manager.spawn_essential_handle(),
+        client.clone(),
+        config.role.is_authority().into(),
+    )
+    .with_options(config.transaction_pool.clone())
+    .with_prometheus(config.prometheus_registry())
+    .build();
 
     let (import_queue, block_import) = build_import_queue(
         client.clone(),
@@ -281,7 +264,7 @@ pub fn build_manual_seal_import_queue(
     task_manager: &TaskManager,
     _telemetry: Option<TelemetryHandle>,
     grandpa_block_import: GrandpaBlockImport,
-    _transaction_pool_handle: Arc<TransactionPoolHandle<Block, FullClient>>,
+    _transaction_pool_handle: Arc<TransactionPoolHandle<Block>>,
 ) -> Result<(BasicQueue<Block>, BoxBlockImport<Block>), ServiceError> {
     let conditional_block_import =
         crate::conditional_evm_block_import::ConditionalEVMBlockImport::new(
@@ -376,7 +359,7 @@ where
     CM: ConsensusMechanism,
 {
     // Substrate doesn't seem to support fast sync option in our configuration.
-    if matches!(config.network.sync_mode, SyncMode::LightState { .. }) {
+    if matches!(config.network.sync_mode, SyncMode::LightState) {
         log::error!(
             "Supported sync modes: full, warp. Provided: {:?}",
             config.network.sync_mode
@@ -452,18 +435,20 @@ where
         ))
     };
 
-    let (network, system_rpc_tx, tx_handler_controller, sync_service) =
+    let (network, system_rpc_tx, tx_handler_controller, sync_service, _bitswap_handle) =
         sc_service::build_network(sc_service::BuildNetworkParams {
             config: &config,
             net_config,
             client: client.clone(),
             transaction_pool: transaction_pool.clone(),
             spawn_handle: task_manager.spawn_handle(),
+            spawn_essential_handle: task_manager.spawn_essential_handle(),
             import_queue,
             block_announce_validator_builder: None,
             warp_sync_config,
             block_relay: None,
             metrics,
+            gap_sync_body_policy: None,
         })?;
 
     consensus_mechanism.spawn_essential_handles(
@@ -678,6 +663,7 @@ where
         tx_handler_controller,
         sync_service: sync_service.clone(),
         telemetry: telemetry.as_mut(),
+        tracing_execute_block: None,
     })?;
 
     spawn_frontier_tasks(
@@ -892,7 +878,7 @@ type SealStream = std::pin::Pin<
 fn run_manual_seal_authorship(
     sealing: Sealing,
     client: Arc<FullClient>,
-    transaction_pool: Arc<TransactionPoolHandle<Block, FullClient>>,
+    transaction_pool: Arc<TransactionPoolHandle<Block>>,
     select_chain: FullSelectChain,
     block_import: BoxBlockImport<Block>,
     task_manager: &TaskManager,
@@ -936,7 +922,7 @@ fn run_manual_seal_authorship(
             let slot_duration = subtensor_runtime_common::time::SLOT_DURATION;
             let timestamp = self
                 .timestamp
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                     Some(current.saturating_add(slot_duration))
                 })
                 .map(|previous| previous.saturating_add(slot_duration))
@@ -1040,7 +1026,7 @@ fn copy_keys(
 
     log::debug!(target: LOG_TARGET, "from_keys: {from_keys:?}");
     log::debug!(target: LOG_TARGET, "to_keys: {to_keys:?}");
-    log::debug!(target: LOG_TARGET, "to_copy: {:?} from {:?} to {:?}", &to_copy, from_key_type, to_key_type);
+    log::debug!(target: LOG_TARGET, "to_copy: {:?} from {:?} to {:?}", to_copy, from_key_type, to_key_type);
 
     for public in to_copy {
         if let Some(phrase) = keystore.key_phrase_by_type(public, from_key_type)? {
@@ -1048,7 +1034,7 @@ fn copy_keys(
                 log::error!(
                     target: LOG_TARGET,
                     "Failed to copy key {:?} into keystore, insert operation failed.",
-                    &public,
+                    public,
                 );
             };
         } else {

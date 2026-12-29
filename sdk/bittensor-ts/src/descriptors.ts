@@ -18,6 +18,7 @@ export const storage = Object.freeze({
     EventCount: ["System", "EventCount"] as const,
     EventTopics: ["System", "EventTopics"] as const,
     LastRuntimeUpgrade: ["System", "LastRuntimeUpgrade"] as const,
+    BlocksTillUpgrade: ["System", "BlocksTillUpgrade"] as const,
     UpgradedToU32RefCount: ["System", "UpgradedToU32RefCount"] as const,
     UpgradedToTripleRefCount: ["System", "UpgradedToTripleRefCount"] as const,
     ExecutionPhase: ["System", "ExecutionPhase"] as const,
@@ -57,6 +58,7 @@ export const storage = Object.freeze({
   TransactionPayment: Object.freeze({
     NextFeeMultiplier: ["TransactionPayment", "NextFeeMultiplier"] as const,
     StorageVersion: ["TransactionPayment", "StorageVersion"] as const,
+    TxPaymentCredit: ["TransactionPayment", "TxPaymentCredit"] as const,
   }),
   SubtensorModule: Object.freeze({
     MinActivityCutoff: ["SubtensorModule", "MinActivityCutoff"] as const,
@@ -1114,6 +1116,7 @@ export const calls = Object.freeze({
     force_set_balance(who: ScaleValue, new_free: ScaleValue): GeneratedCall { return ["Balances", "force_set_balance", { "who": who, "new_free": new_free }] },
     force_transfer(source: ScaleValue, dest: ScaleValue, value: ScaleValue): GeneratedCall { return ["Balances", "force_transfer", { "source": source, "dest": dest, "value": value }] },
     force_unreserve(who: ScaleValue, amount: bigint | number | string): GeneratedCall { return ["Balances", "force_unreserve", { "who": who, "amount": amount }] },
+    force_unreserve_named(id: ScaleValue, who: ScaleValue, amount: bigint | number | string): GeneratedCall { return ["Balances", "force_unreserve_named", { "id": id, "who": who, "amount": amount }] },
     transfer_all(dest: ScaleValue, keep_alive: boolean): GeneratedCall { return ["Balances", "transfer_all", { "dest": dest, "keep_alive": keep_alive }] },
     transfer_allow_death(dest: ScaleValue, value: ScaleValue): GeneratedCall { return ["Balances", "transfer_allow_death", { "dest": dest, "value": value }] },
     transfer_keep_alive(dest: ScaleValue, value: ScaleValue): GeneratedCall { return ["Balances", "transfer_keep_alive", { "dest": dest, "value": value }] },
@@ -1728,6 +1731,15 @@ export const callDescriptors = [
     "pallet": "Balances",
     "function": "force_unreserve",
     "args": [
+      "who",
+      "amount"
+    ]
+  },
+  {
+    "pallet": "Balances",
+    "function": "force_unreserve_named",
+    "args": [
+      "id",
       "who",
       "amount"
     ]

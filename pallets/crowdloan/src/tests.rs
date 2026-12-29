@@ -971,7 +971,7 @@ fn test_contribute_fails_if_contribution_is_below_minimum_contribution() {
             assert_err!(
                 Crowdloan::contribute(RuntimeOrigin::signed(contributor), crowdloan_id, amount),
                 pallet_crowdloan::Error::<Test>::ContributionTooLow
-            )
+            );
         });
 }
 

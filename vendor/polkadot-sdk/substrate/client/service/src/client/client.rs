@@ -23,11 +23,13 @@ use super::{
 	CodeProvider,
 };
 use crate::client::notification_pinning::NotificationPinningWorker;
+use codec::Encode;
+use futures::channel::oneshot;
 use log::{debug, info, trace, warn};
 use parking_lot::{Mutex, RwLock};
 use prometheus_endpoint::Registry;
 use rand::Rng;
-use sc_chain_spec::{resolve_state_version_from_wasm, BuildGenesisBlock};
+use sc_chain_spec::BuildGenesisBlock;
 use sc_client_api::{
 	backend::{
 		self, apply_aux, BlockImportOperation, ClientImportOperation, FinalizeSummary, Finalizer,
@@ -40,8 +42,10 @@ use sc_client_api::{
 	},
 	execution_extensions::ExecutionExtensions,
 	notifications::{StorageEventStream, StorageNotifications},
-	CallExecutor, ExecutorProvider, KeysIter, OnFinalityAction, OnImportAction, PairsIter,
-	ProofProvider, TrieCacheContext, UnpinWorkerMessage, UsageProvider,
+	CallExecutor, DecodedCompactProof, ExecutorProvider, KeysIter, OnFinalityAction,
+	OnImportAction, PairsIter, PartialStateImport, PartialStateStore,
+	PrefetchedIndexedTransactions, ProofProvider, StaleBlock, TrieCacheContext, UnpinWorkerMessage,
+	UsageProvider,
 };
 use sc_consensus::{
 	BlockCheckParams, BlockImportParams, ForkChoiceStrategy, ImportResult, StateAction,
@@ -60,13 +64,14 @@ use sp_consensus::{BlockOrigin, BlockStatus, Error as ConsensusError};
 
 use sc_utils::mpsc::{tracing_unbounded, TracingUnboundedSender};
 use sp_core::{
-	storage::{ChildInfo, ChildType, PrefixedStorageKey, StorageChild, StorageData, StorageKey},
+	storage::{ChildInfo, ChildType, PrefixedStorageKey, StorageData, StorageKey},
 	traits::{CallContext, SpawnNamed},
+	H256,
 };
 use sp_runtime::{
 	generic::{BlockId, SignedBlock},
 	traits::{
-		Block as BlockT, BlockIdTo, HashingFor, Header as HeaderT, NumberFor, One,
+		Block as BlockT, BlockIdTo, Hash as HashT, HashingFor, Header as HeaderT, NumberFor, One,
 		SaturatedConversion, Zero,
 	},
 	Justification, Justifications, StateVersion,
@@ -83,10 +88,35 @@ use std::{
 	marker::PhantomData,
 	path::PathBuf,
 	sync::Arc,
+	time::Duration,
 };
 
 use super::call_executor::LocalCallExecutor;
 use sp_core::traits::CodeExecutor;
+
+/// Checks that `body` matches the extrinsics root of `header`.
+///
+/// The trie layout of the extrinsics root depends on the `system_version` of the runtime, which
+/// is not known when importing a block without state. Thus, both layouts are accepted.
+fn check_extrinsics_root<Block: BlockT>(
+	header: &Block::Header,
+	body: &[Block::Extrinsic],
+) -> sp_blockchain::Result<()> {
+	let extrinsics = body.iter().map(Encode::encode).collect::<Vec<_>>();
+	let expected = *header.extrinsics_root();
+	let v0_root = HashingFor::<Block>::ordered_trie_root(extrinsics.clone(), StateVersion::V0);
+
+	if v0_root == expected ||
+		HashingFor::<Block>::ordered_trie_root(extrinsics, StateVersion::V1) == expected
+	{
+		return Ok(());
+	}
+
+	Err(Error::ExtrinsicRootInvalid {
+		received: format!("{v0_root:?}"),
+		expected: format!("{expected:?}"),
+	})
+}
 
 type NotificationSinks<T> = Mutex<Vec<TracingUnboundedSender<T>>>;
 
@@ -114,6 +144,8 @@ where
 	telemetry: Option<TelemetryHandle>,
 	unpin_worker_sender: TracingUnboundedSender<UnpinWorkerMessage<Block>>,
 	code_provider: CodeProvider<Block, B, E>,
+	// Spawns the task that records a state sync target.
+	spawn_handle: Box<dyn SpawnNamed>,
 	_phantom: PhantomData<RA>,
 }
 
@@ -394,7 +426,7 @@ where
 				NewBlockState::Normal
 			};
 			let (header, body) = genesis_block.deconstruct();
-			op.set_block_data(header, Some(body), None, None, block_state)?;
+			op.set_block_data(header, Some(body), None, block_state, true)?;
 			backend.commit_operation(op)?;
 		}
 
@@ -421,6 +453,7 @@ where
 			telemetry,
 			unpin_worker_sender,
 			code_provider,
+			spawn_handle,
 			_phantom: Default::default(),
 		})
 	}
@@ -450,8 +483,12 @@ where
 	}
 
 	/// Get the RuntimeVersion at a given block.
-	pub fn runtime_version_at(&self, hash: Block::Hash) -> sp_blockchain::Result<RuntimeVersion> {
-		CallExecutor::runtime_version(&self.executor, hash)
+	pub fn runtime_version_at(
+		&self,
+		hash: Block::Hash,
+		call_context: CallContext,
+	) -> sp_blockchain::Result<RuntimeVersion> {
+		CallExecutor::runtime_version(&self.executor, hash, call_context)
 	}
 
 	/// Apply a checked and validated block to an operation.
@@ -471,19 +508,24 @@ where
 			justifications,
 			post_digests,
 			body,
-			indexed_body,
 			finalized,
 			auxiliary,
 			fork_choice,
 			intermediates,
 			import_existing,
 			create_gap,
+			prefetched_indexed_transactions,
 			..
 		} = import_block;
 
 		if !intermediates.is_empty() {
-			return Err(Error::IncompletePipeline)
+			return Err(Error::IncompletePipeline);
 		}
+
+		let PrefetchedIndexedTransactions { ops: prefetched_index_ops, renew_payloads } =
+			prefetched_indexed_transactions;
+		operation.op.set_renew_payloads(renew_payloads)?;
+		operation.op.update_transaction_index(prefetched_index_ops)?;
 
 		let fork_choice = fork_choice.ok_or(Error::IncompletePipeline)?;
 
@@ -511,7 +553,6 @@ where
 			import_headers,
 			justifications,
 			body,
-			indexed_body,
 			storage_changes,
 			finalized,
 			auxiliary,
@@ -548,7 +589,6 @@ where
 		import_headers: PrePostHeader<Block::Header>,
 		justifications: Option<Justifications>,
 		body: Option<Vec<Block::Extrinsic>>,
-		indexed_body: Option<Vec<Vec<u8>>>,
 		storage_changes: Option<sc_consensus::StorageChanges<Block>>,
 		finalized: bool,
 		aux: Vec<(Vec<u8>, Option<Vec<u8>>)>,
@@ -563,6 +603,7 @@ where
 		let status = self.backend.blockchain().status(hash)?;
 		let parent_exists =
 			self.backend.blockchain().status(parent_hash)? == blockchain::BlockStatus::InChain;
+
 		match (import_existing, status) {
 			(false, blockchain::BlockStatus::InChain) => return Ok(ImportResult::AlreadyInChain),
 			(false, blockchain::BlockStatus::Unknown) => {},
@@ -580,87 +621,44 @@ where
 			*import_headers.post().number() <= info.finalized_number &&
 			!gap_block
 		{
-			return Err(sp_blockchain::Error::NotInFinalizedChain)
+			return Err(sp_blockchain::Error::NotInFinalizedChain);
 		}
 
 		// this is a fairly arbitrary choice of where to draw the line on making notifications,
 		// but the general goal is to only make notifications when we are already fully synced
 		// and get a new chain head.
 		let make_notifications = match origin {
-			BlockOrigin::NetworkBroadcast | BlockOrigin::Own | BlockOrigin::ConsensusBroadcast =>
-				true,
-			BlockOrigin::Genesis | BlockOrigin::NetworkInitialSync | BlockOrigin::File => false,
+			BlockOrigin::NetworkBroadcast | BlockOrigin::Own | BlockOrigin::ConsensusBroadcast => {
+				true
+			},
+			BlockOrigin::Genesis |
+			BlockOrigin::NetworkInitialSync |
+			BlockOrigin::File |
+			BlockOrigin::WarpSync |
+			BlockOrigin::GapSync => false,
 		};
 
 		let storage_changes = match storage_changes {
-			Some(storage_changes) => {
-				let storage_changes = match storage_changes {
-					sc_consensus::StorageChanges::Changes(storage_changes) => {
-						self.backend.begin_state_operation(&mut operation.op, parent_hash)?;
-						let (main_sc, child_sc, offchain_sc, tx, _, tx_index) =
-							storage_changes.into_inner();
+			Some(sc_consensus::StorageChanges::Changes(storage_changes)) => {
+				self.backend.begin_state_operation(&mut operation.op, parent_hash)?;
+				let (main_sc, child_sc, offchain_sc, tx, _, tx_index) =
+					storage_changes.into_inner();
 
-						if self.config.offchain_indexing_api {
-							operation.op.update_offchain_storage(offchain_sc)?;
-						}
+				if self.config.offchain_indexing_api {
+					operation.op.update_offchain_storage(offchain_sc)?;
+				}
 
-						operation.op.update_db_storage(tx)?;
-						operation.op.update_storage(main_sc.clone(), child_sc.clone())?;
-						operation.op.update_transaction_index(tx_index)?;
+				operation.op.update_db_storage(tx)?;
+				operation.op.update_storage(main_sc.clone(), child_sc.clone())?;
+				operation.op.update_transaction_index(tx_index)?;
 
-						Some((main_sc, child_sc))
-					},
-					sc_consensus::StorageChanges::Import(changes) => {
-						let mut storage = sp_storage::Storage::default();
-						for state in changes.state.0.into_iter() {
-							if state.parent_storage_keys.is_empty() && state.state_root.is_empty() {
-								for (key, value) in state.key_values.into_iter() {
-									storage.top.insert(key, value);
-								}
-							} else {
-								for parent_storage in state.parent_storage_keys {
-									let storage_key = PrefixedStorageKey::new_ref(&parent_storage);
-									let storage_key =
-										match ChildType::from_prefixed_key(storage_key) {
-											Some((ChildType::ParentKeyId, storage_key)) =>
-												storage_key,
-											None =>
-												return Err(Error::Backend(
-													"Invalid child storage key.".to_string(),
-												)),
-										};
-									let entry = storage
-										.children_default
-										.entry(storage_key.to_vec())
-										.or_insert_with(|| StorageChild {
-											data: Default::default(),
-											child_info: ChildInfo::new_default(storage_key),
-										});
-									for (key, value) in state.key_values.iter() {
-										entry.data.insert(key.clone(), value.clone());
-									}
-								}
-							}
-						}
-
-						// This is use by fast sync for runtime version to be resolvable from
-						// changes.
-						let state_version = resolve_state_version_from_wasm::<_, HashingFor<Block>>(
-							&storage,
-							&self.executor,
-						)?;
-						let state_root = operation.op.reset_storage(storage, state_version)?;
-						if state_root != *import_headers.post().state_root() {
-							// State root mismatch when importing state. This should not happen in
-							// safe fast sync mode, but may happen in unsafe mode.
-							warn!("Error importing state: State root mismatch.");
-							return Err(Error::InvalidStateRoot)
-						}
-						None
-					},
-				};
-
-				storage_changes
+				Some((main_sc, child_sc))
+			},
+			Some(sc_consensus::StorageChanges::Import) => {
+				let state_root = *import_headers.post().state_root();
+				partial_state_store(&*self.backend)?.check_complete(state_root)?;
+				operation.op.mark_state_synced()?;
+				None
 			},
 			None => None,
 		};
@@ -680,8 +678,9 @@ where
 		let is_new_best = !gap_block &&
 			(finalized ||
 				match fork_choice {
-					ForkChoiceStrategy::LongestChain =>
-						import_headers.post().number() > &info.best_number,
+					ForkChoiceStrategy::LongestChain => {
+						import_headers.post().number() > &info.best_number
+					},
 					ForkChoiceStrategy::Custom(v) => v,
 				});
 
@@ -692,6 +691,10 @@ where
 		} else {
 			NewBlockState::Normal
 		};
+
+		// Warp sync imported blocks shall be stored in the DB, but they should not be registered
+		// as leaves.
+		let register_as_leaf = origin != BlockOrigin::WarpSync;
 
 		let tree_route = if is_new_best && info.best_hash != parent_hash && parent_exists {
 			let route_from_best =
@@ -712,9 +715,9 @@ where
 		operation.op.set_block_data(
 			import_headers.post().clone(),
 			body,
-			indexed_body,
 			justifications,
 			leaf_state,
+			register_as_leaf,
 		)?;
 
 		operation.op.insert_aux(aux)?;
@@ -737,29 +740,24 @@ where
 					None => FinalizeSummary {
 						header: header.clone(),
 						finalized: vec![hash],
-						stale_heads: Vec::new(),
+						stale_blocks: Vec::new(),
 					},
 				};
 
 				if parent_exists {
-					// Add to the stale list all heads that are branching from parent besides our
-					// current `head`.
-					for head in self
-						.backend
-						.blockchain()
-						.leaves()?
-						.into_iter()
-						.filter(|h| *h != parent_hash)
-					{
-						let route_from_parent = sp_blockchain::tree_route(
-							self.backend.blockchain(),
-							parent_hash,
-							head,
-						)?;
-						if route_from_parent.retracted().is_empty() {
-							summary.stale_heads.push(head);
-						}
-					}
+					// The stale blocks that will be displaced after the block is finalized.
+					let stale_heads = self.backend.blockchain().displaced_leaves_after_finalizing(
+						hash,
+						*header.number(),
+						parent_hash,
+					)?;
+
+					summary.stale_blocks.extend(stale_heads.displaced_blocks.into_iter().map(
+						|b| StaleBlock {
+							hash: b,
+							is_head: stale_heads.displaced_leaves.iter().any(|(_, h)| *h == b),
+						},
+					));
 				}
 				operation.notify_finalized = Some(summary);
 			}
@@ -805,22 +803,31 @@ where
 		let state_action = std::mem::replace(&mut import_block.state_action, StateAction::Skip);
 		let (enact_state, storage_changes) = match (self.block_status(*parent_hash)?, state_action)
 		{
-			(BlockStatus::KnownBad, _) =>
-				return Ok(PrepareStorageChangesResult::Discard(ImportResult::KnownBad)),
+			(BlockStatus::KnownBad, _) => {
+				return Ok(PrepareStorageChangesResult::Discard(ImportResult::KnownBad))
+			},
 			(
 				BlockStatus::InChainPruned,
 				StateAction::ApplyChanges(sc_consensus::StorageChanges::Changes(_)),
 			) => return Ok(PrepareStorageChangesResult::Discard(ImportResult::MissingState)),
 			(_, StateAction::ApplyChanges(changes)) => (true, Some(changes)),
-			(BlockStatus::Unknown, _) =>
-				return Ok(PrepareStorageChangesResult::Discard(ImportResult::UnknownParent)),
 			(_, StateAction::Skip) => (false, None),
-			(BlockStatus::InChainPruned, StateAction::Execute) =>
-				return Ok(PrepareStorageChangesResult::Discard(ImportResult::MissingState)),
+			(BlockStatus::Unknown, _) => {
+				return Ok(PrepareStorageChangesResult::Discard(ImportResult::UnknownParent))
+			},
+			(BlockStatus::InChainPruned, StateAction::Execute) => {
+				return Ok(PrepareStorageChangesResult::Discard(ImportResult::MissingState))
+			},
 			(BlockStatus::InChainPruned, StateAction::ExecuteIfPossible) => (false, None),
 			(_, StateAction::Execute) => (true, None),
 			(_, StateAction::ExecuteIfPossible) => (true, None),
 		};
+
+		// Executed blocks have their extrinsics root checked by the runtime.
+		let execute = enact_state && storage_changes.is_none();
+		if let (false, Some(body)) = (execute, &import_block.body) {
+			check_extrinsics_root::<Block>(&import_block.header, body)?;
+		}
 
 		let storage_changes = match (enact_state, storage_changes, &import_block.body) {
 			// We have storage changes and should enact the state, so we don't need to do anything
@@ -830,7 +837,7 @@ where
 			// block.
 			(true, None, Some(ref body)) => {
 				let mut runtime_api = self.runtime_api();
-				let call_context = CallContext::Onchain;
+				let call_context = CallContext::Onchain { import: true };
 				runtime_api.set_call_context(call_context);
 
 				if self.config.enable_import_proof_recording {
@@ -843,7 +850,7 @@ where
 
 				runtime_api.execute_block(
 					*parent_hash,
-					Block::new(import_block.header.clone(), body.clone()),
+					Block::new(import_block.header.clone(), body.clone()).into(),
 				)?;
 
 				let state = self.backend.state_at(*parent_hash, call_context.into())?;
@@ -853,7 +860,7 @@ where
 
 				if import_block.header.state_root() != &gen_storage_changes.transaction_storage_root
 				{
-					return Err(Error::InvalidStateRoot)
+					return Err(Error::InvalidStateRoot);
 				}
 				Some(sc_consensus::StorageChanges::Changes(gen_storage_changes))
 			},
@@ -879,7 +886,7 @@ where
 				"Possible safety violation: attempted to re-finalize last finalized block {:?} ",
 				hash,
 			);
-			return Ok(())
+			return Ok(());
 		}
 
 		// Find tree route from last finalized to given block.
@@ -893,7 +900,7 @@ where
 				retracted, info.finalized_hash
 			);
 
-			return Err(sp_blockchain::Error::NotInFinalizedChain)
+			return Err(sp_blockchain::Error::NotInFinalizedChain);
 		}
 
 		// We may need to coercively update the best block if there is more than one
@@ -935,30 +942,28 @@ where
 			let finalized =
 				route_from_finalized.enacted().iter().map(|elem| elem.hash).collect::<Vec<_>>();
 
-			let block_number = route_from_finalized
-				.last()
-				.expect(
-					"The block to finalize is always the latest \
-						block in the route to the finalized block; qed",
-				)
-				.number;
-
-			// The stale heads are the leaves that will be displaced after the
-			// block is finalized.
-			let stale_heads = self
-				.backend
-				.blockchain()
-				.displaced_leaves_after_finalizing(hash, block_number)?
-				.hashes()
-				.collect();
-
 			let header = self
 				.backend
 				.blockchain()
 				.header(hash)?
 				.expect("Block to finalize expected to be onchain; qed");
+			let block_number = *header.number();
 
-			operation.notify_finalized = Some(FinalizeSummary { header, finalized, stale_heads });
+			// The stale blocks that will be displaced after the block is finalized.
+			let mut stale_blocks = Vec::new();
+
+			let stale_heads = self.backend.blockchain().displaced_leaves_after_finalizing(
+				hash,
+				block_number,
+				*header.parent_hash(),
+			)?;
+
+			stale_blocks.extend(stale_heads.displaced_blocks.into_iter().map(|b| StaleBlock {
+				hash: b,
+				is_head: stale_heads.displaced_leaves.iter().any(|(_, h)| *h == b),
+			}));
+
+			operation.notify_finalized = Some(FinalizeSummary { header, finalized, stale_blocks });
 		}
 
 		Ok(())
@@ -977,7 +982,7 @@ where
 				// since we won't be running the loop below which
 				// would also remove any closed sinks.
 				sinks.retain(|sink| !sink.is_closed());
-				return Ok(())
+				return Ok(());
 			},
 		};
 
@@ -1013,7 +1018,7 @@ where
 
 				self.every_import_notification_sinks.lock().retain(|sink| !sink.is_closed());
 
-				return Ok(())
+				return Ok(());
 			},
 		};
 
@@ -1112,17 +1117,18 @@ where
 			.as_ref()
 			.map_or(false, |importing| &hash == importing)
 		{
-			return Ok(BlockStatus::Queued)
+			return Ok(BlockStatus::Queued);
 		}
 
 		let hash_and_number = self.backend.blockchain().number(hash)?.map(|n| (hash, n));
 		match hash_and_number {
-			Some((hash, number)) =>
+			Some((hash, number)) => {
 				if self.backend.have_state_at(hash, number) {
 					Ok(BlockStatus::InChainWithState)
 				} else {
 					Ok(BlockStatus::InChainPruned)
-				},
+				}
+			},
 			None => Ok(BlockStatus::Unknown),
 		}
 	}
@@ -1158,7 +1164,7 @@ where
 
 		let genesis_hash = self.backend.blockchain().info().genesis_hash;
 		if genesis_hash == target_hash {
-			return Ok(Vec::new())
+			return Ok(Vec::new());
 		}
 
 		let mut current_hash = target_hash;
@@ -1174,7 +1180,7 @@ where
 			current_hash = ancestor_hash;
 
 			if genesis_hash == current_hash {
-				break
+				break;
 			}
 
 			current = ancestor;
@@ -1229,8 +1235,9 @@ where
 		hash: Block::Hash,
 		method: &str,
 		call_data: &[u8],
+		timeout: Option<Duration>,
 	) -> sp_blockchain::Result<(Vec<u8>, StorageProof)> {
-		self.executor.prove_execution(hash, method, call_data)
+		self.executor.prove_execution(hash, method, call_data, timeout)
 	}
 
 	fn read_proof_collection(
@@ -1259,14 +1266,15 @@ where
 		size_limit: usize,
 	) -> sp_blockchain::Result<Vec<(KeyValueStorageLevel, bool)>> {
 		if start_key.len() > MAX_NESTED_TRIE_DEPTH {
-			return Err(Error::Backend("Invalid start key.".to_string()))
+			return Err(Error::Backend("Invalid start key.".to_string()));
 		}
 		let state = self.state_at(hash)?;
 		let child_info = |storage_key: &Vec<u8>| -> sp_blockchain::Result<ChildInfo> {
 			let storage_key = PrefixedStorageKey::new_ref(storage_key);
 			match ChildType::from_prefixed_key(storage_key) {
-				Some((ChildType::ParentKeyId, storage_key)) =>
-					Ok(ChildInfo::new_default(storage_key)),
+				Some((ChildType::ParentKeyId, storage_key)) => {
+					Ok(ChildInfo::new_default(storage_key))
+				},
 				None => Err(Error::Backend("Invalid child storage key.".to_string())),
 			}
 		};
@@ -1278,7 +1286,7 @@ where
 			{
 				Some((child_info(start_key)?, child_root))
 			} else {
-				return Err(Error::Backend("Invalid root start key.".to_string()))
+				return Err(Error::Backend("Invalid root start key.".to_string()));
 			}
 		} else {
 			None
@@ -1322,7 +1330,7 @@ where
 				let size = value.len() + next_key.len();
 				if total_size + size > size_limit && !entries.is_empty() {
 					complete = false;
-					break
+					break;
 				}
 				total_size += size;
 
@@ -1333,7 +1341,7 @@ where
 					child_roots.insert(value.clone());
 					switch_child_key = Some((next_key.clone(), value.clone()));
 					entries.push((next_key.clone(), value));
-					break
+					break;
 				}
 				entries.push((next_key.clone(), value));
 				current_key = next_key;
@@ -1353,12 +1361,12 @@ where
 					complete,
 				));
 				if !complete {
-					break
+					break;
 				}
 			} else {
 				result[0].0.key_values.extend(entries.into_iter());
 				result[0].1 = complete;
-				break
+				break;
 			}
 		}
 		Ok(result)
@@ -1369,22 +1377,90 @@ where
 		root: Block::Hash,
 		proof: CompactProof,
 		start_key: &[Vec<u8>],
-	) -> sp_blockchain::Result<(KeyValueStates, usize)> {
+	) -> sp_blockchain::Result<(KeyValueStates, usize, DecodedCompactProof<HashingFor<Block>>)> {
 		let mut db = sp_state_machine::MemoryDB::<HashingFor<Block>>::new(&[]);
 		// Compact encoding
 		sp_trie::decode_compact::<sp_state_machine::LayoutV0<HashingFor<Block>>, _, _>(
 			&mut db,
 			proof.iter_compact_encoded_nodes(),
-			Some(&root),
+			&root,
 		)
 		.map_err(|e| sp_blockchain::Error::from_state(Box::new(e)))?;
 		let proving_backend = sp_state_machine::TrieBackendBuilder::new(db, root).build();
-		let state = read_range_proof_check_with_child_on_proving_backend::<HashingFor<Block>>(
-			&proving_backend,
-			start_key,
-		)?;
+		let (key_values, completed) = read_range_proof_check_with_child_on_proving_backend::<
+			HashingFor<Block>,
+		>(&proving_backend, start_key)?;
+		let db = proving_backend.into_storage();
+		Ok((key_values, completed, db))
+	}
+}
 
-		Ok(state)
+/// The backend's partial-state store, or the error every state sync operation fails with on a
+/// backend that has none.
+fn partial_state_store<B, Block>(
+	backend: &B,
+) -> sp_blockchain::Result<&dyn PartialStateStore<Block>>
+where
+	B: backend::Backend<Block>,
+	Block: BlockT,
+{
+	backend.partial_state().ok_or_else(|| {
+		sp_blockchain::Error::Backend("state sync is not supported by this backend".into())
+	})
+}
+
+impl<B, E, Block, RA> PartialStateImport<Block> for Client<B, E, Block, RA>
+where
+	B: backend::Backend<Block> + 'static,
+	E: CallExecutor<Block>,
+	Block: BlockT,
+{
+	fn begin_partial_state(
+		&self,
+		target: sc_client_api::partial_state::PartialStateTarget<Block>,
+	) -> oneshot::Receiver<sp_blockchain::Result<()>> {
+		let (result, receiver) = oneshot::channel();
+		let backend = self.backend.clone();
+		self.spawn_handle.spawn_blocking(
+			"state-sync-begin",
+			None,
+			Box::pin(async move {
+				let recorded = partial_state_store(&*backend).and_then(|store| {
+					// Beginning over an earlier sync removes its nodes, so no block import may
+					// run meanwhile.
+					let _import_lock = backend.get_import_lock().write();
+					if result.is_canceled() {
+						// The sync that asked was dropped, and a later one may already have begun.
+						return Ok(());
+					}
+					store.begin(target)
+				});
+				let _ = result.send(recorded);
+			}),
+		);
+		receiver
+	}
+
+	fn import_partial_state(
+		&self,
+		chunk: &sc_client_api::partial_state::StateSyncChunkFor<Block>,
+	) -> sp_blockchain::Result<()> {
+		let store = partial_state_store(&*self.backend)?;
+		let _import_lock = self.backend.get_import_lock().write();
+		store.import(chunk)
+	}
+
+	fn resumable_partial_state(
+		&self,
+	) -> sp_blockchain::Result<Option<sc_client_api::partial_state::ResumablePartialState<Block>>>
+	{
+		partial_state_store(&*self.backend)?.resumable()
+	}
+
+	fn abandon_partial_state(&self) -> sp_blockchain::Result<()> {
+		let store = partial_state_store(&*self.backend)?;
+		let _import_lock = self.backend.get_import_lock().write();
+		store.abandon()
 	}
 }
 
@@ -1455,6 +1531,17 @@ where
 			.storage(&key.0)
 			.map_err(|e| sp_blockchain::Error::from_state(Box::new(e)))?
 			.map(StorageData))
+	}
+
+	fn partial_state_storage(
+		&self,
+		state_root: Block::Hash,
+		key: &StorageKey,
+	) -> sp_blockchain::Result<Option<StorageData>> {
+		let Some(store) = self.backend.partial_state() else {
+			return Ok(None);
+		};
+		store.storage(state_root, &key.0).map(|opt| opt.map(StorageData))
 	}
 
 	fn storage_hash(
@@ -1647,7 +1734,7 @@ where
 {
 	type Api = <RA as ConstructRuntimeApi<Block, Self>>::RuntimeApi;
 
-	fn runtime_api(&self) -> ApiRef<Self::Api> {
+	fn runtime_api(&self) -> ApiRef<'_, Self::Api> {
 		RA::construct_runtime_api(self)
 	}
 }
@@ -1675,8 +1762,12 @@ where
 			.map_err(Into::into)
 	}
 
-	fn runtime_version_at(&self, hash: Block::Hash) -> Result<RuntimeVersion, sp_api::ApiError> {
-		CallExecutor::runtime_version(&self.executor, hash).map_err(Into::into)
+	fn runtime_version_at(
+		&self,
+		hash: Block::Hash,
+		call_context: CallContext,
+	) -> Result<RuntimeVersion, sp_api::ApiError> {
+		CallExecutor::runtime_version(&self.executor, hash, call_context).map_err(Into::into)
 	}
 
 	fn state_at(&self, at: Block::Hash) -> Result<Self::StateBackend, sp_api::ApiError> {
@@ -1763,7 +1854,7 @@ where
 		match self.block_rules.lookup(number, &hash) {
 			BlockLookupResult::KnownBad => {
 				trace!("Rejecting known bad block: #{} {:?}", number, hash);
-				return Ok(ImportResult::KnownBad)
+				return Ok(ImportResult::KnownBad);
 			},
 			BlockLookupResult::Expected(expected_hash) => {
 				trace!(
@@ -1772,7 +1863,7 @@ where
 					expected_hash,
 					number
 				);
-				return Ok(ImportResult::KnownBad)
+				return Ok(ImportResult::KnownBad);
 			},
 			BlockLookupResult::NotSpecial => {},
 		}
@@ -1783,10 +1874,12 @@ where
 			.block_status(hash)
 			.map_err(|e| ConsensusError::ClientImport(e.to_string()))?
 		{
-			BlockStatus::InChainWithState | BlockStatus::Queued =>
-				return Ok(ImportResult::AlreadyInChain),
-			BlockStatus::InChainPruned if !import_existing =>
-				return Ok(ImportResult::AlreadyInChain),
+			BlockStatus::InChainWithState | BlockStatus::Queued => {
+				return Ok(ImportResult::AlreadyInChain)
+			},
+			BlockStatus::InChainPruned if !import_existing => {
+				return Ok(ImportResult::AlreadyInChain)
+			},
 			BlockStatus::InChainPruned => {},
 			BlockStatus::Unknown => {},
 			BlockStatus::KnownBad => return Ok(ImportResult::KnownBad),
@@ -1982,8 +2075,9 @@ where
 
 	fn block(&self, hash: Block::Hash) -> sp_blockchain::Result<Option<SignedBlock<Block>>> {
 		Ok(match (self.header(hash)?, self.body(hash)?, self.justifications(hash)?) {
-			(Some(header), Some(extrinsics), justifications) =>
-				Some(SignedBlock { block: Block::new(header, extrinsics), justifications }),
+			(Some(header), Some(extrinsics), justifications) => {
+				Some(SignedBlock { block: Block::new(header, extrinsics), justifications })
+			},
 			_ => None,
 		})
 	}
@@ -2000,12 +2094,16 @@ where
 		self.backend.blockchain().hash(number)
 	}
 
-	fn indexed_transaction(&self, hash: Block::Hash) -> sp_blockchain::Result<Option<Vec<u8>>> {
+	fn indexed_transaction(&self, hash: H256) -> sp_blockchain::Result<Option<Vec<u8>>> {
 		self.backend.blockchain().indexed_transaction(hash)
 	}
 
-	fn has_indexed_transaction(&self, hash: Block::Hash) -> sp_blockchain::Result<bool> {
+	fn has_indexed_transaction(&self, hash: H256) -> sp_blockchain::Result<bool> {
 		self.backend.blockchain().has_indexed_transaction(hash)
+	}
+
+	fn block_indexed_hashes(&self, hash: Block::Hash) -> sp_blockchain::Result<Option<Vec<H256>>> {
+		self.backend.blockchain().block_indexed_hashes(hash)
 	}
 
 	fn block_indexed_body(&self, hash: Block::Hash) -> sp_blockchain::Result<Option<Vec<Vec<u8>>>> {
@@ -2123,6 +2221,16 @@ where
 		self.backend
 			.blockchain()
 			.number(hash)
+			.map_err(|e| sp_transaction_storage_proof::Error::Application(Box::new(e)))
+	}
+
+	fn indexed_transaction(
+		&self,
+		hash: &sp_transaction_storage_proof::ContentHash,
+	) -> Result<Option<Vec<u8>>, sp_transaction_storage_proof::Error> {
+		self.backend
+			.blockchain()
+			.indexed_transaction(H256::from(*hash))
 			.map_err(|e| sp_transaction_storage_proof::Error::Application(Box::new(e)))
 	}
 }

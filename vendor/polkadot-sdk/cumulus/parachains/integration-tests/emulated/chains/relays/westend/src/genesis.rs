@@ -19,7 +19,6 @@ use sp_authority_discovery::AuthorityId as AuthorityDiscoveryId;
 use sp_consensus_babe::AuthorityId as BabeId;
 use sp_consensus_beefy::ecdsa_crypto::AuthorityId as BeefyId;
 use sp_core::storage::Storage;
-use sp_runtime::Perbill;
 
 // Polkadot
 use polkadot_primitives::{AssignmentId, ValidatorId};
@@ -33,7 +32,6 @@ use westend_runtime_constants::currency::UNITS as WND;
 
 pub const ED: Balance = westend_runtime_constants::currency::EXISTENTIAL_DEPOSIT;
 const ENDOWMENT: u128 = 1_000_000 * WND;
-const STASH: u128 = 100 * WND;
 
 fn session_keys(
 	babe: BabeId,
@@ -57,7 +55,16 @@ pub fn genesis() -> Storage {
 	let genesis_config = westend_runtime::RuntimeGenesisConfig {
 		system: westend_runtime::SystemConfig::default(),
 		balances: westend_runtime::BalancesConfig {
-			balances: accounts::init_balances().iter().cloned().map(|k| (k, ENDOWMENT)).collect(),
+			balances: accounts::init_balances()
+				.iter()
+				.cloned()
+				.map(|k| (k, ENDOWMENT))
+				.chain(std::iter::once((
+					westend_runtime::XcmPallet::trap_account()
+						.expect("the trap location converts to an account; qed"),
+					westend_runtime::ExistentialDeposit::get(),
+				)))
+				.collect(),
 			..Default::default()
 		},
 		session: westend_runtime::SessionConfig {
@@ -78,18 +85,6 @@ pub fn genesis() -> Storage {
 					)
 				})
 				.collect::<Vec<_>>(),
-			..Default::default()
-		},
-		staking: westend_runtime::StakingConfig {
-			validator_count: validators::initial_authorities().len() as u32,
-			minimum_validator_count: 1,
-			stakers: validators::initial_authorities()
-				.iter()
-				.map(|x| (x.0.clone(), x.1.clone(), STASH, pallet_staking::StakerStatus::Validator))
-				.collect(),
-			invulnerables: validators::initial_authorities().iter().map(|x| x.0.clone()).collect(),
-			force_era: pallet_staking::Forcing::ForceNone,
-			slash_reward_fraction: Perbill::from_percent(10),
 			..Default::default()
 		},
 		babe: westend_runtime::BabeConfig {

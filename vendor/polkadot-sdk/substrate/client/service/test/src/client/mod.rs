@@ -21,12 +21,15 @@ use codec::{Decode, Encode, Joiner};
 use futures::executor::block_on;
 use sc_block_builder::BlockBuilderBuilder;
 use sc_client_api::{
-	in_mem, Backend as BackendT, BlockBackend, BlockchainEvents, ExecutorProvider,
-	FinalityNotifications, HeaderBackend, StorageProvider,
+	in_mem,
+	partial_state::{PartialStateTarget, StateSyncChunkFor},
+	Backend as BackendT, BlockBackend, BlockchainEvents, ExecutorProvider, FinalityNotifications,
+	HeaderBackend, PartialStateImport, ProofProvider, StorageProvider,
 };
 use sc_client_db::{Backend, BlocksPruning, DatabaseSettings, DatabaseSource, PruningMode};
 use sc_consensus::{
 	BlockCheckParams, BlockImport, BlockImportParams, ForkChoiceStrategy, ImportResult,
+	StateAction, StorageChanges,
 };
 use sc_executor::WasmExecutor;
 use sc_service::client::{new_with_backend, Client, LocalCallExecutor};
@@ -38,9 +41,16 @@ use sp_runtime::{
 	traits::{BlakeTwo256, Block as BlockT, Header as HeaderT},
 	ConsensusEngineId, Justifications, StateVersion,
 };
-use sp_state_machine::{backend::Backend as _, InMemoryBackend, OverlayedChanges, StateMachine};
+use sp_state_machine::{
+	backend::{Backend as _, TryPendingCode},
+	InMemoryBackend, OverlayedChanges, StateMachine,
+};
 use sp_storage::{ChildInfo, StorageKey};
-use std::{collections::HashSet, sync::Arc};
+use std::{
+	collections::HashSet,
+	sync::Arc,
+	time::{Duration, Instant},
+};
 use substrate_test_runtime::TestAPI;
 use substrate_test_runtime_client::{
 	runtime::{
@@ -52,6 +62,7 @@ use substrate_test_runtime_client::{
 	TestClientBuilder, TestClientBuilderExt,
 };
 
+mod check_inherents;
 mod db;
 
 const TEST_ENGINE_ID: ConsensusEngineId = *b"TEST";
@@ -72,7 +83,8 @@ fn construct_block(
 		digest: Digest { logs: vec![] },
 	};
 	let mut overlay = OverlayedChanges::default();
-	let backend_runtime_code = sp_state_machine::backend::BackendRuntimeCode::new(backend);
+	let backend_runtime_code =
+		sp_state_machine::backend::BackendRuntimeCode::new(backend, TryPendingCode::No);
 	let runtime_code = backend_runtime_code.runtime_code().expect("Code is part of the backend");
 
 	StateMachine::new(
@@ -83,7 +95,8 @@ fn construct_block(
 		&header.encode(),
 		&mut Default::default(),
 		&runtime_code,
-		CallContext::Onchain,
+		CallContext::Onchain { import: false },
+		substrate_test_runtime::VERSION.state_version(),
 	)
 	.execute()
 	.unwrap();
@@ -97,7 +110,8 @@ fn construct_block(
 			&tx.encode(),
 			&mut Default::default(),
 			&runtime_code,
-			CallContext::Onchain,
+			CallContext::Onchain { import: false },
+			substrate_test_runtime::VERSION.state_version(),
 		)
 		.execute()
 		.unwrap();
@@ -111,7 +125,8 @@ fn construct_block(
 		&[],
 		&mut Default::default(),
 		&runtime_code,
-		CallContext::Onchain,
+		CallContext::Onchain { import: false },
+		substrate_test_runtime::VERSION.state_version(),
 	)
 	.execute()
 	.unwrap();
@@ -134,18 +149,20 @@ fn block1(genesis_hash: Hash, backend: &InMemoryBackend<BlakeTwo256>) -> Vec<u8>
 	)
 }
 
+#[track_caller]
 fn finality_notification_check(
 	notifications: &mut FinalityNotifications<Block>,
 	finalized: &[Hash],
-	stale_heads: &[Hash],
+	stale_blocks: &[Hash],
 ) {
 	match notifications.try_recv() {
 		Ok(notif) => {
-			let stale_heads_expected: HashSet<_> = stale_heads.iter().collect();
-			let stale_heads: HashSet<_> = notif.stale_heads.iter().collect();
+			let stale_blocks_expected = HashSet::<H256>::from_iter(stale_blocks.iter().copied());
+			let stale_blocks = HashSet::from_iter(notif.stale_blocks.into_iter().map(|b| b.hash));
+
 			assert_eq!(notif.tree_route.as_ref(), &finalized[..finalized.len() - 1]);
 			assert_eq!(notif.hash, *finalized.last().unwrap());
-			assert_eq!(stale_heads, stale_heads_expected);
+			assert_eq!(stale_blocks, stale_blocks_expected);
 		},
 		Err(TryRecvError::Closed) => {
 			panic!("unexpected notification result, client send channel was closed")
@@ -166,7 +183,8 @@ fn construct_genesis_should_work_with_native() {
 
 	let backend = InMemoryBackend::from((storage, StateVersion::default()));
 	let b1data = block1(genesis_hash, &backend);
-	let backend_runtime_code = sp_state_machine::backend::BackendRuntimeCode::new(&backend);
+	let backend_runtime_code =
+		sp_state_machine::backend::BackendRuntimeCode::new(&backend, TryPendingCode::No);
 	let runtime_code = backend_runtime_code.runtime_code().expect("Code is part of the backend");
 
 	let mut overlay = OverlayedChanges::default();
@@ -179,7 +197,8 @@ fn construct_genesis_should_work_with_native() {
 		&b1data,
 		&mut Default::default(),
 		&runtime_code,
-		CallContext::Onchain,
+		CallContext::Onchain { import: false },
+		substrate_test_runtime::VERSION.state_version(),
 	)
 	.execute()
 	.unwrap();
@@ -197,7 +216,8 @@ fn construct_genesis_should_work_with_wasm() {
 
 	let backend = InMemoryBackend::from((storage, StateVersion::default()));
 	let b1data = block1(genesis_hash, &backend);
-	let backend_runtime_code = sp_state_machine::backend::BackendRuntimeCode::new(&backend);
+	let backend_runtime_code =
+		sp_state_machine::backend::BackendRuntimeCode::new(&backend, TryPendingCode::No);
 	let runtime_code = backend_runtime_code.runtime_code().expect("Code is part of the backend");
 
 	let mut overlay = OverlayedChanges::default();
@@ -210,7 +230,8 @@ fn construct_genesis_should_work_with_wasm() {
 		&b1data,
 		&mut Default::default(),
 		&runtime_code,
-		CallContext::Onchain,
+		CallContext::Onchain { import: false },
+		substrate_test_runtime::VERSION.state_version(),
 	)
 	.execute()
 	.unwrap();
@@ -342,7 +363,7 @@ fn block_builder_does_not_include_invalid() {
 		.is_err());
 
 	let block = builder.build().unwrap().block;
-	//transfer from Eve should not be included
+	// transfer from Eve should not be included
 	assert_eq!(block.extrinsics.len(), 1);
 	block_on(client.import(BlockOrigin::Own, block)).unwrap();
 
@@ -422,8 +443,8 @@ fn uncles_with_multiple_forks() {
 	// block tree:
 	// G -> A1 -> A2 -> A3 -> A4 -> A5
 	//      A1 -> B2 -> B3 -> B4
-	//	          B2 -> C3
-	//	    A1 -> D2
+	// 	          B2 -> C3
+	// 	    A1 -> D2
 	let client = substrate_test_runtime_client::new();
 
 	// G -> A1
@@ -1154,7 +1175,7 @@ fn importing_diverged_finalized_block_should_trigger_reorg() {
 
 	assert_eq!(client.chain_info().finalized_hash, b1.hash());
 
-	finality_notification_check(&mut finality_notifications, &[b1.hash()], &[a2.hash()]);
+	finality_notification_check(&mut finality_notifications, &[b1.hash()], &[a1.hash(), a2.hash()]);
 	assert!(matches!(finality_notifications.try_recv().unwrap_err(), TryRecvError::Empty));
 }
 
@@ -1228,6 +1249,8 @@ fn finalizing_diverged_block_should_trigger_reorg() {
 	// knowing about B2)
 	assert_eq!(client.chain_info().best_hash, b1.hash());
 
+	finality_notification_check(&mut finality_notifications, &[b1.hash()], &[a1.hash(), a2.hash()]);
+
 	// `SelectChain` should report B2 as best block though
 	assert_eq!(block_on(select_chain.best_chain()).unwrap().hash(), b2.hash());
 
@@ -1249,7 +1272,6 @@ fn finalizing_diverged_block_should_trigger_reorg() {
 
 	ClientExt::finalize_block(&client, b3.hash(), None).unwrap();
 
-	finality_notification_check(&mut finality_notifications, &[b1.hash()], &[a2.hash()]);
 	finality_notification_check(&mut finality_notifications, &[b2.hash(), b3.hash()], &[]);
 	assert!(matches!(finality_notifications.try_recv().unwrap_err(), TryRecvError::Empty));
 }
@@ -1368,14 +1390,15 @@ fn finality_notifications_content() {
 
 	ClientExt::finalize_block(&client, a2.hash(), None).unwrap();
 
-	// Import and finalize D4
-	block_on(client.import_as_final(BlockOrigin::Own, d4.clone())).unwrap();
-
 	finality_notification_check(
 		&mut finality_notifications,
 		&[a1.hash(), a2.hash()],
-		&[c1.hash(), b2.hash()],
+		&[c1.hash(), b1.hash(), b2.hash()],
 	);
+
+	// Import and finalize D4
+	block_on(client.import_as_final(BlockOrigin::Own, d4.clone())).unwrap();
+
 	finality_notification_check(&mut finality_notifications, &[d3.hash(), d4.hash()], &[a3.hash()]);
 	assert!(matches!(finality_notifications.try_recv().unwrap_err(), TryRecvError::Empty));
 }
@@ -1485,6 +1508,7 @@ fn doesnt_import_blocks_that_revert_finality() {
 				trie_cache_maximum_size: Some(1 << 20),
 				state_pruning: Some(PruningMode::ArchiveAll),
 				blocks_pruning: BlocksPruning::KeepAll,
+				pruning_filters: Default::default(),
 				source: DatabaseSource::RocksDb { path: tmp.path().into(), cache_size: 1024 },
 				metrics_registry: None,
 			},
@@ -1565,6 +1589,12 @@ fn doesnt_import_blocks_that_revert_finality() {
 	// B3 at the same height but that doesn't include it
 	ClientExt::finalize_block(&client, a2.hash(), None).unwrap();
 
+	finality_notification_check(
+		&mut finality_notifications,
+		&[a1.hash(), a2.hash()],
+		&[b1.hash(), b2.hash()],
+	);
+
 	let import_err = block_on(client.import(BlockOrigin::Own, b3)).err().unwrap();
 	let expected_err =
 		ConsensusError::ClientImport(sp_blockchain::Error::NotInFinalizedChain.to_string());
@@ -1605,8 +1635,6 @@ fn doesnt_import_blocks_that_revert_finality() {
 		.block;
 	block_on(client.import(BlockOrigin::Own, a3.clone())).unwrap();
 	ClientExt::finalize_block(&client, a3.hash(), None).unwrap();
-
-	finality_notification_check(&mut finality_notifications, &[a1.hash(), a2.hash()], &[b2.hash()]);
 
 	finality_notification_check(&mut finality_notifications, &[a3.hash()], &[]);
 
@@ -1762,6 +1790,7 @@ fn returns_status_for_pruned_blocks() {
 				trie_cache_maximum_size: Some(1 << 20),
 				state_pruning: Some(PruningMode::blocks_pruning(1)),
 				blocks_pruning: BlocksPruning::KeepFinalized,
+				pruning_filters: Default::default(),
 				source: DatabaseSource::RocksDb { path: tmp.path().into(), cache_size: 1024 },
 				metrics_registry: None,
 			},
@@ -2323,4 +2352,166 @@ fn finalize_after_best_block_updates_best() {
 
 	assert_eq!(client.chain_info().finalized_hash, a3.hash());
 	assert_eq!(client.chain_info().best_hash, a3.hash());
+}
+
+#[test]
+fn execution_proof_works() {
+	// The uncapped path: no execution timeout.
+	let client = substrate_test_runtime_client::new();
+
+	// The method must read storage for the recorded proof to be non-empty.
+	let (result, proof) = client
+		.execution_proof(client.chain_info().genesis_hash, "TestAPI_get_block_number", &[], None)
+		.unwrap();
+
+	assert!(!result.is_empty());
+	assert!(!proof.is_empty());
+}
+
+#[test]
+fn execution_proof_with_generous_timeout_works() {
+	// A generous timeout must not interfere: the call is routed through the interruptible
+	// runtime (including waiting for its background compilation) and succeeds.
+	let client = substrate_test_runtime_client::new();
+
+	// The method must read storage for the recorded proof to be non-empty.
+	let (result, proof) = client
+		.execution_proof(
+			client.chain_info().genesis_hash,
+			"TestAPI_get_block_number",
+			&[],
+			Some(Duration::from_secs(60)),
+		)
+		.unwrap();
+
+	assert!(!result.is_empty());
+	assert!(!proof.is_empty());
+}
+
+#[test]
+fn execution_proof_timeout_interrupts_runtime_call() {
+	let client = substrate_test_runtime_client::new();
+	let timeout = Duration::from_millis(300);
+
+	let started = Instant::now();
+	let error = client
+		.execution_proof(client.chain_info().genesis_hash, "TestAPI_spin", &[], Some(timeout))
+		.unwrap_err();
+
+	assert!(started.elapsed() >= timeout);
+	assert!(error.to_string().contains("Execution timed out"), "{error}");
+}
+
+/// Builds block `#1` containing a transfer, so the header commits to a non-empty
+/// `extrinsics_root`.
+fn block_with_transfer(
+	client: &substrate_test_runtime_client::TestClient,
+) -> sc_block_builder::BuiltBlock<Block> {
+	let mut builder = BlockBuilderBuilder::new(client)
+		.on_parent_block(client.chain_info().genesis_hash)
+		.with_parent_block_number(0)
+		.build()
+		.unwrap();
+	builder
+		.push_transfer(Transfer {
+			from: Sr25519Keyring::Alice.into(),
+			to: Sr25519Keyring::Ferdie.into(),
+			amount: 1 * DOLLARS,
+			nonce: 0,
+		})
+		.unwrap();
+	builder.build().unwrap()
+}
+
+/// Imports block `#1` using the client and the state action returned by `prepare`, once with
+/// the genuine body and once with a body that does not match the header's `extrinsics_root`.
+/// The block is never executed, so the client itself must reject the forged body.
+///
+/// `prepare` gets the fresh client the block was built on and returns the client to import
+/// into: the same one, or another it prepared.
+fn assert_forged_body_rejected_without_execution(
+	prepare: impl Fn(
+		substrate_test_runtime_client::TestClient,
+		&Header,
+		sc_block_builder::BuiltBlock<Block>,
+	) -> (substrate_test_runtime_client::TestClient, StateAction<Block>),
+) {
+	// Signatures are randomized, so every built block has a different hash.
+	let import = |forge_body: bool| {
+		let client = substrate_test_runtime_client::new();
+		let built = block_with_transfer(&client);
+		let (header, genuine_body) = built.block.clone().deconstruct();
+		assert!(!genuine_body.is_empty());
+		let (client, state_action) = prepare(client, &header, built);
+		let hash = header.hash();
+		let mut import = BlockImportParams::new(BlockOrigin::NetworkInitialSync, header);
+		import.body = Some(if forge_body { Vec::new() } else { genuine_body.clone() });
+		import.state_action = state_action;
+		import.fork_choice = Some(ForkChoiceStrategy::LongestChain);
+		let result = block_on(client.import_block(import));
+		(client, result, hash, genuine_body)
+	};
+
+	// Sanity check: the genuine body is imported.
+	let (client, result, hash, genuine_body) = import(false);
+	assert!(matches!(result, Ok(ImportResult::Imported(_))), "{result:?}");
+	assert_eq!(client.body(hash).unwrap(), Some(genuine_body));
+
+	// The forged body must not be imported under the genuine header.
+	let (client, result, hash, _) = import(true);
+	assert!(
+		!matches!(result, Ok(ImportResult::Imported(_))),
+		"Body not matching `extrinsics_root` was imported: {result:?}",
+	);
+	assert_eq!(client.body(hash).unwrap(), None);
+}
+
+/// Gap sync imports blocks with `skip_execution: true` and no state.
+#[test]
+fn forged_body_is_rejected_when_execution_is_skipped() {
+	assert_forged_body_rejected_without_execution(|client, _, _| (client, StateAction::Skip));
+}
+
+/// Warp/state sync writes the state of the target block to the database first, then imports
+/// the block with `StorageChanges::Import`.
+#[test]
+fn forged_body_is_rejected_when_importing_state() {
+	assert_forged_body_rejected_without_execution(|remote, header, built| {
+		let hash = header.hash();
+		let state_root = *header.state_root();
+		// The client the block was built on serves the state, as a peer does.
+		block_on(remote.import(BlockOrigin::Own, built.block)).unwrap();
+
+		// A state sync only runs on a database that holds no block state.
+		let client = TestClientBuilder::new().set_no_genesis().build();
+		let target =
+			PartialStateTarget { header: header.clone(), body: None, justifications: None };
+		block_on(client.begin_partial_state(target))
+			.expect("The task that records the target finishes")
+			.unwrap();
+
+		let (proof, _) = remote.read_proof_collection(hash, &[], usize::MAX).unwrap();
+		let (values, depth, nodes) = client.verify_range_proof(state_root, proof, &[]).unwrap();
+		assert_eq!(depth, 0, "The whole state fits in one chunk");
+		client
+			.import_partial_state(&StateSyncChunkFor::<Block> {
+				block_hash: hash,
+				state_root,
+				nodes,
+				start: Vec::new(),
+				end: None,
+				child_trie_copies: values.child_trie_copies(),
+			})
+			.unwrap();
+
+		(client, StateAction::ApplyChanges(StorageChanges::Import))
+	});
+}
+
+/// Locally built blocks are imported with the storage changes of the block builder.
+#[test]
+fn forged_body_is_rejected_when_applying_storage_changes() {
+	assert_forged_body_rejected_without_execution(|client, _, built| {
+		(client, StateAction::ApplyChanges(StorageChanges::Changes(built.storage_changes)))
+	});
 }

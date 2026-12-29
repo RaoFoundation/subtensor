@@ -35,10 +35,12 @@ fn bare_general_and_ordinary_signature_cannot_impersonate_hashed_account() {
         let before = signing_state();
         assert!(Executive::apply_extrinsic(UncheckedExtrinsic::new_bare(call())).is_err());
         let general = UncheckedExtrinsic::Legacy(
-            sp_runtime::generic::UncheckedExtrinsic {
-                preamble: sp_runtime::generic::Preamble::General(0, extra(0).into()),
-                function: call(),
-            }
+            sp_runtime::generic::UncheckedExtrinsic::from_parts(
+                call(),
+                sp_runtime::generic::Preamble::General(sp_runtime::traits::ExtensionVariant::V0(
+                    extra(0).into(),
+                )),
+            )
             .into(),
         );
         assert!(Executive::apply_extrinsic(general).is_err());

@@ -102,7 +102,7 @@ pub mod system_parachain {
 	use xcm_builder::IsChildSystemParachain;
 
 	/// Network's Asset Hub parachain ID.
-	pub const ASSET_HUB_ID: u32 = 1000;
+	pub const ASSET_HUB_ID: u32 = 1100;
 	/// Collectives parachain ID.
 	pub const COLLECTIVES_ID: u32 = 1001;
 	/// BridgeHub parachain ID.
@@ -141,9 +141,6 @@ pub mod xcm {
 		const ROOT_INDEX: u32 = 0;
 		// The bodies corresponding to the Polkadot OpenGov Origins.
 		pub const FELLOWSHIP_ADMIN_INDEX: u32 = 1;
-		#[deprecated = "Will be removed after August 2024; Use `xcm::latest::BodyId::Treasury` \
-			instead"]
-		pub const TREASURER_INDEX: u32 = 2;
 	}
 }
 

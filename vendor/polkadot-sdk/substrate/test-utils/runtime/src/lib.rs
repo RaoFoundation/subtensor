@@ -25,6 +25,7 @@ extern crate alloc;
 pub mod extrinsic;
 #[cfg(feature = "std")]
 pub mod genesismap;
+pub mod inherent_upgrade_pallet;
 pub mod substrate_test_pallet;
 
 #[cfg(not(feature = "std"))]
@@ -46,15 +47,13 @@ use frame_system::{
 	CheckNonce, CheckWeight,
 };
 use scale_info::TypeInfo;
-use sp_application_crypto::Ss58Codec;
+use sp_application_crypto::{ecdsa, ed25519, sr25519, RuntimeAppPublic, Ss58Codec};
 use sp_keyring::Sr25519Keyring;
-
-use sp_application_crypto::{ecdsa, ed25519, sr25519, RuntimeAppPublic};
 
 #[cfg(feature = "bls-experimental")]
 use sp_application_crypto::{bls381, ecdsa_bls381};
 
-use sp_core::{OpaqueMetadata, RuntimeDebug};
+use sp_core::OpaqueMetadata;
 use sp_trie::{
 	trie_types::{TrieDBBuilder, TrieDBMutBuilderV1},
 	PrefixedMemoryDB, StorageProof,
@@ -74,8 +73,6 @@ use sp_runtime::{
 	},
 	ApplyExtrinsicResult, ExtrinsicInclusionMode, Perbill,
 };
-#[cfg(any(feature = "std", test))]
-use sp_version::NativeVersion;
 use sp_version::RuntimeVersion;
 
 pub use sp_consensus_babe::{AllowedSlots, BabeEpochConfiguration, Slot};
@@ -98,6 +95,12 @@ pub mod wasm_binary_logging_disabled {
 	include!(concat!(env!("OUT_DIR"), "/wasm_binary_logging_disabled.rs"));
 }
 
+/// The runtime without [`inherent_upgrade_pallet`] and with `spec_version` 1.
+#[cfg(feature = "std")]
+pub mod wasm_binary_without_inherent_upgrade_pallet {
+	include!(concat!(env!("OUT_DIR"), "/wasm_binary_without_inherent_upgrade_pallet.rs"));
+}
+
 /// Wasm binary unwrapped. If built with `SKIP_WASM_BUILD`, the function panics.
 #[cfg(feature = "std")]
 pub fn wasm_binary_unwrap() -> &'static [u8] {
@@ -116,7 +119,23 @@ pub fn wasm_binary_logging_disabled_unwrap() -> &'static [u8] {
 	)
 }
 
+// The `runtime_version` macro operates on the AST, so the `spec_version` can not be set using
+// `cfg` inside of the declaration.
+#[cfg(without_inherent_upgrade_pallet)]
+#[sp_version::runtime_version]
+pub const VERSION: RuntimeVersion = RuntimeVersion {
+	spec_name: alloc::borrow::Cow::Borrowed("test"),
+	impl_name: alloc::borrow::Cow::Borrowed("parity-test"),
+	authoring_version: 1,
+	spec_version: 1,
+	impl_version: 2,
+	apis: RUNTIME_API_VERSIONS,
+	transaction_version: 1,
+	system_version: 1,
+};
+
 /// Test runtime version.
+#[cfg(not(without_inherent_upgrade_pallet))]
 #[sp_version::runtime_version]
 pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: alloc::borrow::Cow::Borrowed("test"),
@@ -133,14 +152,8 @@ fn version() -> RuntimeVersion {
 	VERSION
 }
 
-/// Native version.
-#[cfg(any(feature = "std", test))]
-pub fn native_version() -> NativeVersion {
-	NativeVersion { runtime_version: VERSION, can_author_with: Default::default() }
-}
-
 /// Transfer data extracted from Extrinsic containing `Balances::transfer_allow_death`.
-#[derive(Clone, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, RuntimeDebug, TypeInfo)]
+#[derive(Clone, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, Debug, TypeInfo)]
 pub struct TransferData {
 	pub from: AccountId,
 	pub to: AccountId,
@@ -193,9 +206,9 @@ pub type Balance = u64;
 mod bls {
 	use sp_application_crypto::{bls381, ecdsa_bls381};
 	pub type Bls381Public = bls381::AppPublic;
-	pub type Bls381Pop = bls381::AppSignature;
+	pub type Bls381Pop = bls381::AppProofOfPossession;
 	pub type EcdsaBls381Public = ecdsa_bls381::AppPublic;
-	pub type EcdsaBls381Pop = ecdsa_bls381::AppSignature;
+	pub type EcdsaBls381Pop = ecdsa_bls381::AppProofOfPossession;
 }
 #[cfg(not(feature = "bls-experimental"))]
 mod bls {
@@ -205,10 +218,6 @@ mod bls {
 	pub type EcdsaBls381Pop = ();
 }
 pub use bls::*;
-
-pub type EcdsaPop = ecdsa::AppSignature;
-pub type Sr25519Pop = sr25519::AppSignature;
-pub type Ed25519Pop = ed25519::AppSignature;
 
 decl_runtime_apis! {
 	#[api_version(2)]
@@ -238,15 +247,15 @@ decl_runtime_apis! {
 		/// Test that `ed25519` crypto works in the runtime.
 		///
 		/// Returns the signature generated for the message `ed25519` both the public key and proof of possession.
-		fn test_ed25519_crypto() -> (ed25519::AppSignature, ed25519::AppPublic, Ed25519Pop);
+		fn test_ed25519_crypto() -> (ed25519::AppSignature, ed25519::AppPublic, ed25519::AppProofOfPossession);
 		/// Test that `sr25519` crypto works in the runtime.
 		///
 		/// Returns the signature generated for the message `sr25519` both the public key and proof of possession.
-		fn test_sr25519_crypto() -> (sr25519::AppSignature, sr25519::AppPublic, Sr25519Pop);
+		fn test_sr25519_crypto() -> (sr25519::AppSignature, sr25519::AppPublic, sr25519::AppProofOfPossession);
 		/// Test that `ecdsa` crypto works in the runtime.
 		///
 		/// Returns the signature generated for the message `ecdsa` both the public key and proof of possession.
-		fn test_ecdsa_crypto() -> (ecdsa::AppSignature, ecdsa::AppPublic, EcdsaPop);
+		fn test_ecdsa_crypto() -> (ecdsa::AppSignature, ecdsa::AppPublic, ecdsa::AppProofOfPossession);
 		/// Test that `bls381` crypto works in the runtime
 		///
 		/// Returns both the proof of possession and public key.
@@ -268,6 +277,8 @@ decl_runtime_apis! {
 		fn verify_ed25519(sig: ed25519::Signature, public: ed25519::Public, message: Vec<u8>) -> bool;
 		/// Write the given `value` under the given `key` into the storage and then optional panic.
 		fn write_key_value(key: Vec<u8>, value: Vec<u8>, panic: bool);
+		/// Spin in an infinite loop (for execution-timeout tests).
+		fn spin();
 	}
 }
 
@@ -279,16 +290,8 @@ pub type Executive = frame_executive::Executive<
 	AllPalletsWithSystem,
 >;
 
-#[derive(
-	Copy, Clone, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, RuntimeDebug, TypeInfo,
-)]
+#[derive(Copy, Clone, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, Debug, TypeInfo)]
 pub struct CheckSubstrateCall;
-
-impl sp_runtime::traits::Printable for CheckSubstrateCall {
-	fn print(&self) {
-		"CheckSubstrateCall".print()
-	}
-}
 
 impl sp_runtime::traits::RefundWeight for CheckSubstrateCall {
 	fn refund(&mut self, _weight: frame_support::weights::Weight) {}
@@ -335,14 +338,30 @@ impl sp_runtime::traits::TransactionExtension<RuntimeCall> for CheckSubstrateCal
 	> {
 		log::trace!(target: LOG_TARGET, "validate");
 		let v = match call {
-			RuntimeCall::SubstrateTest(ref substrate_test_call) =>
-				substrate_test_pallet::validate_runtime_call(substrate_test_call)?,
+			RuntimeCall::SubstrateTest(ref substrate_test_call) => {
+				substrate_test_pallet::validate_runtime_call(substrate_test_call)?
+			},
 			_ => Default::default(),
 		};
 		Ok((v, (), origin))
 	}
 }
 
+// `construct_runtime!` only supports `feature` and `test` predicates in `cfg` attributes.
+#[cfg(not(without_inherent_upgrade_pallet))]
+construct_runtime!(
+	pub enum Runtime
+	{
+		System: frame_system,
+		Babe: pallet_babe,
+		SubstrateTest: substrate_test_pallet::pallet,
+		Utility: pallet_utility,
+		Balances: pallet_balances,
+		InherentUpgrade: inherent_upgrade_pallet,
+	}
+);
+
+#[cfg(without_inherent_upgrade_pallet)]
 construct_runtime!(
 	pub enum Runtime
 	{
@@ -368,8 +387,12 @@ parameter_types! {
 	pub const BlockHashCount: BlockNumber = 2400;
 	pub const Version: RuntimeVersion = VERSION;
 
-	pub RuntimeBlockLength: BlockLength =
-		BlockLength::max_with_normal_ratio(5 * 1024 * 1024, NORMAL_DISPATCH_RATIO);
+	pub RuntimeBlockLength: BlockLength = BlockLength::builder()
+		.max_length(5 * 1024 * 1024)
+		.modify_max_length_for_class(DispatchClass::Normal, |m| {
+			*m = NORMAL_DISPATCH_RATIO * *m
+		})
+		.build();
 
 	pub RuntimeBlockWeights: BlockWeights = BlockWeights::builder()
 		.base_block(BlockExecutionWeight::get())
@@ -426,8 +449,6 @@ impl pallet_balances::Config for Runtime {
 	type ExistentialDeposit = ExistentialDeposit;
 	type AccountStore = System;
 	type WeightInfo = pallet_balances::weights::SubstrateWeight<Runtime>;
-	type FreezeIdentifier = ();
-	type MaxFreezes = ();
 	type RuntimeHoldReason = RuntimeHoldReason;
 	type RuntimeFreezeReason = RuntimeFreezeReason;
 	type DoneSlashHandler = ();
@@ -441,6 +462,8 @@ impl pallet_utility::Config for Runtime {
 }
 
 impl substrate_test_pallet::Config for Runtime {}
+
+impl inherent_upgrade_pallet::Config for Runtime {}
 
 // Required for `pallet_babe::Config`.
 impl pallet_timestamp::Config for Runtime {
@@ -485,7 +508,7 @@ fn code_using_trie() -> u64 {
 		let mut t = TrieDBMutBuilderV1::<Hashing>::new(&mut mdb, &mut root).build();
 		for (key, value) in &pairs {
 			if t.insert(key, value).is_err() {
-				return 101
+				return 101;
 			}
 		}
 	}
@@ -495,6 +518,9 @@ fn code_using_trie() -> u64 {
 
 	res
 }
+
+/// The test owner to test proof of possession generation and verification for the session keys
+pub const TEST_OWNER: &[u8; 5] = b"owner";
 
 impl_opaque_keys! {
 	pub struct SessionKeys {
@@ -528,7 +554,7 @@ impl_runtime_apis! {
 			version()
 		}
 
-		fn execute_block(block: Block) {
+		fn execute_block(block: <Block as BlockT>::LazyBlock) {
 			log::trace!(target: LOG_TARGET, "execute_block: {block:#?}");
 			Executive::execute_block(block);
 		}
@@ -578,8 +604,8 @@ impl_runtime_apis! {
 			vec![]
 		}
 
-		fn check_inherents(_block: Block, _data: InherentData) -> CheckInherentsResult {
-			CheckInherentsResult::new()
+		fn check_inherents(block: <Block as BlockT>::LazyBlock, data: InherentData) -> CheckInherentsResult {
+			data.check_extrinsics(&block)
 		}
 	}
 
@@ -628,15 +654,15 @@ impl_runtime_apis! {
 			System::block_number()
 		}
 
-		fn test_ed25519_crypto() -> (ed25519::AppSignature, ed25519::AppPublic, Ed25519Pop) {
+		fn test_ed25519_crypto() -> (ed25519::AppSignature, ed25519::AppPublic, ed25519::AppProofOfPossession) {
 			test_ed25519_crypto()
 		}
 
-		fn test_sr25519_crypto() -> (sr25519::AppSignature, sr25519::AppPublic, Sr25519Pop) {
+		fn test_sr25519_crypto() -> (sr25519::AppSignature, sr25519::AppPublic, sr25519::AppProofOfPossession) {
 			test_sr25519_crypto()
 		}
 
-		fn test_ecdsa_crypto() -> (ecdsa::AppSignature, ecdsa::AppPublic, EcdsaPop) {
+		fn test_ecdsa_crypto() -> (ecdsa::AppSignature, ecdsa::AppPublic, ecdsa::AppProofOfPossession) {
 			test_ecdsa_crypto()
 		}
 
@@ -691,6 +717,13 @@ impl_runtime_apis! {
 
 			if panic {
 				panic!("I'm just following my master");
+			}
+		}
+
+		fn spin() {
+			let mut i = 0u64;
+			loop {
+				i = core::hint::black_box(i).wrapping_add(1);
 			}
 		}
 	}
@@ -773,12 +806,13 @@ impl_runtime_apis! {
 				}.into(),
 			);
 			sp_io::offchain::submit_transaction(ext.encode()).unwrap();
+			Executive::offchain_worker(header);
 		}
 	}
 
 	impl sp_session::SessionKeys<Block> for Runtime {
-		fn generate_session_keys(_: Option<Vec<u8>>) -> Vec<u8> {
-			SessionKeys::generate(None)
+		fn generate_session_keys(owner: Vec<u8>, _: Option<Vec<u8>>) -> sp_session::OpaqueGeneratedSessionKeys {
+			SessionKeys::generate(&owner, None).into()
 		}
 
 		fn decode_session_keys(
@@ -840,6 +874,7 @@ impl_runtime_apis! {
 		fn get_preset(name: &Option<PresetId>) -> Option<Vec<u8>> {
 			get_preset::<RuntimeGenesisConfig>(name, |name| {
 				 let patch = match name.as_ref() {
+					"invalid_json" => return Some("invalid json preset".as_bytes().to_vec()),
 					"staging" => {
 						let endowed_accounts: Vec<AccountId> = vec![
 							Sr25519Keyring::Bob.public().into(),
@@ -901,7 +936,8 @@ impl_runtime_apis! {
 	}
 }
 
-fn test_ed25519_crypto() -> (ed25519::AppSignature, ed25519::AppPublic, Ed25519Pop) {
+fn test_ed25519_crypto(
+) -> (ed25519::AppSignature, ed25519::AppPublic, ed25519::AppProofOfPossession) {
 	let mut public0 = ed25519::AppPublic::generate_pair(None);
 	let public1 = ed25519::AppPublic::generate_pair(None);
 	let public2 = ed25519::AppPublic::generate_pair(None);
@@ -912,16 +948,17 @@ fn test_ed25519_crypto() -> (ed25519::AppSignature, ed25519::AppPublic, Ed25519P
 	assert!(all.contains(&public2));
 
 	let proof_of_possession = public0
-		.generate_proof_of_possession()
+		.generate_proof_of_possession(b"owner")
 		.expect("Cant generate proof_of_possession for ed25519");
-	assert!(public0.verify_proof_of_possession(&proof_of_possession));
+	assert!(public0.verify_proof_of_possession(b"owner", &proof_of_possession));
 
 	let signature = public0.sign(&"ed25519").expect("Generates a valid `ed25519` signature.");
 	assert!(public0.verify(&"ed25519", &signature));
 	(signature, public0, proof_of_possession)
 }
 
-fn test_sr25519_crypto() -> (sr25519::AppSignature, sr25519::AppPublic, Sr25519Pop) {
+fn test_sr25519_crypto(
+) -> (sr25519::AppSignature, sr25519::AppPublic, sr25519::AppProofOfPossession) {
 	let mut public0 = sr25519::AppPublic::generate_pair(None);
 	let public1 = sr25519::AppPublic::generate_pair(None);
 	let public2 = sr25519::AppPublic::generate_pair(None);
@@ -932,16 +969,16 @@ fn test_sr25519_crypto() -> (sr25519::AppSignature, sr25519::AppPublic, Sr25519P
 	assert!(all.contains(&public2));
 
 	let proof_of_possession = public0
-		.generate_proof_of_possession()
+		.generate_proof_of_possession(b"owner")
 		.expect("Cant generate proof_of_possession for sr25519");
-	assert!(public0.verify_proof_of_possession(&proof_of_possession));
+	assert!(public0.verify_proof_of_possession(b"owner", &proof_of_possession));
 
 	let signature = public0.sign(&"sr25519").expect("Generates a valid `sr25519` signature.");
 	assert!(public0.verify(&"sr25519", &signature));
 	(signature, public0, proof_of_possession)
 }
 
-fn test_ecdsa_crypto() -> (ecdsa::AppSignature, ecdsa::AppPublic, EcdsaPop) {
+fn test_ecdsa_crypto() -> (ecdsa::AppSignature, ecdsa::AppPublic, ecdsa::AppProofOfPossession) {
 	let mut public0 = ecdsa::AppPublic::generate_pair(None);
 	let public1 = ecdsa::AppPublic::generate_pair(None);
 	let public2 = ecdsa::AppPublic::generate_pair(None);
@@ -952,9 +989,9 @@ fn test_ecdsa_crypto() -> (ecdsa::AppSignature, ecdsa::AppPublic, EcdsaPop) {
 	assert!(all.contains(&public2));
 
 	let proof_of_possession = public0
-		.generate_proof_of_possession()
+		.generate_proof_of_possession(b"owner")
 		.expect("Cant generate proof_of_possession for ecdsa");
-	assert!(public0.verify_proof_of_possession(&proof_of_possession));
+	assert!(public0.verify_proof_of_possession(b"owner", &proof_of_possession));
 
 	let signature = public0.sign(&"ecdsa").expect("Generates a valid `ecdsa` signature.");
 
@@ -967,9 +1004,9 @@ fn test_bls381_crypto() -> (Bls381Pop, Bls381Public) {
 	let mut public0 = bls381::AppPublic::generate_pair(None);
 
 	let proof_of_possession = public0
-		.generate_proof_of_possession()
+		.generate_proof_of_possession(b"owner")
 		.expect("Cant generate proof_of_possession for bls381");
-	assert!(public0.verify_proof_of_possession(&proof_of_possession));
+	assert!(public0.verify_proof_of_possession(b"owner", &proof_of_possession));
 
 	(proof_of_possession, public0)
 }
@@ -979,9 +1016,9 @@ fn test_ecdsa_bls381_crypto() -> (EcdsaBls381Pop, EcdsaBls381Public) {
 	let mut public0 = ecdsa_bls381::AppPublic::generate_pair(None);
 
 	let proof_of_possession = public0
-		.generate_proof_of_possession()
+		.generate_proof_of_possession(b"owner")
 		.expect("Cant Generate proof_of_possession for ecdsa_bls381");
-	assert!(public0.verify_proof_of_possession(&proof_of_possession));
+	assert!(public0.verify_proof_of_possession(b"owner", &proof_of_possession));
 
 	(proof_of_possession, public0)
 }
@@ -1027,11 +1064,12 @@ fn test_witness(proof: StorageProof, root: crate::Hash) {
 		&backend,
 		#[cfg(feature = "std")]
 		None,
+		crate::VERSION.state_version(),
 	);
 	assert!(ext.storage(b"value3").is_some());
-	assert!(ext.storage_root(Default::default()).as_slice() == &root[..]);
+	assert!(ext.storage_root().as_slice() == &root[..]);
 	ext.place_storage(vec![0], Some(vec![1]));
-	assert!(ext.storage_root(Default::default()).as_slice() != &root[..]);
+	assert!(ext.storage_root().as_slice() != &root[..]);
 }
 
 /// Some tests require the hashed keys of the storage. As the values of hashed keys are not trivial
@@ -1075,6 +1113,7 @@ pub mod storage_key_generator {
 			vec![b"Babe", b"SegmentIndex"],
 			vec![b"Balances", b":__STORAGE_VERSION__:"],
 			vec![b"Balances", b"TotalIssuance"],
+			vec![b"InherentUpgrade", b":__STORAGE_VERSION__:"],
 			vec![b"SubstrateTest", b":__STORAGE_VERSION__:"],
 			vec![b"SubstrateTest", b"Authorities"],
 			vec![b"System", b":__STORAGE_VERSION__:"],
@@ -1203,6 +1242,8 @@ pub mod storage_key_generator {
 			"c2261276cc9d1f8598ea4b6a74b15c2f4e7b9012096b41c4eb3aaf947f6ea429",
 			// Balances|TotalIssuance
 			"c2261276cc9d1f8598ea4b6a74b15c2f57c875e4cff74148e4628f264b974c80",
+			// InherentUpgrade|:__STORAGE_VERSION__:
+			"c26e597d69ec005c13c426dbafc97b574e7b9012096b41c4eb3aaf947f6ea429",
 			//Utility|:__STORAGE_VERSION__:
 			"d5e1a2fa16732ce6906189438c0a82c64e7b9012096b41c4eb3aaf947f6ea429",
 		];
@@ -1254,7 +1295,7 @@ mod tests {
 		// than the heap.
 		let mut runtime_api = client.runtime_api();
 		// This is currently required to allocate the 1024k of memory as configured above.
-		runtime_api.set_call_context(CallContext::Onchain);
+		runtime_api.set_call_context(CallContext::Onchain { import: false });
 		let ret = runtime_api.vec_with_capacity(best_hash, 1048576);
 		assert!(ret.is_err());
 
@@ -1338,6 +1379,7 @@ mod tests {
 	}
 
 	#[test]
+	#[allow(deprecated)]
 	fn validate_unsigned_works() {
 		sp_tracing::try_init_simple();
 		new_test_ext().execute_with(|| {
@@ -1496,6 +1538,8 @@ mod tests {
 				"00771836bebdd29870ff246d305c578c4e7b9012096b41c4eb3aaf947f6ea429",
 				//Utility|:__STORAGE_VERSION__:
 				"d5e1a2fa16732ce6906189438c0a82c64e7b9012096b41c4eb3aaf947f6ea429",
+				//InherentUpgrade|:__STORAGE_VERSION__:
+				"c26e597d69ec005c13c426dbafc97b574e7b9012096b41c4eb3aaf947f6ea429",
 				].into_iter().map(String::from).collect::<Vec<_>>();
 			expected.sort();
 
@@ -1565,8 +1609,8 @@ mod tests {
 
 			let mut keys = t.into_storages().top.keys().cloned().map(hex).collect::<Vec<String>>();
 
-			// following keys are not placed during `<RuntimeGenesisConfig as GenesisBuild>::build`
-			// process, add them `keys` to assert against known keys.
+			// following keys are not placed during `<RuntimeGenesisConfig as
+			// BuildGenesisConfig>::build` process, add them `keys` to assert against known keys.
 			keys.push(hex(b":code"));
 			keys.sort();
 
@@ -1632,7 +1676,7 @@ mod tests {
 
 		#[test]
 		fn build_genesis_config_with_patch_json_works() {
-			//this tests shows how to do patching on native side
+			// this tests shows how to do patching on native side
 			sp_tracing::try_init_simple();
 
 			let mut t = BasicExternalities::new_empty();
@@ -1680,7 +1724,7 @@ mod tests {
 				storage.top.get(&array_bytes::hex2bytes(key).unwrap()).unwrap().clone()
 			};
 
-			//SubstrateTest|Authorities
+			// SubstrateTest|Authorities
 			let value: Vec<u8> = get_from_storage(
 				"00771836bebdd29870ff246d305c578c5e0621c4869aa60c02be9adcc98a0d1d",
 			);
@@ -1690,7 +1734,7 @@ mod tests {
 			assert_eq!(authority_key_vec[0], Sr25519Keyring::Ferdie.public());
 			assert_eq!(authority_key_vec[1], Sr25519Keyring::Alice.public());
 
-			//Babe|Authorities
+			// Babe|Authorities
 			let value: Vec<u8> = get_from_storage(
 				"1cb6f36e027abb2091cfb5110ab5087fdc6b171b77304263c292cc3ea5ed31ef",
 			);
@@ -1709,7 +1753,7 @@ mod tests {
 			);
 			assert_eq!(u64::decode(&mut &value[..]).unwrap(), 0);
 
-			//System|ParentHash
+			// System|ParentHash
 			let value: Vec<u8> = get_from_storage(
 				"26aa394eea5630e07c48ae0c9558cef78a42f33323cb5ced3b44dd825fda9fcc",
 			);

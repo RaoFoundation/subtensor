@@ -66,6 +66,7 @@ impl<Inner: SendXcm> SendXcm for WithUniqueTopic<Inner> {
 		Inner::ensure_successful_delivery(location);
 	}
 }
+
 impl<Inner: InspectMessageQueues> InspectMessageQueues for WithUniqueTopic<Inner> {
 	fn clear_messages() {
 		Inner::clear_messages()
@@ -216,7 +217,7 @@ impl<Inner: SendXcm> SendXcm for EnsureDecodableXcm<Inner> {
 					?msg,
 					"EnsureDecodableXcm `validate_xcm_nesting` failed"
 				);
-				return Err(SendError::Transport("EnsureDecodableXcm validate_xcm_nesting error"))
+				return Err(SendError::Transport("EnsureDecodableXcm validate_xcm_nesting error"));
 			}
 		}
 		Inner::validate(destination, message)

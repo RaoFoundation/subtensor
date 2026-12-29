@@ -5,6 +5,8 @@
 //! funds to a target address or dispatch an extrinsic, making it reusable for any
 //! crowdloan type.
 #![cfg_attr(not(feature = "std"), no_std)]
+// polkadot-stable2612 deprecates bare RuntimeCall dispatchable arguments (CachedCall).
+#![allow(deprecated, clippy::let_unit_value)]
 
 extern crate alloc;
 

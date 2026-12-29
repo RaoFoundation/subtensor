@@ -22,6 +22,7 @@ use frame_support::{
     traits::{Get, IsSubType, OriginTrait},
 };
 use frame_system::{RawOrigin, pallet_prelude::BlockNumberFor};
+#[allow(unused_imports)]
 pub use pallet::*;
 use sp_core::{H160, H256, ecdsa};
 use sp_runtime::{
@@ -108,6 +109,7 @@ mod pallet_benchmarks {
         let mut weights = Vec::new();
         let signer: T::AccountId = account("Alice", 0, seed);
 
+        #[allow(clippy::explicit_counter_loop)]
         for _ in 0..4096 {
             let hotkey: T::AccountId = account("Alice", 0, seed);
             let coldkey: T::AccountId = account("Test", 0, seed);

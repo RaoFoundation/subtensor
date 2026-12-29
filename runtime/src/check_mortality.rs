@@ -91,7 +91,9 @@ where
     >>::Pre;
 
     fn implicit(&self) -> Result<Self::Implicit, TransactionValidityError> {
-        CheckMortalitySubstrate::<T>::from(self.0).implicit()
+        <CheckMortalitySubstrate<T> as TransactionExtension<
+            <T as frame_system::Config>::RuntimeCall,
+        >>::implicit(&CheckMortalitySubstrate::<T>::from(self.0))
     }
 
     fn weight(&self, call: &<T as frame_system::Config>::RuntimeCall) -> sp_weights::Weight {

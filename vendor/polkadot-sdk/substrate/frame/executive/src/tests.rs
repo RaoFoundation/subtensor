@@ -21,10 +21,11 @@ use super::*;
 
 use frame_support::{
 	assert_err, assert_ok, derive_impl,
+	dispatch::{CachedCall, CachedCallValidator},
 	migrations::MultiStepMigrator,
 	pallet_prelude::*,
 	parameter_types,
-	traits::{fungible, ConstU8, Currency, IsInherent, VariantCount, VariantCountOf},
+	traits::{fungible, ConstU8, Currency, IsInherent, VariantCount},
 	weights::{ConstantMultiplier, IdentityFee, RuntimeDbWeight, Weight, WeightMeter, WeightToFee},
 };
 use frame_system::{pallet_prelude::*, ChainContext, LastRuntimeUpgrade, LastRuntimeUpgradeInfo};
@@ -120,6 +121,12 @@ mod custom {
 			sp_io::storage::set("storage_root".as_bytes(), &root);
 			Ok(())
 		}
+
+		pub fn schedule_code_upgrade(origin: OriginFor<T>) -> DispatchResult {
+			frame_system::ensure_signed(origin)?;
+			frame_system::Pallet::<T>::update_code_in_storage(b"new_code");
+			Ok(())
+		}
 	}
 
 	#[pallet::inherent]
@@ -139,6 +146,7 @@ mod custom {
 		}
 	}
 
+	#[allow(deprecated)]
 	#[pallet::validate_unsigned]
 	impl<T: Config> ValidateUnsigned for Pallet<T> {
 		type Call = Call<T>;
@@ -261,6 +269,7 @@ mod custom2 {
 		}
 	}
 
+	#[allow(deprecated)]
 	#[pallet::validate_unsigned]
 	impl<T: Config> ValidateUnsigned for Pallet<T> {
 		type Call = Call<T>;
@@ -338,6 +347,9 @@ impl frame_system::ExtensionsWeightInfo for MockExtensionsWeights {
 	fn weight_reclaim() -> Weight {
 		Weight::zero()
 	}
+	fn decode_extrinsic(_l: u32) -> Weight {
+		Weight::zero()
+	}
 }
 
 #[derive_impl(frame_system::config_preludes::TestDefaultConfig)]
@@ -368,7 +380,7 @@ impl frame_system::Config for Runtime {
 	PartialEq,
 	MaxEncodedLen,
 	TypeInfo,
-	RuntimeDebug,
+	Debug,
 )]
 pub enum FreezeReasonId {
 	Foo,
@@ -423,8 +435,6 @@ impl pallet_balances::Config for Runtime {
 	type AccountStore = System;
 	type WeightInfo = BalancesWeights;
 	type RuntimeFreezeReason = FreezeReasonId;
-	type FreezeIdentifier = FreezeReasonId;
-	type MaxFreezes = VariantCountOf<FreezeReasonId>;
 }
 
 pub struct MockTxPaymentWeights;
@@ -472,7 +482,7 @@ type TxExtension = (
 );
 type UncheckedXt = sp_runtime::generic::UncheckedExtrinsic<
 	u64,
-	RuntimeCall,
+	CachedCall<RuntimeCall>,
 	sp_runtime::testing::UintAuthorityId,
 	TxExtension,
 >;
@@ -501,11 +511,15 @@ impl OnRuntimeUpgrade for CustomOnRuntimeUpgrade {
 	}
 }
 
+/// TODO: The `OnRuntimeUpgrade` generic parameter in `Executive` is deprecated and will be
+/// removed in a future version. Once removed, this `#[allow(deprecated)]` attribute
+/// can be safely deleted.
+#[allow(deprecated)]
 type Executive = super::Executive<
 	Runtime,
 	Block<UncheckedXt>,
 	ChainContext<Runtime>,
-	Runtime,
+	CachedCallValidator<Runtime>,
 	AllPalletsWithSystem,
 	CustomOnRuntimeUpgrade,
 >;
@@ -595,12 +609,21 @@ fn call_transfer(dest: u64, value: u64) -> RuntimeCall {
 }
 
 #[test]
+fn decoding_an_extrinsic_with_cached_call_does_not_copy_the_call_bytes() {
+	let xt = UncheckedXt::new_signed(call_transfer(2, 69).into(), 1, 1.into(), tx_ext(0, 0));
+	let encoded = xt.encode();
+	let decoded = UncheckedXt::decode(&mut &encoded[..]).unwrap();
+	assert!(decoded.encoded_call.is_none());
+	assert_eq!(decoded.encode(), encoded);
+}
+
+#[test]
 fn balance_transfer_dispatch_works() {
 	let mut t = frame_system::GenesisConfig::<Runtime>::default().build_storage().unwrap();
 	pallet_balances::GenesisConfig::<Runtime> { balances: vec![(1, 211)], ..Default::default() }
 		.assimilate_storage(&mut t)
 		.unwrap();
-	let xt = UncheckedXt::new_signed(call_transfer(2, 69), 1, 1.into(), tx_ext(0, 0));
+	let xt = UncheckedXt::new_signed(call_transfer(2, 69).into(), 1, 1.into(), tx_ext(0, 0));
 	let weight = xt.get_dispatch_info().total_weight() +
 		<Runtime as frame_system::Config>::BlockWeights::get()
 			.get(DispatchClass::Normal)
@@ -660,18 +683,21 @@ fn block_import_works() {
 }
 fn block_import_works_inner(mut ext: sp_io::TestExternalities, state_root: H256) {
 	ext.execute_with(|| {
-		Executive::execute_block(Block {
-			header: Header {
-				parent_hash: [69u8; 32].into(),
-				number: 1,
-				state_root,
-				extrinsics_root: array_bytes::hex_n_into_unchecked(
-					"03170a2e7597b7b7e3d84c05391d139a62b157e78786d8c082f29dcf4c111314",
-				),
-				digest: Digest { logs: vec![] },
-			},
-			extrinsics: vec![],
-		});
+		Executive::execute_block(
+			Block {
+				header: Header {
+					parent_hash: [69u8; 32].into(),
+					number: 1,
+					state_root,
+					extrinsics_root: array_bytes::hex_n_into_unchecked(
+						"03170a2e7597b7b7e3d84c05391d139a62b157e78786d8c082f29dcf4c111314",
+					),
+					digest: Digest { logs: vec![] },
+				},
+				extrinsics: vec![],
+			}
+			.into(),
+		);
 	});
 }
 
@@ -679,18 +705,21 @@ fn block_import_works_inner(mut ext: sp_io::TestExternalities, state_root: H256)
 #[should_panic]
 fn block_import_of_bad_state_root_fails() {
 	new_test_ext(1).execute_with(|| {
-		Executive::execute_block(Block {
-			header: Header {
-				parent_hash: [69u8; 32].into(),
-				number: 1,
-				state_root: [0u8; 32].into(),
-				extrinsics_root: array_bytes::hex_n_into_unchecked(
-					"03170a2e7597b7b7e3d84c05391d139a62b157e78786d8c082f29dcf4c111314",
-				),
-				digest: Digest { logs: vec![] },
-			},
-			extrinsics: vec![],
-		});
+		Executive::execute_block(
+			Block {
+				header: Header {
+					parent_hash: [69u8; 32].into(),
+					number: 1,
+					state_root: [0u8; 32].into(),
+					extrinsics_root: array_bytes::hex_n_into_unchecked(
+						"03170a2e7597b7b7e3d84c05391d139a62b157e78786d8c082f29dcf4c111314",
+					),
+					digest: Digest { logs: vec![] },
+				},
+				extrinsics: vec![],
+			}
+			.into(),
+		);
 	});
 }
 
@@ -698,18 +727,21 @@ fn block_import_of_bad_state_root_fails() {
 #[should_panic]
 fn block_import_of_bad_extrinsic_root_fails() {
 	new_test_ext(1).execute_with(|| {
-		Executive::execute_block(Block {
-			header: Header {
-				parent_hash: [69u8; 32].into(),
-				number: 1,
-				state_root: array_bytes::hex_n_into_unchecked(
-					"75e7d8f360d375bbe91bcf8019c01ab6362448b4a89e3b329717eb9d910340e5",
-				),
-				extrinsics_root: [0u8; 32].into(),
-				digest: Digest { logs: vec![] },
-			},
-			extrinsics: vec![],
-		});
+		Executive::execute_block(
+			Block {
+				header: Header {
+					parent_hash: [69u8; 32].into(),
+					number: 1,
+					state_root: array_bytes::hex_n_into_unchecked(
+						"75e7d8f360d375bbe91bcf8019c01ab6362448b4a89e3b329717eb9d910340e5",
+					),
+					extrinsics_root: [0u8; 32].into(),
+					digest: Digest { logs: vec![] },
+				},
+				extrinsics: vec![],
+			}
+			.into(),
+		);
 	});
 }
 
@@ -717,7 +749,7 @@ fn block_import_of_bad_extrinsic_root_fails() {
 fn bad_extrinsic_not_inserted() {
 	let mut t = new_test_ext(1);
 	// bad nonce check!
-	let xt = UncheckedXt::new_signed(call_transfer(33, 69), 1, 1.into(), tx_ext(30, 0));
+	let xt = UncheckedXt::new_signed(call_transfer(33, 69).into(), 1, 1.into(), tx_ext(30, 0));
 	t.execute_with(|| {
 		Executive::initialize_block(&Header::new_from_number(1));
 		assert_err!(
@@ -748,7 +780,8 @@ fn block_weight_limit_enforced() {
 
 		for nonce in 0..=num_to_exhaust_block {
 			let xt = UncheckedXt::new_signed(
-				RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 33, value: 0 }),
+				RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 33, value: 0 })
+					.into(),
 				1,
 				1.into(),
 				tx_ext(nonce.into(), 0),
@@ -787,19 +820,19 @@ fn block_weight_limit_enforced() {
 #[test]
 fn block_weight_and_size_is_stored_per_tx() {
 	let xt = UncheckedXt::new_signed(
-		RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 33, value: 0 }),
+		RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 33, value: 0 }).into(),
 		1,
 		1.into(),
 		tx_ext(0, 0),
 	);
 	let x1 = UncheckedXt::new_signed(
-		RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 33, value: 0 }),
+		RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 33, value: 0 }).into(),
 		1,
 		1.into(),
 		tx_ext(1, 0),
 	);
 	let x2 = UncheckedXt::new_signed(
-		RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 33, value: 0 }),
+		RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 33, value: 0 }).into(),
 		1,
 		1.into(),
 		tx_ext(2, 0),
@@ -816,7 +849,9 @@ fn block_weight_and_size_is_stored_per_tx() {
 		Executive::initialize_block(&Header::new_from_number(1));
 
 		assert_eq!(<frame_system::Pallet<Runtime>>::block_weight().total(), base_block_weight);
-		assert_eq!(<frame_system::Pallet<Runtime>>::all_extrinsics_len(), 0);
+		// After initialize_block, block_size includes the header overhead (digest + empty
+		// header size).
+		let header_overhead = <frame_system::Pallet<Runtime>>::block_size();
 
 		assert!(Executive::apply_extrinsic(xt.clone()).unwrap().is_ok());
 		assert!(Executive::apply_extrinsic(x1.clone()).unwrap().is_ok());
@@ -832,11 +867,11 @@ fn block_weight_and_size_is_stored_per_tx() {
 			<frame_system::Pallet<Runtime>>::block_weight().total(),
 			base_block_weight + 3u64 * extrinsic_weight + 3u64 * Weight::from_parts(0, len as u64),
 		);
-		assert_eq!(<frame_system::Pallet<Runtime>>::all_extrinsics_len(), 3 * len);
+		assert_eq!(<frame_system::Pallet<Runtime>>::block_size(), 3 * len + header_overhead);
 
 		let _ = <frame_system::Pallet<Runtime>>::finalize();
-		// All extrinsics length cleaned on `System::finalize`
-		assert_eq!(<frame_system::Pallet<Runtime>>::all_extrinsics_len(), 0);
+		// Block size cleaned on `System::finalize`
+		assert_eq!(<frame_system::Pallet<Runtime>>::block_size(), 0);
 
 		// Reset to a new block.
 		SystemCallbacksCalled::take();
@@ -849,11 +884,17 @@ fn block_weight_and_size_is_stored_per_tx() {
 
 #[test]
 fn validate_unsigned() {
-	let valid = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::allowed_unsigned {}));
-	let invalid = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::unallowed_unsigned {}));
+	let valid =
+		UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::allowed_unsigned {}).into());
+	let invalid =
+		UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::unallowed_unsigned {}).into());
 	let mut t = new_test_ext(1);
 
 	t.execute_with(|| {
+		// Need to initialize the block before applying extrinsics for the `MockedSystemCallbacks`
+		// check.
+		Executive::initialize_block(&Header::new_from_number(1));
+
 		assert_eq!(
 			Executive::validate_transaction(
 				TransactionSource::InBlock,
@@ -870,9 +911,6 @@ fn validate_unsigned() {
 			),
 			Err(TransactionValidityError::Unknown(UnknownTransaction::NoUnsignedValidator)),
 		);
-		// Need to initialize the block before applying extrinsics for the `MockedSystemCallbacks`
-		// check.
-		Executive::initialize_block(&Header::new_from_number(1));
 		assert_eq!(Executive::apply_extrinsic(valid), Ok(Err(DispatchError::BadOrigin)));
 		assert_eq!(
 			Executive::apply_extrinsic(invalid),
@@ -892,7 +930,7 @@ fn can_not_pay_for_tx_fee_on_full_lock() {
 		)
 		.unwrap();
 		let xt = UncheckedXt::new_signed(
-			RuntimeCall::System(frame_system::Call::remark { remark: vec![1u8] }),
+			RuntimeCall::System(frame_system::Call::remark { remark: vec![1u8] }).into(),
 			1,
 			1.into(),
 			tx_ext(0, 0),
@@ -1012,7 +1050,9 @@ fn event_from_runtime_upgrade_is_included() {
 		System::set_block_number(1);
 
 		Executive::initialize_block(&Header::new_from_number(2));
-		System::assert_last_event(frame_system::Event::<Runtime>::CodeUpdated.into());
+		System::assert_last_event(
+			frame_system::Event::<Runtime>::CodeUpdated.into(),
+		);
 	});
 }
 
@@ -1021,7 +1061,7 @@ fn event_from_runtime_upgrade_is_included() {
 #[test]
 fn custom_runtime_upgrade_is_called_when_using_execute_block_trait() {
 	let xt = UncheckedXt::new_signed(
-		RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 33, value: 0 }),
+		RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 33, value: 0 }).into(),
 		1,
 		1.into(),
 		tx_ext(0, 0),
@@ -1052,10 +1092,9 @@ fn custom_runtime_upgrade_is_called_when_using_execute_block_trait() {
 			*v = sp_version::RuntimeVersion { spec_version: 1, ..Default::default() }
 		});
 
-		<Executive as ExecuteBlock<Block<UncheckedXt>>>::execute_block(Block::new(
-			header,
-			vec![xt],
-		));
+		<Executive as ExecuteBlock<Block<UncheckedXt>>>::execute_block(
+			Block::new(header, vec![xt]).into(),
+		);
 
 		assert_eq!(&sp_io::storage::get(TEST_KEY).unwrap()[..], *b"module");
 		assert_eq!(sp_io::storage::get(CUSTOM_ON_RUNTIME_KEY).unwrap(), true.encode());
@@ -1100,7 +1139,14 @@ fn all_weights_are_recorded_correctly() {
 fn offchain_worker_works_as_expected() {
 	new_test_ext(1).execute_with(|| {
 		let parent_hash = sp_core::H256::from([69u8; 32]);
+
+		// Emulate block production before running the offchain worker.
+		System::initialize(&1, &parent_hash, &Digest::default());
+		System::finalize();
+
 		let mut digest = Digest::default();
+		// As `Seal` is added by the node after the block was build, it was not part of
+		// `System::initialize` above.
 		digest.push(DigestItem::Seal([1, 2, 3, 4], vec![5, 6, 7, 8]));
 
 		let header = Header::new(1, H256::default(), H256::default(), parent_hash, digest.clone());
@@ -1116,7 +1162,7 @@ fn offchain_worker_works_as_expected() {
 #[test]
 fn calculating_storage_root_twice_works() {
 	let call = RuntimeCall::Custom(custom::Call::calculate_storage_root {});
-	let xt = UncheckedXt::new_signed(call, 1, 1.into(), tx_ext(0, 0));
+	let xt = UncheckedXt::new_signed(call.into(), 1, 1.into(), tx_ext(0, 0));
 
 	let header = new_test_ext(1).execute_with(|| {
 		// Let's build some fake block.
@@ -1128,7 +1174,7 @@ fn calculating_storage_root_twice_works() {
 	});
 
 	new_test_ext(1).execute_with(|| {
-		Executive::execute_block(Block::new(header, vec![xt]));
+		Executive::execute_block(Block::new(header, vec![xt]).into());
 	});
 }
 
@@ -1136,12 +1182,12 @@ fn calculating_storage_root_twice_works() {
 #[should_panic(expected = "Invalid inherent position for extrinsic at index 1")]
 fn invalid_inherent_position_fail() {
 	let xt1 = UncheckedXt::new_signed(
-		RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 33, value: 0 }),
+		RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 33, value: 0 }).into(),
 		1,
 		1.into(),
 		tx_ext(0, 0),
 	);
-	let xt2 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}));
+	let xt2 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}).into());
 
 	let header = new_test_ext(1).execute_with(|| {
 		// Let's build some fake block.
@@ -1154,14 +1200,14 @@ fn invalid_inherent_position_fail() {
 	});
 
 	new_test_ext(1).execute_with(|| {
-		Executive::execute_block(Block::new(header, vec![xt1, xt2]));
+		Executive::execute_block(Block::new(header, vec![xt1, xt2]).into());
 	});
 }
 
 #[test]
 fn valid_inherents_position_works() {
-	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}));
-	let xt2 = UncheckedXt::new_signed(call_transfer(33, 0), 1, 1.into(), tx_ext(0, 0));
+	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}).into());
+	let xt2 = UncheckedXt::new_signed(call_transfer(33, 0).into(), 1, 1.into(), tx_ext(0, 0));
 
 	let header = new_test_ext(1).execute_with(|| {
 		// Let's build some fake block.
@@ -1174,7 +1220,7 @@ fn valid_inherents_position_works() {
 	});
 
 	new_test_ext(1).execute_with(|| {
-		Executive::execute_block(Block::new(header, vec![xt1, xt2]));
+		Executive::execute_block(Block::new(header, vec![xt1, xt2]).into());
 	});
 }
 
@@ -1182,24 +1228,33 @@ fn valid_inherents_position_works() {
 #[should_panic(expected = "A call was labelled as mandatory, but resulted in an Error.")]
 fn invalid_inherents_fail_block_execution() {
 	let xt1 = UncheckedXt::new_signed(
-		RuntimeCall::Custom(custom::Call::inherent {}),
+		RuntimeCall::Custom(custom::Call::inherent {}).into(),
 		1,
 		1.into(),
 		tx_ext(0, 0),
 	);
 
 	new_test_ext(1).execute_with(|| {
-		Executive::execute_block(Block::new(
-			Header::new(1, H256::default(), H256::default(), [69u8; 32].into(), Digest::default()),
-			vec![xt1],
-		));
+		Executive::execute_block(
+			Block::new(
+				Header::new(
+					1,
+					H256::default(),
+					H256::default(),
+					[69u8; 32].into(),
+					Digest::default(),
+				),
+				vec![xt1],
+			)
+			.into(),
+		);
 	});
 }
 
 // Inherents are created by the runtime and don't need to be validated.
 #[test]
 fn inherents_fail_validate_block() {
-	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}));
+	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}).into());
 
 	new_test_ext(1).execute_with(|| {
 		assert_eq!(
@@ -1213,7 +1268,7 @@ fn inherents_fail_validate_block() {
 /// Inherents still work while `initialize_block` forbids transactions.
 #[test]
 fn inherents_ok_while_exts_forbidden_works() {
-	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}));
+	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}).into());
 
 	let header = new_test_ext(1).execute_with(|| {
 		Executive::initialize_block(&Header::new_from_number(1));
@@ -1225,7 +1280,7 @@ fn inherents_ok_while_exts_forbidden_works() {
 
 	new_test_ext(1).execute_with(|| {
 		// Tell `initialize_block` to forbid extrinsics:
-		Executive::execute_block(Block::new(header, vec![xt1]));
+		Executive::execute_block(Block::new(header, vec![xt1]).into());
 	});
 }
 
@@ -1233,8 +1288,8 @@ fn inherents_ok_while_exts_forbidden_works() {
 #[test]
 #[should_panic = "Only inherents are allowed in this block"]
 fn transactions_in_only_inherents_block_errors() {
-	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}));
-	let xt2 = UncheckedXt::new_signed(call_transfer(33, 0), 1, 1.into(), tx_ext(0, 0));
+	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}).into());
+	let xt2 = UncheckedXt::new_signed(call_transfer(33, 0).into(), 1, 1.into(), tx_ext(0, 0));
 
 	let header = new_test_ext(1).execute_with(|| {
 		Executive::initialize_block(&Header::new_from_number(1));
@@ -1247,15 +1302,15 @@ fn transactions_in_only_inherents_block_errors() {
 
 	new_test_ext(1).execute_with(|| {
 		MbmActive::set(true);
-		Executive::execute_block(Block::new(header, vec![xt1, xt2]));
+		Executive::execute_block(Block::new(header, vec![xt1, xt2]).into());
 	});
 }
 
 /// Same as above but no error.
 #[test]
 fn transactions_in_normal_block_works() {
-	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}));
-	let xt2 = UncheckedXt::new_signed(call_transfer(33, 0), 1, 1.into(), tx_ext(0, 0));
+	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}).into());
+	let xt2 = UncheckedXt::new_signed(call_transfer(33, 0).into(), 1, 1.into(), tx_ext(0, 0));
 
 	let header = new_test_ext(1).execute_with(|| {
 		Executive::initialize_block(&Header::new_from_number(1));
@@ -1268,15 +1323,15 @@ fn transactions_in_normal_block_works() {
 
 	new_test_ext(1).execute_with(|| {
 		// Tell `initialize_block` to forbid extrinsics:
-		Executive::execute_block(Block::new(header, vec![xt1, xt2]));
+		Executive::execute_block(Block::new(header, vec![xt1, xt2]).into());
 	});
 }
 
 #[test]
 #[cfg(feature = "try-runtime")]
 fn try_execute_block_works() {
-	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}));
-	let xt2 = UncheckedXt::new_signed(call_transfer(33, 0), 1, 1.into(), tx_ext(0, 0));
+	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}).into());
+	let xt2 = UncheckedXt::new_signed(call_transfer(33, 0).into(), 1, 1.into(), tx_ext(0, 0));
 
 	let header = new_test_ext(1).execute_with(|| {
 		Executive::initialize_block(&Header::new_from_number(1));
@@ -1289,7 +1344,7 @@ fn try_execute_block_works() {
 
 	new_test_ext(1).execute_with(|| {
 		Executive::try_execute_block(
-			Block::new(header, vec![xt1, xt2]),
+			Block::new(header, vec![xt1, xt2]).into(),
 			true,
 			true,
 			frame_try_runtime::TryStateSelect::All,
@@ -1309,7 +1364,7 @@ fn try_runtime_upgrade_works() {
 		Runtime,
 		Block<UncheckedXt>,
 		ChainContext<Runtime>,
-		Runtime,
+		CachedCallValidator<Runtime>,
 		AllPalletsWithSystem,
 	>;
 
@@ -1332,8 +1387,8 @@ fn try_runtime_upgrade_works() {
 #[cfg(feature = "try-runtime")]
 #[should_panic = "Only inherents are allowed in this block"]
 fn try_execute_tx_forbidden_errors() {
-	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}));
-	let xt2 = UncheckedXt::new_signed(call_transfer(33, 0), 1, 1.into(), tx_ext(0, 0));
+	let xt1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}).into());
+	let xt2 = UncheckedXt::new_signed(call_transfer(33, 0).into(), 1, 1.into(), tx_ext(0, 0));
 
 	let header = new_test_ext(1).execute_with(|| {
 		// Let's build some fake block.
@@ -1348,7 +1403,7 @@ fn try_execute_tx_forbidden_errors() {
 	new_test_ext(1).execute_with(|| {
 		MbmActive::set(true);
 		Executive::try_execute_block(
-			Block::new(header, vec![xt1, xt2]),
+			Block::new(header, vec![xt1, xt2]).into(),
 			true,
 			true,
 			frame_try_runtime::TryStateSelect::All,
@@ -1360,9 +1415,9 @@ fn try_execute_tx_forbidden_errors() {
 /// Test if `apply_extrinsics` validates if the inherents are first.
 #[test]
 fn apply_extrinsics_checks_inherents_are_first() {
-	let in1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}));
-	let in2 = UncheckedXt::new_bare(RuntimeCall::Custom2(custom2::Call::inherent {}));
-	let xt2 = UncheckedXt::new_signed(call_transfer(33, 0), 1, 1.into(), tx_ext(0, 0));
+	let in1 = UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}).into());
+	let in2 = UncheckedXt::new_bare(RuntimeCall::Custom2(custom2::Call::inherent {}).into());
+	let xt2 = UncheckedXt::new_signed(call_transfer(33, 0).into(), 1, 1.into(), tx_ext(0, 0));
 
 	new_test_ext(1).execute_with(|| {
 		assert_ok!(
@@ -1376,7 +1431,7 @@ fn apply_extrinsics_checks_inherents_are_first() {
 		assert_ok!(
 			Executive::apply_extrinsics(
 				ExtrinsicInclusionMode::AllExtrinsics,
-				[xt2.clone()].into_iter(),
+				[Ok(xt2.clone())].into_iter(),
 				|_, _| Ok(Ok(()))
 			),
 			()
@@ -1384,7 +1439,7 @@ fn apply_extrinsics_checks_inherents_are_first() {
 		assert_ok!(
 			Executive::apply_extrinsics(
 				ExtrinsicInclusionMode::AllExtrinsics,
-				[in1.clone()].into_iter(),
+				[Ok(in1.clone())].into_iter(),
 				|_, _| Ok(Ok(()))
 			),
 			()
@@ -1392,7 +1447,7 @@ fn apply_extrinsics_checks_inherents_are_first() {
 		assert_ok!(
 			Executive::apply_extrinsics(
 				ExtrinsicInclusionMode::AllExtrinsics,
-				[in1.clone(), xt2.clone()].into_iter(),
+				[Ok(in1.clone()), Ok(xt2.clone())].into_iter(),
 				|_, _| Ok(Ok(()))
 			),
 			()
@@ -1400,7 +1455,7 @@ fn apply_extrinsics_checks_inherents_are_first() {
 		assert_ok!(
 			Executive::apply_extrinsics(
 				ExtrinsicInclusionMode::AllExtrinsics,
-				[in2.clone(), in1.clone(), xt2.clone()].into_iter(),
+				[Ok(in2.clone()), Ok(in1.clone()), Ok(xt2.clone())].into_iter(),
 				|_, _| Ok(Ok(()))
 			),
 			()
@@ -1409,7 +1464,7 @@ fn apply_extrinsics_checks_inherents_are_first() {
 		assert_err!(
 			Executive::apply_extrinsics(
 				ExtrinsicInclusionMode::AllExtrinsics,
-				[xt2.clone(), in1.clone()].into_iter(),
+				[Ok(xt2.clone()), Ok(in1.clone())].into_iter(),
 				|_, _| Ok(Ok(()))
 			),
 			ExecutiveError::InvalidInherentPosition(1)
@@ -1417,7 +1472,7 @@ fn apply_extrinsics_checks_inherents_are_first() {
 		assert_err!(
 			Executive::apply_extrinsics(
 				ExtrinsicInclusionMode::AllExtrinsics,
-				[xt2.clone(), xt2.clone(), in1.clone()].into_iter(),
+				[Ok(xt2.clone()), Ok(xt2.clone()), Ok(in1.clone())].into_iter(),
 				|_, _| Ok(Ok(()))
 			),
 			ExecutiveError::InvalidInherentPosition(2)
@@ -1425,10 +1480,25 @@ fn apply_extrinsics_checks_inherents_are_first() {
 		assert_err!(
 			Executive::apply_extrinsics(
 				ExtrinsicInclusionMode::AllExtrinsics,
-				[xt2.clone(), xt2.clone(), xt2.clone(), in2.clone()].into_iter(),
+				[Ok(xt2.clone()), Ok(xt2.clone()), Ok(xt2.clone()), Ok(in2.clone())].into_iter(),
 				|_, _| Ok(Ok(()))
 			),
 			ExecutiveError::InvalidInherentPosition(3)
+		);
+
+		assert_err!(
+			Executive::apply_extrinsics(
+				ExtrinsicInclusionMode::AllExtrinsics,
+				[
+					Ok(in2.clone()),
+					Ok(in1.clone()),
+					Err(codec::Error::from("Test")),
+					Ok(xt2.clone())
+				]
+				.into_iter(),
+				|_, _| Ok(Ok(()))
+			),
+			ExecutiveError::UnableToDecodeExtrinsic
 		);
 	});
 }
@@ -1454,9 +1524,11 @@ fn callbacks_in_block_execution_works_inner(mbms_active: bool) {
 
 			for i in 0..n_in {
 				let xt = if i % 2 == 0 {
-					UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}))
+					UncheckedXt::new_bare(RuntimeCall::Custom(custom::Call::inherent {}).into())
 				} else {
-					UncheckedXt::new_bare(RuntimeCall::Custom2(custom2::Call::optional_inherent {}))
+					UncheckedXt::new_bare(
+						RuntimeCall::Custom2(custom2::Call::optional_inherent {}).into(),
+					)
 				};
 				Executive::apply_extrinsic(xt.clone()).unwrap().unwrap();
 				extrinsics.push(xt);
@@ -1464,7 +1536,7 @@ fn callbacks_in_block_execution_works_inner(mbms_active: bool) {
 
 			for t in 0..n_tx {
 				let xt = UncheckedXt::new_signed(
-					RuntimeCall::Custom2(custom2::Call::some_call {}),
+					RuntimeCall::Custom2(custom2::Call::some_call {}).into(),
 					1,
 					1.into(),
 					tx_ext(t as u64, 0),
@@ -1481,7 +1553,7 @@ fn callbacks_in_block_execution_works_inner(mbms_active: bool) {
 
 		new_test_ext(10).execute_with(|| {
 			let header = std::panic::catch_unwind(|| {
-				Executive::execute_block(Block::new(header, extrinsics));
+				Executive::execute_block(Block::new(header, extrinsics).into());
 			});
 
 			match header {
@@ -1507,9 +1579,9 @@ fn callbacks_in_block_execution_works_inner(mbms_active: bool) {
 
 #[test]
 fn post_inherent_called_after_all_inherents() {
-	let in1 = UncheckedXt::new_bare(RuntimeCall::Custom2(custom2::Call::inherent {}));
+	let in1 = UncheckedXt::new_bare(RuntimeCall::Custom2(custom2::Call::inherent {}).into());
 	let xt1 = UncheckedXt::new_signed(
-		RuntimeCall::Custom2(custom2::Call::some_call {}),
+		RuntimeCall::Custom2(custom2::Call::some_call {}).into(),
 		1,
 		1.into(),
 		tx_ext(0, 0),
@@ -1528,7 +1600,7 @@ fn post_inherent_called_after_all_inherents() {
 	#[cfg(feature = "try-runtime")]
 	new_test_ext(1).execute_with(|| {
 		Executive::try_execute_block(
-			Block::new(header.clone(), vec![in1.clone(), xt1.clone()]),
+			Block::new(header.clone(), vec![in1.clone(), xt1.clone()]).into(),
 			true,
 			true,
 			frame_try_runtime::TryStateSelect::All,
@@ -1539,7 +1611,7 @@ fn post_inherent_called_after_all_inherents() {
 
 	new_test_ext(1).execute_with(|| {
 		MockedSystemCallbacks::reset();
-		Executive::execute_block(Block::new(header, vec![in1, xt1]));
+		Executive::execute_block(Block::new(header, vec![in1, xt1]).into());
 		assert!(MockedSystemCallbacks::post_transactions_called());
 	});
 }
@@ -1547,9 +1619,10 @@ fn post_inherent_called_after_all_inherents() {
 /// Regression test for AppSec finding #40.
 #[test]
 fn post_inherent_called_after_all_optional_inherents() {
-	let in1 = UncheckedXt::new_bare(RuntimeCall::Custom2(custom2::Call::optional_inherent {}));
+	let in1 =
+		UncheckedXt::new_bare(RuntimeCall::Custom2(custom2::Call::optional_inherent {}).into());
 	let xt1 = UncheckedXt::new_signed(
-		RuntimeCall::Custom2(custom2::Call::some_call {}),
+		RuntimeCall::Custom2(custom2::Call::some_call {}).into(),
 		1,
 		1.into(),
 		tx_ext(0, 0),
@@ -1568,7 +1641,7 @@ fn post_inherent_called_after_all_optional_inherents() {
 	#[cfg(feature = "try-runtime")]
 	new_test_ext(1).execute_with(|| {
 		Executive::try_execute_block(
-			Block::new(header.clone(), vec![in1.clone(), xt1.clone()]),
+			Block::new(header.clone(), vec![in1.clone(), xt1.clone()]).into(),
 			true,
 			true,
 			frame_try_runtime::TryStateSelect::All,
@@ -1579,22 +1652,24 @@ fn post_inherent_called_after_all_optional_inherents() {
 
 	new_test_ext(1).execute_with(|| {
 		MockedSystemCallbacks::reset();
-		Executive::execute_block(Block::new(header, vec![in1, xt1]));
+		Executive::execute_block(Block::new(header, vec![in1, xt1]).into());
 		assert!(MockedSystemCallbacks::post_transactions_called());
 	});
 }
 
 #[test]
 fn is_inherent_works() {
-	let ext = UncheckedXt::new_bare(RuntimeCall::Custom2(custom2::Call::inherent {}));
+	let ext = UncheckedXt::new_bare(RuntimeCall::Custom2(custom2::Call::inherent {}).into());
 	assert!(Runtime::is_inherent(&ext));
-	let ext = UncheckedXt::new_bare(RuntimeCall::Custom2(custom2::Call::optional_inherent {}));
+	let ext =
+		UncheckedXt::new_bare(RuntimeCall::Custom2(custom2::Call::optional_inherent {}).into());
 	assert!(Runtime::is_inherent(&ext));
 
-	let ext = UncheckedXt::new_signed(call_transfer(33, 0), 1, 1.into(), tx_ext(0, 0));
+	let ext = UncheckedXt::new_signed(call_transfer(33, 0).into(), 1, 1.into(), tx_ext(0, 0));
 	assert!(!Runtime::is_inherent(&ext));
 
-	let ext = UncheckedXt::new_bare(RuntimeCall::Custom2(custom2::Call::allowed_unsigned {}));
+	let ext =
+		UncheckedXt::new_bare(RuntimeCall::Custom2(custom2::Call::allowed_unsigned {}).into());
 	assert!(!Runtime::is_inherent(&ext), "Unsigned ext are not automatically inherents");
 }
 
@@ -1610,10 +1685,11 @@ fn max_transaction_depth_is_respected() {
 
 	let mut call = RuntimeCall::System(frame_system::Call::remark { remark: vec![1, 2, 3] });
 	for _ in 0..MAX_EXTRINSIC_DEPTH {
-		call = RuntimeCall::Utility(UtilityCall::batch { calls: vec![call] });
+		call = RuntimeCall::Utility(UtilityCall::batch { calls: vec![call.into()] });
 	}
 
-	let call_one_more = RuntimeCall::Utility(UtilityCall::batch { calls: vec![call.clone()] });
+	let call_one_more =
+		RuntimeCall::Utility(UtilityCall::batch { calls: vec![call.clone().into()] });
 
 	let ext = ExtrinsicBuilder::new(call).build();
 
@@ -1632,4 +1708,55 @@ fn max_transaction_depth_is_respected() {
 
 	// Import works
 	block_on(client.import(BlockOrigin::Own, block)).unwrap();
+}
+
+#[test]
+fn pending_code_upgrade_build_execute_consistency() {
+	// Ensure that building a block and executing the same block
+	// produce the same storage root when a pending code upgrade is
+	// in progress.
+	let xt = UncheckedXt::new_signed(
+		RuntimeCall::Custom(custom::Call::schedule_code_upgrade {}).into(),
+		1,
+		1.into(),
+		tx_ext(0, 0),
+	);
+
+	let (header, build_pending_code, build_code) = new_test_ext(1).execute_with(|| {
+		RuntimeVersionTestValues::mutate(|v| {
+			v.system_version = 3;
+		});
+
+		Executive::initialize_block(&Header::new_from_number(1));
+		Executive::apply_extrinsic(xt.clone()).unwrap().unwrap();
+		let header = Executive::finalize_block();
+
+		let pending_code = sp_io::storage::get(sp_core::storage::well_known_keys::PENDING_CODE);
+		let code = sp_io::storage::get(sp_core::storage::well_known_keys::CODE);
+
+		(header, pending_code, code)
+	});
+
+	// Verify that finalize_block path scheduled the upgrade via :pending_code,
+	// not directly into :code.
+	assert!(build_pending_code.is_some(), "finalize_block must write :pending_code");
+
+	new_test_ext(1).execute_with(|| {
+		RuntimeVersionTestValues::mutate(|v| {
+			v.system_version = 3;
+		});
+
+		// execute_block internally calls final_checks which asserts that the storage
+		// root matches the one in the header produced by finalize_block.
+		Executive::execute_block(Block::new(header, vec![xt]).into());
+
+		// Explicitly verify that execute_block produced the same :pending_code and :code
+		// state as finalize_block.
+		let exec_pending_code =
+			sp_io::storage::get(sp_core::storage::well_known_keys::PENDING_CODE);
+		let exec_code = sp_io::storage::get(sp_core::storage::well_known_keys::CODE);
+
+		assert_eq!(exec_pending_code, build_pending_code, ":pending_code must match");
+		assert_eq!(exec_code, build_code, ":code must match");
+	});
 }

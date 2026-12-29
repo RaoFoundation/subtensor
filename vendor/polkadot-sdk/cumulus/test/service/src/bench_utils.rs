@@ -19,11 +19,13 @@ use codec::Encode;
 use sc_block_builder::BlockBuilderBuilder;
 
 use crate::{construct_extrinsic, Client as TestClient};
-use cumulus_client_parachain_inherent::ParachainInherentData;
+use cumulus_pallet_parachain_system::parachain_inherent::{
+	BasicParachainInherentData, InboundMessagesData,
+};
 use cumulus_primitives_core::{relay_chain::AccountId, PersistedValidationData};
 use cumulus_test_relay_sproof_builder::RelayStateSproofBuilder;
 use cumulus_test_runtime::{
-	BalancesCall, GluttonCall, NodeBlock, SudoCall, UncheckedExtrinsic, WASM_BINARY,
+	BalancesCall, GluttonCall, NodeBlock, Runtime, SudoCall, UncheckedExtrinsic, WASM_BINARY,
 };
 use frame_system_rpc_runtime_api::AccountNonceApi;
 use polkadot_primitives::HeadData;
@@ -87,8 +89,9 @@ pub fn extrinsic_set_validation_data(
 		..Default::default()
 	};
 
-	let (relay_parent_storage_root, relay_chain_state) = sproof_builder.into_state_root_and_proof();
-	let data = ParachainInherentData {
+	let (relay_parent_storage_root, relay_chain_state, relay_parent_descendants) =
+		sproof_builder.into_state_root_proof_and_descendants(1);
+	let data = BasicParachainInherentData {
 		validation_data: PersistedValidationData {
 			parent_head,
 			relay_parent_number: 10,
@@ -96,15 +99,21 @@ pub fn extrinsic_set_validation_data(
 			max_pov_size: 10000,
 		},
 		relay_chain_state,
+		relay_parent_descendants,
+		collator_peer_id: None,
+	};
+
+	let inbound_messages_data = InboundMessagesData {
 		downward_messages: Default::default(),
 		horizontal_messages: Default::default(),
-		relay_parent_descendants: Default::default(),
-		collator_peer_id: None,
 	};
 
 	cumulus_test_runtime::UncheckedExtrinsic::new_bare(
 		cumulus_test_runtime::RuntimeCall::ParachainSystem(
-			cumulus_pallet_parachain_system::Call::set_validation_data { data },
+			cumulus_pallet_parachain_system::Call::set_validation_data {
+				data,
+				inbound_messages_data,
+			},
 		),
 	)
 	.into()
@@ -200,6 +209,7 @@ pub fn get_wasm_module() -> Box<dyn sc_executor_common::wasm_runtime::WasmModule
 			wasm_bulk_memory: false,
 			wasm_reference_types: false,
 			wasm_simd: false,
+			epoch_interruption: false,
 		},
 	};
 	Box::new(
@@ -230,7 +240,11 @@ pub fn set_glutton_parameters(
 			client,
 			SudoCall::sudo {
 				call: Box::new(
-					GluttonCall::initialize_pallet { new_count: 5000, witness_count: None }.into(),
+					GluttonCall::<Runtime>::initialize_pallet {
+						new_count: 5000,
+						witness_count: None,
+					}
+					.into(),
 				),
 			},
 			Alice.into(),
@@ -243,7 +257,7 @@ pub fn set_glutton_parameters(
 	let set_compute = construct_extrinsic(
 		client,
 		SudoCall::sudo {
-			call: Box::new(GluttonCall::set_compute { compute: *compute_ratio }.into()),
+			call: Box::new(GluttonCall::<Runtime>::set_compute { compute: *compute_ratio }.into()),
 		},
 		Alice.into(),
 		Some(last_nonce),
@@ -255,7 +269,7 @@ pub fn set_glutton_parameters(
 	let set_storage = construct_extrinsic(
 		client,
 		SudoCall::sudo {
-			call: Box::new(GluttonCall::set_storage { storage: *storage_ratio }.into()),
+			call: Box::new(GluttonCall::<Runtime>::set_storage { storage: *storage_ratio }.into()),
 		},
 		Alice.into(),
 		Some(last_nonce),

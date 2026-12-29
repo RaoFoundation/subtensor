@@ -30,6 +30,9 @@ use sp_runtime::{
 	BuildStorage,
 };
 
+/// The extension under test.
+type Charge = ChargeAssetTxPayment<Runtime>;
+
 const CALL: &<Runtime as frame_system::Config>::RuntimeCall =
 	&RuntimeCall::Balances(BalancesCall::transfer_allow_death { dest: 2, value: 69 });
 
@@ -127,7 +130,7 @@ fn transaction_payment_in_native_possible() {
 			let initial_balance = 10 * balance_factor;
 			assert_eq!(Balances::free_balance(1), initial_balance - 5 - 5 - 15 - 10);
 
-			assert_ok!(ChargeAssetTxPayment::<Runtime>::post_dispatch_details(
+			assert_ok!(<Charge as TransactionExtension<RuntimeCall>>::post_dispatch_details(
 				pre,
 				&info,
 				&default_post_info(),
@@ -148,7 +151,7 @@ fn transaction_payment_in_native_possible() {
 			let post_info = post_info_from_weight(call_actual_weight.saturating_add(
 				ChargeAssetTxPayment::<Runtime>::from(5 /* tipped */, None).weight(CALL),
 			));
-			assert_ok!(ChargeAssetTxPayment::<Runtime>::post_dispatch_details(
+			assert_ok!(<Charge as TransactionExtension<RuntimeCall>>::post_dispatch_details(
 				pre,
 				&info,
 				&post_info,
@@ -183,8 +186,8 @@ fn transaction_payment_in_asset_possible() {
 			assert_ok!(Assets::force_create(
 				RuntimeOrigin::root(),
 				asset_id.into(),
-				42,   /* owner */
-				true, /* is_sufficient */
+				42,   // owner
+				true, // is_sufficient
 				min_balance
 			));
 
@@ -220,7 +223,7 @@ fn transaction_payment_in_asset_possible() {
 				amount: fee,
 			}));
 
-			assert_ok!(ChargeAssetTxPayment::<Runtime>::post_dispatch_details(
+			assert_ok!(<Charge as TransactionExtension<RuntimeCall>>::post_dispatch_details(
 				pre,
 				&info_from_weight(Weight::from_parts(weight, 0)),
 				&default_post_info(),
@@ -254,8 +257,8 @@ fn transaction_payment_without_fee() {
 			assert_ok!(Assets::force_create(
 				RuntimeOrigin::root(),
 				asset_id.into(),
-				42,   /* owner */
-				true, /* is_sufficient */
+				42,   // owner
+				true, // is_sufficient
 				min_balance
 			));
 
@@ -285,7 +288,7 @@ fn transaction_payment_without_fee() {
 			assert_eq!(Assets::balance(asset_id, caller), balance - fee);
 			assert_eq!(Assets::balance(asset_id, BLOCK_AUTHOR), 0);
 
-			assert_ok!(ChargeAssetTxPayment::<Runtime>::post_dispatch_details(
+			assert_ok!(<Charge as TransactionExtension<RuntimeCall>>::post_dispatch_details(
 				pre,
 				&info_from_weight(Weight::from_parts(weight, 0)),
 				&post_info_from_pays(Pays::No),
@@ -315,8 +318,8 @@ fn asset_transaction_payment_with_tip_and_refund() {
 			assert_ok!(Assets::force_create(
 				RuntimeOrigin::root(),
 				asset_id.into(),
-				42,   /* owner */
-				true, /* is_sufficient */
+				42,   // owner
+				true, // is_sufficient
 				min_balance
 			));
 
@@ -353,7 +356,7 @@ fn asset_transaction_payment_with_tip_and_refund() {
 				.actual_weight
 				.as_mut()
 				.map(|w| w.saturating_accrue(MockWeights::charge_asset_tx_payment_asset()));
-			assert_ok!(ChargeAssetTxPayment::<Runtime>::post_dispatch_details(
+			assert_ok!(<Charge as TransactionExtension<RuntimeCall>>::post_dispatch_details(
 				pre,
 				&info,
 				&post_info,
@@ -389,8 +392,8 @@ fn payment_from_account_with_only_assets() {
 			assert_ok!(Assets::force_create(
 				RuntimeOrigin::root(),
 				asset_id.into(),
-				42,   /* owner */
-				true, /* is_sufficient */
+				42,   // owner
+				true, // is_sufficient
 				min_balance
 			));
 
@@ -420,7 +423,7 @@ fn payment_from_account_with_only_assets() {
 			// check that fee was charged in the given asset
 			assert_eq!(Assets::balance(asset_id, caller), balance - fee);
 
-			assert_ok!(ChargeAssetTxPayment::<Runtime>::post_dispatch_details(
+			assert_ok!(<Charge as TransactionExtension<RuntimeCall>>::post_dispatch_details(
 				pre,
 				&info_from_weight(Weight::from_parts(weight, 0)),
 				&default_post_info(),
@@ -460,8 +463,8 @@ fn payment_only_with_existing_sufficient_asset() {
 			assert_ok!(Assets::force_create(
 				RuntimeOrigin::root(),
 				asset_id.into(),
-				42,    /* owner */
-				false, /* is_sufficient */
+				42,    // owner
+				false, // is_sufficient
 				min_balance
 			));
 			// pre_dispatch fails for non-sufficient asset
@@ -491,8 +494,8 @@ fn converted_fee_is_never_zero_if_input_fee_is_not() {
 			assert_ok!(Assets::force_create(
 				RuntimeOrigin::root(),
 				asset_id.into(),
-				42,   /* owner */
-				true, /* is_sufficient */
+				42,   // owner
+				true, // is_sufficient
 				min_balance
 			));
 
@@ -522,7 +525,7 @@ fn converted_fee_is_never_zero_if_input_fee_is_not() {
 				// `Pays::No` still implies no fees
 				assert_eq!(Assets::balance(asset_id, caller), balance);
 
-				assert_ok!(ChargeAssetTxPayment::<Runtime>::post_dispatch_details(
+				assert_ok!(<Charge as TransactionExtension<RuntimeCall>>::post_dispatch_details(
 					pre,
 					&info_from_pays(Pays::No),
 					&post_info_from_pays(Pays::No),
@@ -543,7 +546,7 @@ fn converted_fee_is_never_zero_if_input_fee_is_not() {
 			// check that at least one coin was charged in the given asset
 			assert_eq!(Assets::balance(asset_id, caller), balance - 1);
 
-			assert_ok!(ChargeAssetTxPayment::<Runtime>::post_dispatch_details(
+			assert_ok!(<Charge as TransactionExtension<RuntimeCall>>::post_dispatch_details(
 				pre,
 				&info_from_weight(Weight::from_parts(weight, 0)),
 				&default_post_info(),
@@ -568,8 +571,8 @@ fn post_dispatch_fee_is_zero_if_pre_dispatch_fee_is_zero() {
 			assert_ok!(Assets::force_create(
 				RuntimeOrigin::root(),
 				asset_id.into(),
-				42,   /* owner */
-				true, /* is_sufficient */
+				42,   // owner
+				true, // is_sufficient
 				min_balance
 			));
 
@@ -602,7 +605,7 @@ fn post_dispatch_fee_is_zero_if_pre_dispatch_fee_is_zero() {
 
 			// `Pays::Yes` on post-dispatch does not mean we pay (we never charge more than the
 			// initial fee)
-			assert_ok!(ChargeAssetTxPayment::<Runtime>::post_dispatch_details(
+			assert_ok!(<Charge as TransactionExtension<RuntimeCall>>::post_dispatch_details(
 				pre,
 				&info_from_pays(Pays::No),
 				&post_info_from_pays(Pays::Yes),
@@ -637,7 +640,7 @@ fn no_fee_and_no_weight_for_other_origins() {
 			pays_fee: Default::default(),
 		};
 
-		<ChargeAssetTxPayment<Runtime> as TransactionExtension<RuntimeCall>>::post_dispatch(
+		<Charge as TransactionExtension<RuntimeCall>>::post_dispatch(
 			pre,
 			&info,
 			&mut post_info,

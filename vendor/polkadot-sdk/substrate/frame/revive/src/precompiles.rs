@@ -30,29 +30,39 @@ mod builtin;
 mod tests;
 
 pub use crate::{
-	exec::{ExecError, PrecompileExt as Ext, PrecompileWithInfoExt as ExtWithInfo},
-	gas::{GasMeter, Token},
-	storage::meter::Diff,
-	wasm::RuntimeCosts,
-	AddressMapper,
+	AddressMapper, TransactionLimits,
+	exec::{
+		CallProtections, ExecError, PrecompileExt as Ext, PrecompileWithInfoExt as ExtWithInfo,
+		ReentrancyProtection,
+	},
+	metering::{Diff, Token},
+	vm::{RuntimeCosts, StorageAccessKind},
 };
 pub use alloy_core as alloy;
 pub use sp_core::{H160, H256, U256};
 
 use crate::{
-	exec::ExecResult, precompiles::builtin::Builtin, primitives::ExecReturnValue, Config,
-	Error as CrateError,
+	Config, Error as CrateError,
+	exec::{BuiltinPrecompileExt, ExecResult},
+	precompiles::builtin::Builtin,
+	primitives::ExecReturnValue,
 };
 use alloc::vec::Vec;
-use alloy::sol_types::{Panic, PanicKind, Revert, SolError, SolInterface};
+use alloy::sol_types::{Panic, PanicKind, Revert, SolError, SolInterface, abi::AbiDecoderConfig};
 use core::num::NonZero;
 use pallet_revive_uapi::ReturnFlags;
 use sp_runtime::DispatchError;
 
 #[cfg(feature = "runtime-benchmarks")]
-pub(crate) use builtin::{IBenchmarking, NoInfo as BenchmarkNoInfo, WithInfo as BenchmarkWithInfo};
+pub(crate) use builtin::{
+	IBenchmarking, NoInfo as BenchmarkNoInfo, Storage as BenchmarkStorage,
+	System as BenchmarkSystem, WithInfo as BenchmarkWithInfo,
+};
 
 const UNIMPLEMENTED: &str = "A precompile must either implement `call` or `call_with_info`";
+
+/// A minimal EVM bytecode to be returned when a pre-compile is queried for its code.
+pub(crate) const EVM_REVERT: [u8; 5] = sp_core::hex2array!("60006000fd");
 
 /// The composition of all available pre-compiles.
 ///
@@ -87,9 +97,10 @@ pub enum AddressMatcher {
 	/// xxxxxxxx000000000000000000000000pppp0000
 	/// ```
 	///
-	/// Where `p` is the `u16` defined here as big endian. Hence a maximum of 2 byte can be encoded
-	/// into the address. Allowing more bytes could lead to the situation where legitimate
-	/// accounts could exist at this address. Either by accident or on purpose.
+	/// Where `p` is the `u16` defined here as big endian. The first 4 bytes of the address are
+	/// unconstrained, so a maximum of 4 bytes can be encoded into it. Allowing more bytes could
+	/// lead to the situation where legitimate accounts could exist at this address. Either by
+	/// accident or on purpose.
 	Prefix(NonZero<u16>),
 }
 
@@ -104,7 +115,7 @@ pub(crate) enum BuiltinAddressMatcher {
 }
 
 /// A pre-compile can error in the same way that a real contract can.
-#[derive(derive_more::From, Debug)]
+#[derive(derive_more::From, Debug, Eq, PartialEq)]
 pub enum Error {
 	/// This is the same as a contract writing `revert("I reverted")`.
 	///
@@ -130,6 +141,23 @@ impl From<DispatchError> for Error {
 impl<T: Config> From<CrateError<T>> for Error {
 	fn from(error: CrateError<T>) -> Self {
 		Self::Error(DispatchError::from(error).into())
+	}
+}
+
+impl Error {
+	pub fn try_to_revert<T: Config>(e: DispatchError) -> Self {
+		let delegate_denied = CrateError::<T>::PrecompileDelegateDenied.into();
+		let construct = CrateError::<T>::TerminatedInConstructor.into();
+		let cannot_terminate_delegated = CrateError::<T>::CannotTerminateDelegatedAccount.into();
+		let message = match () {
+			_ if e == delegate_denied => "illegal to call this pre-compile via delegate call",
+			_ if e == construct => "terminate pre-compile cannot be called from the constructor",
+			_ if e == cannot_terminate_delegated => {
+				"cannot terminate an EIP-7702 delegated account via the terminate pre-compile"
+			},
+			_ => return e.into(),
+		};
+		Self::Revert(message.into())
 	}
 }
 
@@ -227,11 +255,12 @@ pub(crate) trait BuiltinPrecompile {
 	type Interface: SolInterface;
 	const MATCHER: BuiltinAddressMatcher;
 	const HAS_CONTRACT_INFO: bool;
+	const CODE: &[u8] = &EVM_REVERT;
 
 	fn call(
 		_address: &[u8; 20],
 		_input: &Self::Interface,
-		_env: &mut impl Ext<T = Self::T>,
+		_env: &mut impl BuiltinPrecompileExt<T = Self::T>,
 	) -> Result<Vec<u8>, Error> {
 		unimplemented!("{UNIMPLEMENTED}")
 	}
@@ -239,13 +268,13 @@ pub(crate) trait BuiltinPrecompile {
 	fn call_with_info(
 		_address: &[u8; 20],
 		_input: &Self::Interface,
-		_env: &mut impl ExtWithInfo<T = Self::T>,
+		_env: &mut (impl ExtWithInfo<T = Self::T> + BuiltinPrecompileExt),
 	) -> Result<Vec<u8>, Error> {
 		unimplemented!("{UNIMPLEMENTED}")
 	}
 }
 
-/// A low level pre-compile that does use Solidity ABI.
+/// A low level pre-compile that does not use Solidity ABI.
 ///
 /// It is used to implement the original Ethereum pre-compiles which do not
 /// use Solidity ABI but just encode inputs and outputs packed in memory.
@@ -256,11 +285,12 @@ pub(crate) trait PrimitivePrecompile {
 	type T: Config;
 	const MATCHER: BuiltinAddressMatcher;
 	const HAS_CONTRACT_INFO: bool;
+	const CODE: &[u8] = &[];
 
 	fn call(
 		_address: &[u8; 20],
 		_input: Vec<u8>,
-		_env: &mut impl Ext<T = Self::T>,
+		_env: &mut impl BuiltinPrecompileExt<T = Self::T>,
 	) -> Result<Vec<u8>, Error> {
 		unimplemented!("{UNIMPLEMENTED}")
 	}
@@ -268,7 +298,7 @@ pub(crate) trait PrimitivePrecompile {
 	fn call_with_info(
 		_address: &[u8; 20],
 		_input: Vec<u8>,
-		_env: &mut impl ExtWithInfo<T = Self::T>,
+		_env: &mut (impl ExtWithInfo<T = Self::T> + BuiltinPrecompileExt),
 	) -> Result<Vec<u8>, Error> {
 		unimplemented!("{UNIMPLEMENTED}")
 	}
@@ -291,8 +321,9 @@ impl<E> Instance<E> {
 		let result = (self.function)(&self.address, input, env);
 		match result {
 			Ok(data) => Ok(ExecReturnValue { flags: ReturnFlags::empty(), data }),
-			Err(Error::Revert(msg)) =>
-				Ok(ExecReturnValue { flags: ReturnFlags::REVERT, data: msg.abi_encode() }),
+			Err(Error::Revert(msg)) => {
+				Ok(ExecReturnValue { flags: ReturnFlags::REVERT, data: msg.abi_encode() })
+			},
 			Err(Error::Panic(kind)) => Ok(ExecReturnValue {
 				flags: ReturnFlags::REVERT,
 				data: Panic::from(kind).abi_encode(),
@@ -315,10 +346,18 @@ pub(crate) trait Precompiles<T: Config> {
 	/// range by accident.
 	const USES_EXTERNAL_RANGE: bool;
 
+	/// Returns the code of the pre-compile.
+	///
+	/// Just used when queried by `EXTCODESIZE` or the RPC. It is just
+	/// a bogus code that is never executed. Returns None if no pre-compile
+	/// exists at the specified address.
+	fn code(address: &[u8; 20]) -> Option<&'static [u8]>;
+
 	/// Get a reference to a specific pre-compile.
 	///
 	/// Returns `None` if no pre-compile exists at `address`.
-	fn get<E: ExtWithInfo<T = T>>(address: &[u8; 20]) -> Option<Instance<E>>;
+	fn get<E: ExtWithInfo<T = T> + BuiltinPrecompileExt>(address: &[u8; 20])
+	-> Option<Instance<E>>;
 }
 
 impl<P: Precompile> BuiltinPrecompile for P {
@@ -330,7 +369,7 @@ impl<P: Precompile> BuiltinPrecompile for P {
 	fn call(
 		address: &[u8; 20],
 		input: &Self::Interface,
-		env: &mut impl Ext<T = Self::T>,
+		env: &mut impl BuiltinPrecompileExt<T = Self::T>,
 	) -> Result<Vec<u8>, Error> {
 		Self::call(address, input, env)
 	}
@@ -338,7 +377,7 @@ impl<P: Precompile> BuiltinPrecompile for P {
 	fn call_with_info(
 		address: &[u8; 20],
 		input: &Self::Interface,
-		env: &mut impl ExtWithInfo<T = Self::T>,
+		env: &mut (impl ExtWithInfo<T = Self::T> + BuiltinPrecompileExt),
 	) -> Result<Vec<u8>, Error> {
 		Self::call_with_info(address, input, env)
 	}
@@ -348,28 +387,40 @@ impl<P: BuiltinPrecompile> PrimitivePrecompile for P {
 	type T = <Self as BuiltinPrecompile>::T;
 	const MATCHER: BuiltinAddressMatcher = P::MATCHER;
 	const HAS_CONTRACT_INFO: bool = P::HAS_CONTRACT_INFO;
+	const CODE: &[u8] = P::CODE;
 
 	fn call(
 		address: &[u8; 20],
 		input: Vec<u8>,
-		env: &mut impl Ext<T = Self::T>,
+		env: &mut impl BuiltinPrecompileExt<T = Self::T>,
 	) -> Result<Vec<u8>, Error> {
-		let call = <Self as BuiltinPrecompile>::Interface::abi_decode_validate(&input)
-			.map_err(|_| Error::Panic(PanicKind::ResourceError))?;
-		<Self as BuiltinPrecompile>::call(address, &call, env)
+		log::trace!(target: crate::LOG_TARGET, "pre-compile call at {:?} with {:x?}", address, input);
+		let call = decode_input::<<Self as BuiltinPrecompile>::Interface>(&input)?;
+		let res = <Self as BuiltinPrecompile>::call(address, &call, env);
+		log::trace!(target: crate::LOG_TARGET, "pre-compile call at {:?} result: {:x?}", address, res);
+		res
 	}
 
 	fn call_with_info(
 		address: &[u8; 20],
 		input: Vec<u8>,
-		env: &mut impl ExtWithInfo<T = Self::T>,
+		env: &mut (impl ExtWithInfo<T = Self::T> + BuiltinPrecompileExt),
 	) -> Result<Vec<u8>, Error> {
-		let call = <Self as BuiltinPrecompile>::Interface::abi_decode_validate(&input)
-			.map_err(|_| Error::Panic(PanicKind::ResourceError))?;
-		<Self as BuiltinPrecompile>::call_with_info(address, &call, env)
+		log::trace!(target: crate::LOG_TARGET, "pre-compile call_with_info at {:?} with {:x?}", address, input);
+		let call = decode_input::<<Self as BuiltinPrecompile>::Interface>(&input)?;
+		let res = <Self as BuiltinPrecompile>::call_with_info(address, &call, env);
+		log::trace!(target: crate::LOG_TARGET, "pre-compile call_with_info at {:?} result: {:x?}", address, res);
+		res
 	}
 }
 
+/// Decode the ABI encoded `input` of a pre-compile call.
+fn decode_input<I: SolInterface>(input: &[u8]) -> Result<I, Error> {
+	let config = AbiDecoderConfig::new().validate(true).memory_limit(input.len());
+	I::abi_decode_with_config(input, config).map_err(|_| Error::Panic(PanicKind::ResourceError))
+}
+
+/// The collision check is verified by a trybuild test in `ui-tests/src/ui/precompiles_ui.rs`.
 #[impl_trait_for_tuples::impl_for_tuples(20)]
 #[tuple_types_custom_trait_bound(PrimitivePrecompile<T=T>)]
 impl<T: Config> Precompiles<T> for Tuple {
@@ -398,25 +449,50 @@ impl<T: Config> Precompiles<T> for Tuple {
 		uses_external
 	};
 
-	fn get<E: ExtWithInfo<T = T>>(address: &[u8; 20]) -> Option<Instance<E>> {
+	fn code(address: &[u8; 20]) -> Option<&'static [u8]> {
+		for_tuples!(
+			#(
+				if Tuple::MATCHER.matches(address) {
+					return Some(Tuple::CODE)
+				}
+			)*
+		);
+		None
+	}
+
+	fn get<E: ExtWithInfo<T = T> + BuiltinPrecompileExt>(
+		address: &[u8; 20],
+	) -> Option<Instance<E>> {
 		let _ = <Self as Precompiles<T>>::CHECK_COLLISION;
-		let mut has_contract_info = false;
-		let mut function: Option<fn(&[u8; 20], Vec<u8>, &mut E) -> Result<Vec<u8>, Error>> = None;
+		let mut instance: Option<Instance<E>> = None;
 		for_tuples!(
 			#(
 				if Tuple::MATCHER.matches(address) {
 					if Tuple::HAS_CONTRACT_INFO {
-						has_contract_info = true;
-						function = Some(Tuple::call_with_info);
+						instance = Some(Instance {
+							address: *address,
+							has_contract_info: true,
+							function: Tuple::call_with_info,
+						})
 					} else {
-						has_contract_info = false;
-						function = Some(Tuple::call);
+						instance = Some(Instance {
+							address: *address,
+							has_contract_info: false,
+							function: Tuple::call,
+						})
 					}
 				}
 			)*
 		);
-		function.map(|function| Instance { has_contract_info, address: *address, function })
+		instance
 	}
+}
+
+/// This references the private trait inside the crate.
+#[cfg(feature = "trybuild")]
+#[allow(private_bounds)]
+pub const fn check_collision_for<T: Config, Tuple: Precompiles<T>>() {
+	let _ = <Tuple as Precompiles<T>>::CHECK_COLLISION;
 }
 
 impl<T: Config> Precompiles<T> for (Builtin<T>, <T as Config>::Precompiles) {
@@ -428,7 +504,13 @@ impl<T: Config> Precompiles<T> for (Builtin<T>, <T as Config>::Precompiles) {
 	};
 	const USES_EXTERNAL_RANGE: bool = { <T as Config>::Precompiles::USES_EXTERNAL_RANGE };
 
-	fn get<E: ExtWithInfo<T = T>>(address: &[u8; 20]) -> Option<Instance<E>> {
+	fn code(address: &[u8; 20]) -> Option<&'static [u8]> {
+		<Builtin<T>>::code(address).or_else(|| <T as Config>::Precompiles::code(address))
+	}
+
+	fn get<E: ExtWithInfo<T = T> + BuiltinPrecompileExt>(
+		address: &[u8; 20],
+	) -> Option<Instance<E>> {
 		let _ = <Self as Precompiles<T>>::CHECK_COLLISION;
 		<Builtin<T>>::get(address).or_else(|| <T as Config>::Precompiles::get(address))
 	}
@@ -498,7 +580,7 @@ impl BuiltinAddressMatcher {
 		};
 		while i < base_address.len() {
 			if address[i] != base_address[i] {
-				return false
+				return false;
 			}
 			i = i + 1;
 		}
@@ -541,8 +623,8 @@ impl BuiltinAddressMatcher {
 #[cfg(any(test, feature = "runtime-benchmarks"))]
 pub mod run {
 	pub use crate::{
-		call_builder::{CallSetup, Contract, WasmModule},
 		BalanceOf, MomentOf,
+		call_builder::{CallSetup, Contract, VmBinaryModule},
 	};
 	pub use sp_core::{H256, U256};
 
@@ -560,9 +642,6 @@ pub mod run {
 	where
 		P: Precompile<T = E::T>,
 		E: ExtWithInfo,
-		BalanceOf<E::T>: Into<U256> + TryFrom<U256>,
-		MomentOf<E::T>: Into<U256>,
-		<<E as Ext>::T as frame_system::Config>::Hash: frame_support::traits::IsType<H256>,
 	{
 		assert!(P::MATCHER.into_builtin().matches(address));
 		if P::HAS_CONTRACT_INFO {
@@ -576,13 +655,13 @@ pub mod run {
 	#[cfg(feature = "runtime-benchmarks")]
 	pub(crate) fn builtin<E>(ext: &mut E, address: &[u8; 20], input: Vec<u8>) -> ExecResult
 	where
-		E: ExtWithInfo,
-		BalanceOf<E::T>: Into<U256> + TryFrom<U256>,
-		MomentOf<E::T>: Into<U256>,
-		<<E as Ext>::T as frame_system::Config>::Hash: frame_support::traits::IsType<H256>,
+		E: ExtWithInfo + BuiltinPrecompileExt,
 	{
 		let precompile = <Builtin<E::T>>::get(address)
-			.ok_or(DispatchError::from("No pre-compile at address"))?;
+			.ok_or(DispatchError::from("No pre-compile at address"))
+			.inspect_err(|_| {
+				log::debug!(target: crate::LOG_TARGET, "No pre-compile at address {address:?}");
+			})?;
 		precompile.call(input, ext)
 	}
 }

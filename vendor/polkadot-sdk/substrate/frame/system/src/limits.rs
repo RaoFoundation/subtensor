@@ -25,54 +25,120 @@
 //! `DispatchClass`. This module contains configuration object for both resources,
 //! which should be passed to `frame_system` configuration when runtime is being set up.
 
+use alloc::{format, string::String, vec::Vec};
 use frame_support::{
 	dispatch::{DispatchClass, OneOrMany, PerDispatchClass},
 	weights::{constants, Weight},
 };
 use scale_info::TypeInfo;
-use sp_runtime::{traits::Bounded, Perbill, RuntimeDebug};
+use sp_runtime::{traits::Bounded, Perbill};
 
 /// Block length limit configuration.
-#[derive(RuntimeDebug, Clone, codec::Encode, codec::Decode, TypeInfo)]
+#[derive(Debug, Clone, codec::Encode, codec::Decode, TypeInfo)]
 pub struct BlockLength {
 	/// Maximal total length in bytes for each extrinsic class.
 	///
 	/// In the worst case, the total block length is going to be:
 	/// `MAX(max)`
 	pub max: PerDispatchClass<u32>,
+	/// Optional maximum header size in bytes.
+	///
+	/// It is still possible that a header goes above this limit, if the runtime deposits too many
+	/// digests in the header. However, it is assumed that the runtime restricts the access for
+	/// depositing digests in the header.
+	///
+	/// If None, defaults to 20% of max block length.
+	#[codec(skip)]
+	pub max_header_size: Option<u32>,
 }
 
 impl Default for BlockLength {
 	fn default() -> Self {
-		BlockLength::max_with_normal_ratio(5 * 1024 * 1024, DEFAULT_NORMAL_RATIO)
+		let mut max = PerDispatchClass::new(|_| 5 * 1024 * 1024);
+		*max.get_mut(DispatchClass::Normal) =
+			DEFAULT_NORMAL_RATIO * *max.get_mut(DispatchClass::Normal);
+
+		Self { max, max_header_size: None }
 	}
 }
 
 impl BlockLength {
-	/// Create new `BlockLength` with `max` for every class.
-	pub fn max(max: u32) -> Self {
-		Self { max: PerDispatchClass::new(|_| max) }
+	/// Returns a builder to build a [`BlockLength`].
+	pub fn builder() -> BlockLengthBuilder {
+		BlockLengthBuilder { length: Default::default() }
 	}
 
-	/// Create new `BlockLength` with `max` for `Operational` & `Mandatory`
-	/// and `normal * max` for `Normal`.
+	/// Compatibility constructor for setting `max` for `Operational`/`Mandatory` and `normal * max`
+	/// for `Normal`.
 	pub fn max_with_normal_ratio(max: u32, normal: Perbill) -> Self {
-		Self {
-			max: PerDispatchClass::new(|class| {
-				if class == DispatchClass::Normal {
-					normal * max
-				} else {
-					max
-				}
-			}),
-		}
+		Self::builder().normal_ratio(max, normal).build()
+	}
+
+	/// Returns the maximum header size.
+	pub fn max_header_size(&self) -> u32 {
+		self.max_header_size.unwrap_or_else(|| {
+			let max_block_len = *self
+				.max
+				.get(DispatchClass::Normal)
+				.max(self.max.get(DispatchClass::Operational))
+				.max(self.max.get(DispatchClass::Mandatory));
+			max_block_len / 5
+		})
 	}
 }
 
-#[derive(Default, RuntimeDebug)]
+/// Builder for [`BlockLength`].
+pub struct BlockLengthBuilder {
+	length: BlockLength,
+}
+
+impl BlockLengthBuilder {
+	/// Set max block length for all classes.
+	pub fn max_length(mut self, max: u32) -> Self {
+		self.length.max = PerDispatchClass::new(|_| max);
+		self
+	}
+
+	/// Set `max` for `Operational` and `Mandatory`, and `ratio * max` for `Normal`.
+	pub fn normal_ratio(mut self, max: u32, ratio: Perbill) -> Self {
+		self.length.max =
+			PerDispatchClass::new(
+				|class| {
+					if class == DispatchClass::Normal {
+						ratio * max
+					} else {
+						max
+					}
+				},
+			);
+		self
+	}
+
+	/// Modify max block length for the given [`DispatchClass`].
+	pub fn modify_max_length_for_class(
+		mut self,
+		class: DispatchClass,
+		modify: impl Fn(&mut u32),
+	) -> Self {
+		modify(self.length.max.get_mut(class));
+		self
+	}
+
+	/// Set the max header size.
+	pub fn max_header_size(mut self, size: u32) -> Self {
+		self.length.max_header_size = Some(size);
+		self
+	}
+
+	/// Build the final [`BlockLength`].
+	pub fn build(self) -> BlockLength {
+		self.length
+	}
+}
+
+#[derive(Default, Debug)]
 pub struct ValidationErrors {
 	pub has_errors: bool,
-	#[cfg(feature = "std")]
 	pub errors: Vec<String>,
 }
 
@@ -80,7 +146,6 @@ macro_rules! error_assert {
 	($cond : expr, $err : expr, $format : expr $(, $params: expr )*$(,)*) => {
 		if !$cond {
 			$err.has_errors = true;
-			#[cfg(feature = "std")]
 			{ $err.errors.push(format!($format $(, &$params )*)); }
 		}
 	}
@@ -95,13 +160,16 @@ pub type ValidationResult = Result<BlockWeights, ValidationErrors>;
 const DEFAULT_NORMAL_RATIO: Perbill = Perbill::from_percent(75);
 
 /// `DispatchClass`-specific weight configuration.
-#[derive(RuntimeDebug, Clone, codec::Encode, codec::Decode, TypeInfo)]
+#[derive(Debug, Clone, codec::Encode, codec::Decode, TypeInfo)]
 pub struct WeightsPerClass {
-	/// Base weight of single extrinsic of given class.
+	/// Base weight of single extrinsic of given class, without the weight of decoding it.
 	pub base_extrinsic: Weight,
-	/// Maximal weight of single extrinsic. Should NOT include `base_extrinsic` cost.
+	/// Maximal weight of single extrinsic before dispatch, as
+	/// [`extrinsic_pre_dispatch_weight`] returns it.
 	///
 	/// `None` indicates that this class of extrinsics doesn't have a limit.
+	///
+	/// [`extrinsic_pre_dispatch_weight`]: crate::extrinsic_pre_dispatch_weight
 	pub max_extrinsic: Option<Weight>,
 	/// Block maximal total weight for all extrinsics of given class.
 	///
@@ -195,7 +263,7 @@ pub struct WeightsPerClass {
 ///
 /// As a consequence of `reserved` space, total consumed block weight might exceed `max_block`
 /// value, so this parameter should rather be thought of as "target block weight" than a hard limit.
-#[derive(RuntimeDebug, Clone, codec::Encode, codec::Decode, TypeInfo)]
+#[derive(Debug, Clone, codec::Encode, codec::Decode, TypeInfo)]
 pub struct BlockWeights {
 	/// Base weight of block execution.
 	pub base_block: Weight,
@@ -243,15 +311,12 @@ impl BlockWeights {
 			);
 			// Max extrinsic can't be greater than max_for_class.
 			error_assert!(
-				weights
-					.max_extrinsic
-					.unwrap_or(Weight::zero())
-					.all_lte(max_for_class.saturating_sub(base_for_class)),
+				weights.max_extrinsic.unwrap_or(Weight::zero()).all_lte(max_for_class),
 				&mut error,
 				"[{:?}] {:?} (max_extrinsic) can't be greater than {:?} (max for class)",
 				class,
 				weights.max_extrinsic,
-				max_for_class.saturating_sub(base_for_class),
+				max_for_class,
 			);
 			// Max extrinsic should not be 0
 			error_assert!(
@@ -417,10 +482,8 @@ impl BlockWeightsBuilder {
 			for class in DispatchClass::all() {
 				let per_class = weights.per_class.get_mut(*class);
 				if per_class.max_extrinsic.is_none() && init_cost.is_some() {
-					per_class.max_extrinsic = per_class
-						.max_total
-						.map(|x| x.saturating_sub(init_weight))
-						.map(|x| x.saturating_sub(per_class.base_extrinsic));
+					per_class.max_extrinsic =
+						per_class.max_total.map(|x| x.saturating_sub(init_weight));
 				}
 			}
 		}
@@ -446,5 +509,34 @@ mod tests {
 	#[test]
 	fn default_weights_are_valid() {
 		BlockWeights::default().validate().unwrap();
+	}
+
+	#[test]
+	fn normal_ratio_limits_the_normal_class() {
+		let length = BlockLength::builder().normal_ratio(1_000, Perbill::from_percent(75)).build();
+		assert_eq!(*length.max.get(DispatchClass::Normal), 750);
+		assert_eq!(*length.max.get(DispatchClass::Operational), 1_000);
+		assert_eq!(*length.max.get(DispatchClass::Mandatory), 1_000);
+		assert!(length.max_header_size.is_none());
+	}
+
+	#[test]
+	fn max_extrinsic_is_derived_with_the_base_extrinsic_weight() {
+		let weights = BlockWeights::builder()
+			.base_block(Weight::zero())
+			.for_class(DispatchClass::all(), |weights| {
+				weights.base_extrinsic = Weight::from_parts(5, 0);
+			})
+			.for_class(DispatchClass::non_mandatory(), |weights| {
+				weights.max_total = Some(Weight::from_parts(1_000, 1_000));
+			})
+			.avg_block_initialization(Perbill::from_percent(10))
+			.build_or_panic();
+
+		// A tenth of the block is kept for its initialization, nothing for the base weight.
+		for class in DispatchClass::non_mandatory() {
+			assert_eq!(weights.get(*class).max_extrinsic, Some(Weight::from_parts(900, 900)));
+		}
+		assert_eq!(weights.get(DispatchClass::Mandatory).max_extrinsic, None);
 	}
 }

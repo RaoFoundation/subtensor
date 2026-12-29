@@ -3669,10 +3669,12 @@ fn test_max_amount_add_dynamic() {
             }
 
             match expected_max_swappable {
-                Err(e) => assert_err!(
-                    SubtensorModule::get_max_amount_add(netuid, limit_price.into()),
-                    e
-                ),
+                Err(e) => {
+                    assert_err!(
+                        SubtensorModule::get_max_amount_add(netuid, limit_price.into()),
+                        e
+                    );
+                }
                 Ok(v) => assert_abs_diff_eq!(
                     SubtensorModule::get_max_amount_add(netuid, limit_price.into()).unwrap(),
                     v,
@@ -3894,10 +3896,12 @@ fn test_max_amount_remove_dynamic() {
             }
 
             match expected_max_swappable {
-                Err(e) => assert_err!(
-                    SubtensorModule::get_max_amount_remove(netuid, limit_price.into()),
-                    DispatchError::from(e)
-                ),
+                Err(e) => {
+                    assert_err!(
+                        SubtensorModule::get_max_amount_remove(netuid, limit_price.into()),
+                        DispatchError::from(e)
+                    );
+                }
                 Ok(v) => {
                     let v = AlphaBalance::from(v);
                     let actual =

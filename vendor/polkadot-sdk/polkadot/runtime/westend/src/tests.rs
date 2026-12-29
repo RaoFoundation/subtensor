@@ -19,14 +19,17 @@
 use std::collections::HashSet;
 
 use crate::{xcm_config::LocationConverter, *};
-use approx::assert_relative_eq;
-use frame_support::traits::WhitelistedStorageKeys;
-use pallet_staking::EraPayout;
+use frame_support::{
+	assert_ok,
+	traits::{
+		fungible::{Inspect, Mutate},
+		WhitelistedStorageKeys,
+	},
+};
 use sp_core::{crypto::Ss58Codec, hexdisplay::HexDisplay};
-use sp_keyring::Sr25519Keyring::Alice;
+use sp_keyring::Sr25519Keyring::{self, Alice};
+use sp_runtime::{generic::Era, traits::AccountIdConversion};
 use xcm_runtime_apis::conversions::LocationToAccountHelper;
-
-const MILLISECONDS_PER_HOUR: u64 = 60 * 60 * 1000;
 
 #[test]
 fn remove_keys_weight_is_sensible() {
@@ -52,6 +55,39 @@ fn sample_size_is_sensible() {
 #[test]
 fn call_size() {
 	RuntimeCall::assert_size_under(256);
+}
+
+#[test]
+fn inherent_overhead_size_is_enough() {
+	use codec::Compact;
+	use frame_support::inherent::ProvideInherent;
+	use sp_runtime::traits::Header as _;
+
+	// All other inherents in the block.
+	let others: usize = new_test_ext().execute_with(|| {
+		let mut data = sp_inherents::InherentData::new();
+		data.put_data(Timestamp::INHERENT_IDENTIFIER, &u64::MAX).unwrap();
+		data.create_extrinsics().iter().map(|xt| xt.encoded_size()).sum()
+	});
+
+	let data = polkadot_primitives::InherentData {
+		bitfields: vec![],
+		backed_candidates: vec![],
+		disputes: vec![],
+		parent_header: Header::new(0, H256::zero(), H256::zero(), H256::zero(), Default::default()),
+	};
+	let enter = UncheckedExtrinsic::new_bare(RuntimeCall::ParaInherent(
+		parachains_paras_inherent::Call::enter { data: data.clone() },
+	));
+	// Version byte, pallet and call index.
+	let fixed = enter.preamble.encoded_size() + enter.function.encoded_size() - data.encoded_size();
+	// Plus the length prefixes of the extrinsic and the 3 `Vec`.
+	let overhead = (others + fixed + 4 * Compact::<u32>::max_encoded_len()) as u32;
+
+	assert!(
+		overhead <= parachains_paras_inherent::INHERENT_OVERHEAD_SIZE,
+		"Inherent overhead is {overhead} bytes"
+	);
 }
 
 #[test]
@@ -98,22 +134,11 @@ fn check_whitelist() {
 	assert!(whitelist.contains("1405f2411d0af5a7ff397e7c9dc68d196323ae84c43568be0d1394d5d0d522c4"));
 }
 
-#[test]
-fn check_treasury_pallet_id() {
-	assert_eq!(
-		<Treasury as frame_support::traits::PalletInfoAccess>::index() as u8,
-		westend_runtime_constants::TREASURY_PALLET_ID
-	);
-}
-
 #[cfg(all(test, feature = "try-runtime"))]
 mod remote_tests {
 	use super::*;
-	use frame_support::traits::{TryState, TryStateSelect::All};
 	use frame_try_runtime::{runtime_decl_for_try_runtime::TryRuntime, UpgradeCheckSelect};
-	use remote_externalities::{
-		Builder, Mode, OfflineConfig, OnlineConfig, SnapshotConfig, Transport,
-	};
+	use remote_externalities::{Builder, Mode, OfflineConfig, OnlineConfig, SnapshotConfig};
 	use std::env::var;
 
 	#[tokio::test]
@@ -123,224 +148,28 @@ mod remote_tests {
 		}
 
 		sp_tracing::try_init_simple();
-		let transport: Transport =
-			var("WS").unwrap_or("wss://westend-rpc.polkadot.io:443".to_string()).into();
+		let transport_uri = var("WS").unwrap_or("wss://westend-rpc.polkadot.io:443".to_string());
 		let maybe_state_snapshot: Option<SnapshotConfig> = var("SNAP").map(|s| s.into()).ok();
 		let mut ext = Builder::<Block>::default()
 			.mode(if let Some(state_snapshot) = maybe_state_snapshot {
 				Mode::OfflineOrElseOnline(
 					OfflineConfig { state_snapshot: state_snapshot.clone() },
 					OnlineConfig {
-						transport,
+						transport_uris: vec![transport_uri.clone()],
 						state_snapshot: Some(state_snapshot),
 						..Default::default()
 					},
 				)
 			} else {
-				Mode::Online(OnlineConfig { transport, ..Default::default() })
+				Mode::Online(OnlineConfig {
+					transport_uris: vec![transport_uri],
+					..Default::default()
+				})
 			})
 			.build()
 			.await
 			.unwrap();
 		ext.execute_with(|| Runtime::on_runtime_upgrade(UpgradeCheckSelect::PreAndPost));
-	}
-
-	#[tokio::test]
-	async fn delegate_stake_migration() {
-		// Intended to be run only manually.
-		if var("RUN_MIGRATION_TESTS").is_err() {
-			return;
-		}
-		use frame_support::assert_ok;
-		sp_tracing::try_init_simple();
-
-		let transport: Transport = var("WS").unwrap_or("ws://127.0.0.1:9900".to_string()).into();
-		let maybe_state_snapshot: Option<SnapshotConfig> = var("SNAP").map(|s| s.into()).ok();
-		let online_config = OnlineConfig {
-			transport,
-			state_snapshot: maybe_state_snapshot.clone(),
-			child_trie: false,
-			pallets: vec![
-				"Staking".into(),
-				"System".into(),
-				"Balances".into(),
-				"NominationPools".into(),
-				"DelegatedStaking".into(),
-			],
-			..Default::default()
-		};
-		let mut ext = Builder::<Block>::default()
-			.mode(if let Some(state_snapshot) = maybe_state_snapshot {
-				Mode::OfflineOrElseOnline(
-					OfflineConfig { state_snapshot: state_snapshot.clone() },
-					online_config,
-				)
-			} else {
-				Mode::Online(online_config)
-			})
-			.build()
-			.await
-			.unwrap();
-		ext.execute_with(|| {
-			// create an account with some balance
-			let alice = AccountId::from([1u8; 32]);
-			use frame_support::traits::Currency;
-			let _ = Balances::deposit_creating(&alice, 100_000 * UNITS);
-
-			// iterate over all pools
-			pallet_nomination_pools::BondedPools::<Runtime>::iter_keys().for_each(|k| {
-				if pallet_nomination_pools::Pallet::<Runtime>::api_pool_needs_delegate_migration(k)
-				{
-					assert_ok!(
-						pallet_nomination_pools::Pallet::<Runtime>::migrate_pool_to_delegate_stake(
-							RuntimeOrigin::signed(alice.clone()).into(),
-							k,
-						)
-					);
-				}
-			});
-
-			// member migration stats
-			let mut success = 0;
-			let mut direct_stakers = 0;
-			let mut unexpected_errors = 0;
-
-			// iterate over all pool members
-			pallet_nomination_pools::PoolMembers::<Runtime>::iter_keys().for_each(|k| {
-				if pallet_nomination_pools::Pallet::<Runtime>::api_member_needs_delegate_migration(
-					k.clone(),
-				) {
-					// reasons migrations can fail:
-					let is_direct_staker = pallet_staking::Bonded::<Runtime>::contains_key(&k);
-
-					let migration = pallet_nomination_pools::Pallet::<Runtime>::migrate_delegation(
-						RuntimeOrigin::signed(alice.clone()).into(),
-						sp_runtime::MultiAddress::Id(k.clone()),
-					);
-
-					if is_direct_staker {
-						// if the member is a direct staker, the migration should fail until pool
-						// member unstakes all funds from pallet-staking.
-						direct_stakers += 1;
-						assert_eq!(
-							migration.unwrap_err(),
-							pallet_delegated_staking::Error::<Runtime>::AlreadyStaking.into()
-						);
-					} else if migration.is_err() {
-						unexpected_errors += 1;
-						log::error!(target: "remote_test", "Unexpected error {:?} while migrating {:?}", migration.unwrap_err(), k);
-					} else {
-						success += 1;
-					}
-				}
-			});
-
-			log::info!(
-				target: "remote_test",
-				"Migration stats: success: {}, direct_stakers: {}, unexpected_errors: {}",
-				success,
-				direct_stakers,
-				unexpected_errors
-			);
-		});
-
-		ext.execute_with(|| {
-			AllPalletsWithSystem::try_state(System::block_number(), All).unwrap();
-		});
-	}
-
-	#[tokio::test]
-	async fn staking_curr_fun_migrate() {
-		// Intended to be run only manually.
-		if var("RUN_MIGRATION_TESTS").is_err() {
-			return;
-		}
-		sp_tracing::try_init_simple();
-
-		let transport: Transport = var("WS").unwrap_or("ws://127.0.0.1:9944".to_string()).into();
-		let maybe_state_snapshot: Option<SnapshotConfig> = var("SNAP").map(|s| s.into()).ok();
-		let online_config = OnlineConfig {
-			transport,
-			state_snapshot: maybe_state_snapshot.clone(),
-			child_trie: false,
-			pallets: vec![
-				"Staking".into(),
-				"System".into(),
-				"Balances".into(),
-				"NominationPools".into(),
-				"DelegatedStaking".into(),
-				"VoterList".into(),
-			],
-			..Default::default()
-		};
-		let mut ext = Builder::<Block>::default()
-			.mode(if let Some(state_snapshot) = maybe_state_snapshot {
-				Mode::OfflineOrElseOnline(
-					OfflineConfig { state_snapshot: state_snapshot.clone() },
-					online_config,
-				)
-			} else {
-				Mode::Online(online_config)
-			})
-			.build()
-			.await
-			.unwrap();
-		ext.execute_with(|| {
-			// create an account with some balance
-			let alice = AccountId::from([1u8; 32]);
-			use frame_support::traits::Currency;
-			let _ = Balances::deposit_creating(&alice, 100_000 * UNITS);
-
-			let mut success = 0;
-			let mut err = 0;
-			let mut no_migration_needed = 0;
-			let mut force_withdraw_acc = 0;
-			let mut force_withdraw_count = 0;
-			let mut max_force_withdraw = 0;
-			// iterate over all stakers
-			pallet_staking::Ledger::<Runtime>::iter().for_each(|(ctrl, ledger)| {
-				match pallet_staking::Pallet::<Runtime>::migrate_currency(
-					RuntimeOrigin::signed(alice.clone()).into(),
-					ledger.stash.clone(),
-				) {
-					Ok(_) => {
-						let updated_ledger =
-							pallet_staking::Ledger::<Runtime>::get(&ctrl).expect("ledger exists");
-						let force_withdraw = ledger.total - updated_ledger.total;
-						if force_withdraw > 0 {
-							force_withdraw_acc += force_withdraw;
-							force_withdraw_count += 1;
-							max_force_withdraw = max_force_withdraw.max(force_withdraw);
-							log::debug!(target: "remote_test", "Force withdraw from stash {:?}: value {:?}", ledger.stash, force_withdraw);
-						}
-						success += 1;
-					},
-					Err(e) => {
-						if e == pallet_staking::Error::<Runtime>::AlreadyMigrated.into() {
-							no_migration_needed += 1;
-						} else {
-							log::error!(target: "remote_test", "Error migrating {:?}: {:?}", ledger.stash, e);
-							err += 1;
-						}
-					},
-				}
-			});
-
-			log::info!(
-				target: "remote_test",
-				"Migration stats: success: {}, err: {}, total force withdrawn stake: {}, count {}, maximum amount {}, no_migration_needed: {}",
-				success,
-				err,
-				force_withdraw_acc,
-				force_withdraw_count,
-				max_force_withdraw,
-				no_migration_needed
-			);
-		});
-
-		ext.execute_with(|| {
-			AllPalletsWithSystem::try_state(System::block_number(), All).unwrap();
-		});
 	}
 }
 
@@ -417,93 +246,287 @@ fn location_conversion_works() {
 	}
 }
 
-#[test]
-fn staking_inflation_correct_single_era() {
-	let (to_stakers, to_treasury) = super::EraPayout::era_payout(
-		123, // ignored
-		456, // ignored
-		MILLISECONDS_PER_HOUR,
-	);
+fn new_test_ext() -> sp_io::TestExternalities {
+	frame_system::GenesisConfig::<Runtime>::default()
+		.build_storage()
+		.unwrap()
+		.into()
+}
 
-	assert_relative_eq!(to_stakers as f64, (4_046 * CENTS) as f64, max_relative = 0.01);
-	assert_relative_eq!(to_treasury as f64, (714 * CENTS) as f64, max_relative = 0.01);
-	// Total per hour is ~47.6 WND
-	assert_relative_eq!(
-		(to_stakers as f64 + to_treasury as f64),
-		(4_760 * CENTS) as f64,
-		max_relative = 0.001
+fn construct_extrinsic(sender: Sr25519Keyring, call: RuntimeCall) -> UncheckedExtrinsic {
+	let account_id = AccountId::from(sender);
+	let tx_ext: TxExtension = (
+		frame_system::AuthorizeCall::<Runtime>::new(),
+		frame_system::CheckNonZeroSender::<Runtime>::new(),
+		frame_system::CheckSpecVersion::<Runtime>::new(),
+		frame_system::CheckTxVersion::<Runtime>::new(),
+		frame_system::CheckGenesis::<Runtime>::new(),
+		frame_system::CheckMortality::from(Era::immortal()),
+		frame_system::CheckNonce::<Runtime>::from(
+			frame_system::Pallet::<Runtime>::account(&account_id).nonce,
+		),
+		frame_system::CheckWeight::<Runtime>::new(),
+		pallet_transaction_payment::ChargeTransactionPayment::<Runtime>::from(0),
+		frame_metadata_hash_extension::CheckMetadataHash::new(false),
+		frame_system::WeightReclaim::<Runtime>::new(),
 	);
+	let payload = sp_runtime::generic::SignedPayload::new(call.clone(), tx_ext.clone()).unwrap();
+	let signature = payload.using_encoded(|e| sender.sign(e));
+	UncheckedExtrinsic::new_signed(call, account_id.into(), Signature::Sr25519(signature), tx_ext)
 }
 
 #[test]
-fn staking_inflation_correct_longer_era() {
-	// Twice the era duration means twice the emission:
-	let (to_stakers, to_treasury) = super::EraPayout::era_payout(
-		123, // ignored
-		456, // ignored
-		2 * MILLISECONDS_PER_HOUR,
-	);
+fn tx_fees_go_to_accumulation_account() {
+	new_test_ext().execute_with(|| {
+		let alice = AccountId::from(Sr25519Keyring::Alice);
+		let accumulation_account =
+			pallet_accumulate_and_forward::Pallet::<Runtime>::accumulation_account();
+		let ed = ExistentialDeposit::get();
 
-	assert_relative_eq!(to_stakers as f64, (4_046 * CENTS) as f64 * 2.0, max_relative = 0.001);
-	assert_relative_eq!(to_treasury as f64, (714 * CENTS) as f64 * 2.0, max_relative = 0.001);
+		assert_ok!(<Balances as Mutate<AccountId>>::mint_into(&alice, 100 * ed));
+		assert_ok!(<Balances as Mutate<AccountId>>::mint_into(&accumulation_account, ed));
+
+		let alice_before = <Balances as Inspect<AccountId>>::balance(&alice);
+		let accumulation_account_before =
+			<Balances as Inspect<AccountId>>::balance(&accumulation_account);
+		let issuance_before = <Balances as Inspect<AccountId>>::total_issuance();
+
+		let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![] });
+		let xt = construct_extrinsic(Sr25519Keyring::Alice, call);
+		assert_ok!(Executive::apply_extrinsic(xt).unwrap());
+
+		let alice_after = <Balances as Inspect<AccountId>>::balance(&alice);
+		let fee_paid = alice_before - alice_after;
+		assert!(fee_paid > 0, "a fee should have been paid");
+
+		let accumulation_account_after =
+			<Balances as Inspect<AccountId>>::balance(&accumulation_account);
+		let issuance_after = <Balances as Inspect<AccountId>>::total_issuance();
+
+		assert_eq!(accumulation_account_after, accumulation_account_before + fee_paid);
+		assert_eq!(issuance_before, issuance_after);
+	});
 }
 
 #[test]
-fn staking_inflation_correct_whole_year() {
-	let (to_stakers, to_treasury) = super::EraPayout::era_payout(
-		123,                                        // ignored
-		456,                                        // ignored
-		(36525 * 24 * MILLISECONDS_PER_HOUR) / 100, // 1 year
-	);
+fn dust_removal_goes_to_accumulation_account() {
+	new_test_ext().execute_with(|| {
+		let alice: AccountId = Sr25519Keyring::Alice.into();
+		let bob: AccountId = Sr25519Keyring::Bob.into();
+		let accumulation_account =
+			pallet_accumulate_and_forward::Pallet::<Runtime>::accumulation_account();
+		let ed = ExistentialDeposit::get();
+		let dust = ed / 2;
 
-	// Our yearly emissions is about 417k WND:
-	let yearly_emission = 417_307 * UNITS;
-	assert_relative_eq!(
-		to_stakers as f64 + to_treasury as f64,
-		yearly_emission as f64,
-		max_relative = 0.001
-	);
+		assert_ok!(<Balances as Mutate<AccountId>>::mint_into(&bob, ed + dust));
+		assert_ok!(<Balances as Mutate<AccountId>>::mint_into(&alice, 100 * ed));
+		assert_ok!(<Balances as Mutate<AccountId>>::mint_into(&accumulation_account, ed));
 
-	assert_relative_eq!(to_stakers as f64, yearly_emission as f64 * 0.85, max_relative = 0.001);
-	assert_relative_eq!(to_treasury as f64, yearly_emission as f64 * 0.15, max_relative = 0.001);
+		let accumulation_account_before =
+			<Balances as Inspect<AccountId>>::balance(&accumulation_account);
+
+		// Transfer ED away from bob, leaving dust < ED → account reaped.
+		assert_ok!(Balances::transfer_allow_death(
+			RuntimeOrigin::signed(bob.clone()),
+			alice.into(),
+			ed,
+		));
+
+		let accumulation_account_after =
+			<Balances as Inspect<AccountId>>::balance(&accumulation_account);
+		assert_eq!(accumulation_account_after, accumulation_account_before + dust);
+		assert_eq!(<Balances as Inspect<AccountId>>::balance(&bob), 0);
+	});
 }
 
-// 10 years into the future, our values do not overflow.
 #[test]
-fn staking_inflation_correct_not_overflow() {
-	let (to_stakers, to_treasury) = super::EraPayout::era_payout(
-		123,                                       // ignored
-		456,                                       // ignored
-		(36525 * 24 * MILLISECONDS_PER_HOUR) / 10, // 10 years
-	);
-	let initial_ti: i128 = 5_216_342_402_773_185_773;
-	let projected_total_issuance = (to_stakers as i128 + to_treasury as i128) + initial_ti;
-
-	// In 2034, there will be about 9.39 million WND in existence.
-	assert_relative_eq!(
-		projected_total_issuance as f64,
-		(9_390_000 * UNITS) as f64,
-		max_relative = 0.001
+fn accumulate_forward_account_matches_constant() {
+	assert_eq!(
+		pallet_accumulate_and_forward::Pallet::<Runtime>::accumulation_account(),
+		AccumulateForwardPalletId::get().into_account_truncating()
 	);
 }
 
-// Print percent per year, just as convenience.
-#[test]
-fn staking_inflation_correct_print_percent() {
-	let (to_stakers, to_treasury) = super::EraPayout::era_payout(
-		123,                                        // ignored
-		456,                                        // ignored
-		(36525 * 24 * MILLISECONDS_PER_HOUR) / 100, // 1 year
-	);
-	let yearly_emission = to_stakers + to_treasury;
-	let mut ti: i128 = 5_216_342_402_773_185_773;
+/// Unit tests for `migrations::DrainLegacyTreasuryToAccumulationAccount`.
+mod drain_legacy_treasury_migration {
+	use super::*;
+	use crate::migrations::DrainLegacyTreasuryToAccumulationAccount;
+	use frame_support::{traits::OnRuntimeUpgrade, PalletId};
 
-	for y in 0..10 {
-		let new_ti = ti + yearly_emission as i128;
-		let inflation = 100.0 * (new_ti - ti) as f64 / ti as f64;
-		println!("Year {y} inflation: {inflation}%");
-		ti = new_ti;
+	const LEGACY_TREASURY_PALLET_ID: PalletId = PalletId(*b"py/trsry");
 
-		assert!(inflation <= 8.0 && inflation > 2.0, "sanity check");
+	fn legacy_account() -> AccountId {
+		LEGACY_TREASURY_PALLET_ID.into_account_truncating()
 	}
+
+	fn accumulation_account() -> AccountId {
+		pallet_accumulate_and_forward::Pallet::<Runtime>::accumulation_account()
+	}
+
+	#[test]
+	fn zero_source_is_a_no_op() {
+		new_test_ext().execute_with(|| {
+			assert_eq!(<Balances as Inspect<AccountId>>::balance(&legacy_account()), 0);
+			let accum_before = <Balances as Inspect<AccountId>>::balance(&accumulation_account());
+			let issuance_before = <Balances as Inspect<AccountId>>::total_issuance();
+
+			DrainLegacyTreasuryToAccumulationAccount::on_runtime_upgrade();
+
+			assert_eq!(
+				<Balances as Inspect<AccountId>>::balance(&accumulation_account()),
+				accum_before
+			);
+			assert_eq!(<Balances as Inspect<AccountId>>::total_issuance(), issuance_before);
+		});
+	}
+
+	#[test]
+	fn only_ed_in_source_is_also_a_no_op() {
+		new_test_ext().execute_with(|| {
+			let ed = ExistentialDeposit::get();
+			// Fund with exactly ED — reducible_balance(Preserve) returns 0.
+			assert_ok!(<Balances as Mutate<AccountId>>::mint_into(&legacy_account(), ed));
+			let accum_before = <Balances as Inspect<AccountId>>::balance(&accumulation_account());
+			let issuance_before = <Balances as Inspect<AccountId>>::total_issuance();
+
+			DrainLegacyTreasuryToAccumulationAccount::on_runtime_upgrade();
+
+			assert_eq!(
+				<Balances as Inspect<AccountId>>::balance(&accumulation_account()),
+				accum_before
+			);
+			assert_eq!(<Balances as Inspect<AccountId>>::total_issuance(), issuance_before);
+		});
+	}
+
+	#[test]
+	fn drains_reducible_balance_to_accumulation_account() {
+		new_test_ext().execute_with(|| {
+			let ed = ExistentialDeposit::get();
+			// reducible = 90 * ED (ED itself kept by Preservation::Preserve).
+			let extra = 90 * ed;
+			assert_ok!(<Balances as Mutate<AccountId>>::mint_into(&legacy_account(), ed + extra));
+			let accum_before = <Balances as Inspect<AccountId>>::balance(&accumulation_account());
+			let issuance_before = <Balances as Inspect<AccountId>>::total_issuance();
+
+			DrainLegacyTreasuryToAccumulationAccount::on_runtime_upgrade();
+
+			assert_eq!(<Balances as Inspect<AccountId>>::balance(&legacy_account()), ed);
+			assert_eq!(
+				<Balances as Inspect<AccountId>>::balance(&accumulation_account()),
+				accum_before + extra
+			);
+			assert_eq!(<Balances as Inspect<AccountId>>::total_issuance(), issuance_before);
+		});
+	}
+
+	#[test]
+	fn idempotent_second_run_is_a_no_op() {
+		new_test_ext().execute_with(|| {
+			let ed = ExistentialDeposit::get();
+			assert_ok!(<Balances as Mutate<AccountId>>::mint_into(&legacy_account(), ed + 50 * ed));
+
+			DrainLegacyTreasuryToAccumulationAccount::on_runtime_upgrade();
+			let accum_after_first =
+				<Balances as Inspect<AccountId>>::balance(&accumulation_account());
+
+			// Second run: legacy reducible is now 0 → early return.
+			DrainLegacyTreasuryToAccumulationAccount::on_runtime_upgrade();
+			assert_eq!(
+				<Balances as Inspect<AccountId>>::balance(&accumulation_account()),
+				accum_after_first
+			);
+		});
+	}
+
+	#[test]
+	fn total_issuance_invariant_holds() {
+		new_test_ext().execute_with(|| {
+			let ed = ExistentialDeposit::get();
+			assert_ok!(<Balances as Mutate<AccountId>>::mint_into(
+				&legacy_account(),
+				ed + 200 * ed
+			));
+			let issuance_before = <Balances as Inspect<AccountId>>::total_issuance();
+
+			DrainLegacyTreasuryToAccumulationAccount::on_runtime_upgrade();
+
+			assert_eq!(<Balances as Inspect<AccountId>>::total_issuance(), issuance_before);
+		});
+	}
+}
+
+/// The trap account migration of `pallet_xcm` keeps existing traps in the legacy map (they were
+/// recorded under its storage prefix), funds the trap account, and the pallet's trap account
+/// try-state check passes afterwards.
+#[test]
+// Covers the deprecated legacy asset traps on purpose.
+#[allow(deprecated)]
+fn pallet_xcm_trap_account_migration_works() {
+	use frame_support::traits::{Currency, OnRuntimeUpgrade, StorageVersion};
+	use sp_runtime::traits::{BlakeTwo256, Hash};
+	use xcm::prelude::*;
+	use xcm_executor::traits::{ClaimAssets, TransactAsset};
+
+	new_test_ext().execute_with(|| {
+		let trap_account = XcmPallet::trap_account().expect("the trap location converts");
+		let ed = ExistentialDeposit::get();
+		let amount = 10 * ed;
+		let origin = Location::new(0, [Parachain(2000)]);
+		let assets: Assets = (Here, amount).into();
+
+		// A chain from before the trap account existed (this externalities only builds the
+		// system genesis): no balance, storage version 1, and a trap made under XCM v4 whose
+		// amount is counted in total issuance but held by nobody.
+		assert_eq!(<Balances as Inspect<AccountId>>::balance(&trap_account), 0);
+		StorageVersion::new(1).put::<XcmPallet>();
+		let versioned_assets = VersionedAssets::from(assets.clone()).into_version(4).unwrap();
+		let VersionedLocation::V4(origin_v4) =
+			VersionedLocation::from(origin.clone()).into_version(4).unwrap()
+		else {
+			panic!("converted to v4")
+		};
+		let hash = BlakeTwo256::hash_of(&(origin_v4, versioned_assets));
+		// Recorded under the `AssetTraps` prefix, which `LegacyAssetTraps` uses now.
+		pallet_xcm::LegacyAssetTraps::<Runtime>::insert(hash, 1);
+		core::mem::forget(<Balances as Currency<AccountId>>::issue(amount));
+		let issuance_before = <Balances as Inspect<AccountId>>::total_issuance();
+		assert!(XcmPallet::try_state_trap_account().is_err());
+
+		pallet_xcm::migration::v2::MigrateToV2::<Runtime>::on_runtime_upgrade();
+
+		assert_eq!(StorageVersion::get::<XcmPallet>(), 2);
+		assert_ok!(XcmPallet::try_state_trap_account());
+		assert_eq!(<Balances as Inspect<AccountId>>::balance(&trap_account), ed);
+		// Only the existential deposit was issued.
+		assert_eq!(<Balances as Inspect<AccountId>>::total_issuance(), issuance_before + ed);
+		assert!(pallet_xcm::HeldAssetTraps::<Runtime>::iter().next().is_none());
+		assert_eq!(pallet_xcm::LegacyAssetTraps::<Runtime>::get(hash), 1);
+
+		// The legacy trap is claimable through its v4 ticket. The claim mints back the amount the
+		// trap kept counted in total issuance, so total issuance doesn't change, and depositing
+		// the claimed assets puts that amount back into a balance.
+		let context = XcmContext { origin: Some(origin.clone()), message_id: [0; 32], topic: None };
+		let ticket: Location = GeneralIndex(4).into();
+		let claimed = <XcmPallet as ClaimAssets>::claim_assets(&origin, &ticket, &assets, &context)
+			.expect("legacy traps are claimable");
+		assert!(claimed.ensure_contains(&assets).is_ok());
+		assert_eq!(pallet_xcm::LegacyAssetTraps::<Runtime>::get(hash), 0);
+		assert_eq!(<Balances as Inspect<AccountId>>::total_issuance(), issuance_before + ed);
+		// Deposited as a `DepositAsset` following the `ClaimAsset` instruction would.
+		let beneficiary_account = AccountId::from([7u8; 32]);
+		let beneficiary: Location =
+			AccountId32 { network: None, id: beneficiary_account.clone().into() }.into();
+		<xcm_config::XcmConfig as xcm_executor::Config>::AssetTransactor::deposit_asset(
+			claimed,
+			&beneficiary,
+			Some(&context),
+		)
+		.map_err(|(_, error)| error)
+		.expect("claimed assets can be deposited");
+		assert_eq!(<Balances as Inspect<AccountId>>::balance(&beneficiary_account), amount);
+		assert_eq!(<Balances as Inspect<AccountId>>::balance(&trap_account), ed);
+		assert_eq!(<Balances as Inspect<AccountId>>::total_issuance(), issuance_before + ed);
+		assert_ok!(XcmPallet::try_state_trap_account());
+	});
 }

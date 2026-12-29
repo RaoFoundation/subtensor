@@ -23,6 +23,7 @@
 //!   relayers.
 
 use crate::{Config as RelayersConfig, Pallet as RelayersPallet, WeightInfoExt, LOG_TARGET};
+use core::borrow::Borrow;
 
 use bp_messages::{ChainWithMessages, MessageNonce};
 use bp_relayers::{
@@ -36,7 +37,7 @@ use frame_support::{
 	dispatch::{DispatchInfo, PostDispatchInfo},
 	pallet_prelude::TransactionSource,
 	weights::Weight,
-	CloneNoBound, DefaultNoBound, EqNoBound, PartialEqNoBound, RuntimeDebugNoBound,
+	CloneNoBound, DebugNoBound, DefaultNoBound, EqNoBound, PartialEqNoBound,
 };
 use frame_system::Config as SystemConfig;
 use pallet_bridge_messages::{
@@ -52,7 +53,7 @@ use sp_runtime::{
 		TransactionExtension, ValidateResult, Zero,
 	},
 	transaction_validity::{InvalidTransaction, TransactionValidityError, ValidTransactionBuilder},
-	DispatchResult, RuntimeDebug,
+	DispatchResult,
 };
 
 pub use grandpa_adapter::WithGrandpaChainExtensionConfig;
@@ -96,7 +97,7 @@ impl<AccountId, RemoteGrandpaChainBlockNumber: Debug, LaneId: Clone + Copy + Deb
 }
 
 /// The actions on relayer account that need to be performed because of his actions.
-#[derive(RuntimeDebug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum RelayerAccountAction<AccountId, RewardBalance, LaneId> {
 	/// Do nothing with relayer account.
 	None,
@@ -121,7 +122,7 @@ pub enum RelayerAccountAction<AccountId, RewardBalance, LaneId> {
 	Encode,
 	EqNoBound,
 	PartialEqNoBound,
-	RuntimeDebugNoBound,
+	DebugNoBound,
 	TypeInfo,
 )]
 #[scale_info(skip_type_params(Runtime, Config, LaneId))]
@@ -168,7 +169,7 @@ where
 		let max_unconfirmed_messages_in_confirmation_tx = <R as BridgeMessagesConfig<C::BridgeMessagesPalletInstance>>::BridgedChain
 			::MAX_UNCONFIRMED_MESSAGES_IN_CONFIRMATION_TX;
 		if bundled_messages > max_unconfirmed_messages_in_confirmation_tx {
-			return None
+			return None;
 		}
 
 		Some(bundled_messages)
@@ -221,21 +222,21 @@ where
 
 		// We don't refund anything if the transaction has failed.
 		if let Err(e) = result {
-			log::trace!(
+			tracing::trace!(
 				target: LOG_TARGET,
-				"{}.{:?}: relayer {:?} has submitted invalid messages transaction: {:?}",
-				Self::IDENTIFIER,
-				lane_id,
-				relayer,
-				e,
+				error=?e,
+				id_provider=%C::IdProvider::STR,
+				?lane_id,
+				?relayer,
+				"Relayer has submitted invalid messages transaction",
 			);
-			return slash_relayer_if_delivery_result
+			return slash_relayer_if_delivery_result;
 		}
 
 		// check whether the call has succeeded
 		let mut call_data = ExtensionCallData::default();
 		if !C::check_call_result(&call_info, &mut call_data, &relayer) {
-			return slash_relayer_if_delivery_result
+			return slash_relayer_if_delivery_result;
 		}
 
 		// regarding the tip - refund that happens here (at this side of the bridge) isn't the whole
@@ -280,8 +281,13 @@ where
 	}
 }
 
-impl<R, C> TransactionExtension<R::RuntimeCall> for BridgeRelayersTransactionExtension<R, C>
+impl<Call, R, C> TransactionExtension<Call> for BridgeRelayersTransactionExtension<R, C>
 where
+	Call: Dispatchable<
+			RuntimeOrigin = <R as frame_system::Config>::RuntimeOrigin,
+			Info = DispatchInfo,
+			PostInfo = PostDispatchInfo,
+		> + Borrow<R::RuntimeCall>,
 	Self: 'static + Send + Sync,
 	R: RelayersConfig<C::BridgeRelayersPalletInstance>
 		+ BridgeMessagesConfig<C::BridgeMessagesPalletInstance>
@@ -302,20 +308,21 @@ where
 	type Pre = Option<PreDispatchData<R::AccountId, C::RemoteGrandpaChainBlockNumber, C::LaneId>>;
 	type Val = Self::Pre;
 
-	fn weight(&self, _call: &R::RuntimeCall) -> Weight {
+	fn weight(&self, _call: &Call) -> Weight {
 		Weight::zero()
 	}
 
 	fn validate(
 		&self,
 		origin: <R::RuntimeCall as Dispatchable>::RuntimeOrigin,
-		call: &R::RuntimeCall,
-		_info: &DispatchInfoOf<R::RuntimeCall>,
+		call: &Call,
+		_info: &DispatchInfoOf<Call>,
 		_len: usize,
 		_self_implicit: Self::Implicit,
 		_inherited_implication: &impl Encode,
 		_source: TransactionSource,
-	) -> ValidateResult<Self::Val, R::RuntimeCall> {
+	) -> ValidateResult<Self::Val, Call> {
+		let call: &R::RuntimeCall = call.borrow();
 		// Prepare relevant data for `prepare`
 		let parsed_call = match C::parse_and_check_for_obsolete_call(call)? {
 			Some(parsed_call) => parsed_call,
@@ -338,7 +345,7 @@ where
 		if !RelayersPallet::<R, C::BridgeRelayersPalletInstance>::is_registration_active(
 			&data.relayer,
 		) {
-			return Ok((Default::default(), Some(data), origin))
+			return Ok((Default::default(), Some(data), origin));
 		}
 
 		// compute priority boost
@@ -346,15 +353,14 @@ where
 			priority::compute_priority_boost::<C::PriorityBoostPerMessage>(bundled_messages);
 		let valid_transaction = ValidTransactionBuilder::default().priority(priority_boost);
 
-		log::trace!(
+		tracing::trace!(
 			target: LOG_TARGET,
-			"{}.{:?}: has boosted priority of message delivery transaction \
-			of relayer {:?}: {} messages -> {} priority",
-			Self::IDENTIFIER,
-			data.call_info.messages_call_info().lane_id(),
-			data.relayer,
-			bundled_messages,
-			priority_boost,
+			id_provider=%C::IdProvider::STR,
+			lane_id=?data.call_info.messages_call_info().lane_id(),
+			relayer=?data.relayer,
+			%bundled_messages,
+			%priority_boost,
+			"Has boosted priority of message delivery transaction of relayer"
 		);
 
 		let validity = valid_transaction.build()?;
@@ -365,25 +371,25 @@ where
 		self,
 		val: Self::Val,
 		_origin: &<R::RuntimeCall as Dispatchable>::RuntimeOrigin,
-		_call: &R::RuntimeCall,
-		_info: &DispatchInfoOf<R::RuntimeCall>,
+		_call: &Call,
+		_info: &DispatchInfoOf<Call>,
 		_len: usize,
 	) -> Result<Self::Pre, TransactionValidityError> {
 		Ok(val.inspect(|data| {
-			log::trace!(
+			tracing::trace!(
 				target: LOG_TARGET,
-				"{}.{:?}: parsed bridge transaction in prepare: {:?}",
-				Self::IDENTIFIER,
-				data.call_info.messages_call_info().lane_id(),
-				data.call_info,
+				id_provider=%C::IdProvider::STR,
+				lane_id=?data.call_info.messages_call_info().lane_id(),
+				call_info=?data.call_info,
+				"Parsed bridge transaction in prepare"
 			);
 		}))
 	}
 
 	fn post_dispatch_details(
 		pre: Self::Pre,
-		info: &DispatchInfoOf<R::RuntimeCall>,
-		post_info: &PostDispatchInfoOf<R::RuntimeCall>,
+		info: &DispatchInfoOf<Call>,
+		post_info: &PostDispatchInfoOf<Call>,
 		len: usize,
 		result: &DispatchResult,
 	) -> Result<Weight, TransactionValidityError> {
@@ -399,20 +405,21 @@ where
 					reward,
 				);
 
-				log::trace!(
+				tracing::trace!(
 					target: LOG_TARGET,
-					"{}.{:?}: has registered reward: {:?} for {:?}",
-					Self::IDENTIFIER,
-					lane_id,
-					reward,
-					relayer,
+					id_provider=%C::IdProvider::STR,
+					?lane_id,
+					?relayer,
+					?reward,
+					"Has registered reward"
 				);
 			},
-			RelayerAccountAction::Slash(relayer, slash_account) =>
+			RelayerAccountAction::Slash(relayer, slash_account) => {
 				RelayersPallet::<R, C::BridgeRelayersPalletInstance>::slash_and_deregister(
 					&relayer,
 					ExplicitOrAccountParams::Params(slash_account),
-				),
+				)
+			},
 		}
 
 		Ok(Weight::zero())
@@ -437,14 +444,14 @@ where
 	if !MessagesCallHelper::<C::Runtime, C::BridgeMessagesPalletInstance>::was_successful(
 		messages_call,
 	) {
-		log::trace!(
+		tracing::trace!(
 			target: LOG_TARGET,
-			"{}.{:?}: relayer {:?} has submitted invalid messages call",
-			C::IdProvider::STR,
-			call_info.messages_call_info().lane_id(),
-			relayer,
+			id_provider=%C::IdProvider::STR,
+			lane_id=?call_info.messages_call_info().lane_id(),
+			?relayer,
+			"Relayer has submitted invalid messages call"
 		);
-		return false
+		return false;
 	}
 
 	true
@@ -704,8 +711,8 @@ mod tests {
 	) -> RuntimeCall {
 		RuntimeCall::Utility(UtilityCall::batch_all {
 			calls: vec![
-				submit_parachain_head_call(parachain_head_at_relay_header_number),
-				message_delivery_call(best_message),
+				submit_parachain_head_call(parachain_head_at_relay_header_number).into(),
+				message_delivery_call(best_message).into(),
 			],
 		})
 	}
@@ -716,8 +723,8 @@ mod tests {
 	) -> RuntimeCall {
 		RuntimeCall::Utility(UtilityCall::batch_all {
 			calls: vec![
-				submit_parachain_head_call(parachain_head_at_relay_header_number),
-				message_confirmation_call(best_message),
+				submit_parachain_head_call(parachain_head_at_relay_header_number).into(),
+				message_confirmation_call(best_message).into(),
 			],
 		})
 	}
@@ -728,8 +735,8 @@ mod tests {
 	) -> RuntimeCall {
 		RuntimeCall::Utility(UtilityCall::batch_all {
 			calls: vec![
-				submit_relay_header_call(relay_header_number),
-				message_delivery_call(best_message),
+				submit_relay_header_call(relay_header_number).into(),
+				message_delivery_call(best_message).into(),
 			],
 		})
 	}
@@ -740,8 +747,8 @@ mod tests {
 	) -> RuntimeCall {
 		RuntimeCall::Utility(UtilityCall::batch_all {
 			calls: vec![
-				submit_relay_header_call_ex(relay_header_number),
-				message_delivery_call(best_message),
+				submit_relay_header_call_ex(relay_header_number).into(),
+				message_delivery_call(best_message).into(),
 			],
 		})
 	}
@@ -752,8 +759,8 @@ mod tests {
 	) -> RuntimeCall {
 		RuntimeCall::Utility(UtilityCall::batch_all {
 			calls: vec![
-				submit_relay_header_call(relay_header_number),
-				message_confirmation_call(best_message),
+				submit_relay_header_call(relay_header_number).into(),
+				message_confirmation_call(best_message).into(),
 			],
 		})
 	}
@@ -764,8 +771,8 @@ mod tests {
 	) -> RuntimeCall {
 		RuntimeCall::Utility(UtilityCall::batch_all {
 			calls: vec![
-				submit_relay_header_call_ex(relay_header_number),
-				message_confirmation_call(best_message),
+				submit_relay_header_call_ex(relay_header_number).into(),
+				message_confirmation_call(best_message).into(),
 			],
 		})
 	}
@@ -777,9 +784,9 @@ mod tests {
 	) -> RuntimeCall {
 		RuntimeCall::Utility(UtilityCall::batch_all {
 			calls: vec![
-				submit_relay_header_call(relay_header_number),
-				submit_parachain_head_call(parachain_head_at_relay_header_number),
-				message_delivery_call(best_message),
+				submit_relay_header_call(relay_header_number).into(),
+				submit_parachain_head_call(parachain_head_at_relay_header_number).into(),
+				message_delivery_call(best_message).into(),
 			],
 		})
 	}
@@ -791,9 +798,9 @@ mod tests {
 	) -> RuntimeCall {
 		RuntimeCall::Utility(UtilityCall::batch_all {
 			calls: vec![
-				submit_relay_header_call_ex(relay_header_number),
-				submit_parachain_head_call_ex(parachain_head_at_relay_header_number),
-				message_delivery_call(best_message),
+				submit_relay_header_call_ex(relay_header_number).into(),
+				submit_parachain_head_call_ex(parachain_head_at_relay_header_number).into(),
+				message_delivery_call(best_message).into(),
 			],
 		})
 	}
@@ -805,9 +812,9 @@ mod tests {
 	) -> RuntimeCall {
 		RuntimeCall::Utility(UtilityCall::batch_all {
 			calls: vec![
-				submit_relay_header_call(relay_header_number),
-				submit_parachain_head_call(parachain_head_at_relay_header_number),
-				message_confirmation_call(best_message),
+				submit_relay_header_call(relay_header_number).into(),
+				submit_parachain_head_call(parachain_head_at_relay_header_number).into(),
+				message_confirmation_call(best_message).into(),
 			],
 		})
 	}
@@ -819,9 +826,9 @@ mod tests {
 	) -> RuntimeCall {
 		RuntimeCall::Utility(UtilityCall::batch_all {
 			calls: vec![
-				submit_relay_header_call_ex(relay_header_number),
-				submit_parachain_head_call_ex(parachain_head_at_relay_header_number),
-				message_confirmation_call(best_message),
+				submit_relay_header_call_ex(relay_header_number).into(),
+				submit_parachain_head_call_ex(parachain_head_at_relay_header_number).into(),
+				message_confirmation_call(best_message).into(),
 			],
 		})
 	}
@@ -1209,13 +1216,14 @@ mod tests {
 		>,
 		dispatch_result: DispatchResult,
 	) {
-		let post_dispatch_result = TestExtension::post_dispatch_details(
-			pre_dispatch_data,
-			&dispatch_info(),
-			&post_dispatch_info(),
-			1024,
-			&dispatch_result,
-		);
+		let post_dispatch_result =
+			<TestExtension as TransactionExtension<RuntimeCall>>::post_dispatch_details(
+				pre_dispatch_data,
+				&dispatch_info(),
+				&post_dispatch_info(),
+				1024,
+				&dispatch_result,
+			);
 		assert_eq!(post_dispatch_result, Ok(Weight::zero()));
 	}
 
@@ -1665,8 +1673,9 @@ mod tests {
 							(ParaId(TestParachain::get() + 1), [1u8; 32].into()),
 						],
 						parachain_heads_proof: ParaHeadsProof { storage_proof: Default::default() },
-					}),
-					message_delivery_call(200),
+					})
+					.into(),
+					message_delivery_call(200).into(),
 				],
 			});
 
@@ -1782,8 +1791,8 @@ mod tests {
 		run_test(|| {
 			initialize_environment(200, 200, 200);
 
-			let mut dispatch_info = dispatch_info();
-			dispatch_info.call_weight = Weight::from_parts(
+			let mut _dispatch_info = dispatch_info();
+			_dispatch_info.call_weight = Weight::from_parts(
 				frame_support::weights::constants::WEIGHT_REF_TIME_PER_SECOND * 2,
 				0,
 			);

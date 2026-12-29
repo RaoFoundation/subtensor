@@ -1594,6 +1594,7 @@ impl<T: Config> Pallet<T> {
             .collect();
 
         // sort validators by stake
+        #[allow(clippy::unnecessary_sort_by)]
         validators.sort_by(|a, b| a.1.cmp(&b.1));
 
         let validators: Vec<Compact<u16>> = validators

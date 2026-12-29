@@ -15,7 +15,7 @@ the pure proxy and anything it holds.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.create_pure`](/code/pallets/proxy/src/lib.rs#L410-L424), [`Proxy.create_protected_pure`](/code/pallets/proxy/src/lib.rs#L789-L804), [`Proxy.create_safe_pure`](/code/pallets/proxy/src/lib.rs#L810-L821) |
+| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.create_pure`](/code/pallets/proxy/src/lib.rs#L412-L426), [`Proxy.create_protected_pure`](/code/pallets/proxy/src/lib.rs#L791-L806), [`Proxy.create_safe_pure`](/code/pallets/proxy/src/lib.rs#L812-L823) |
 
 ## Parameters
 
@@ -65,7 +65,7 @@ result = sub.execute_tool("create_pure_proxy", {...}, wallet)
 
 ## On-chain implementation
 
-`Proxy.create_pure` — [`pallets/proxy/src/lib.rs#L412`](/code/pallets/proxy/src/lib.rs#L410-L424):
+`Proxy.create_pure` — [`pallets/proxy/src/lib.rs#L414`](/code/pallets/proxy/src/lib.rs#L412-L426):
 
 ```rust
 #[pallet::call_index(4)]
@@ -85,7 +85,7 @@ pub fn create_pure(
 }
 ```
 
-`Proxy.create_protected_pure` — [`pallets/proxy/src/lib.rs#L792`](/code/pallets/proxy/src/lib.rs#L789-L804):
+`Proxy.create_protected_pure` — [`pallets/proxy/src/lib.rs#L794`](/code/pallets/proxy/src/lib.rs#L791-L806):
 
 ```rust
 #[pallet::call_index(12)]
@@ -106,7 +106,7 @@ pub fn create_protected_pure(
 }
 ```
 
-`Proxy.create_safe_pure` — [`pallets/proxy/src/lib.rs#L813`](/code/pallets/proxy/src/lib.rs#L810-L821):
+`Proxy.create_safe_pure` — [`pallets/proxy/src/lib.rs#L815`](/code/pallets/proxy/src/lib.rs#L812-L823):
 
 ```rust
 #[pallet::call_index(13)]

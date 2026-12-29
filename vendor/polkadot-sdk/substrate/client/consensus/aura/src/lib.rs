@@ -53,11 +53,13 @@ use sp_runtime::{
 	DigestItem,
 };
 
+mod authorities_tracker;
 mod dual;
 mod import_queue;
 pub mod standalone;
 
 pub use crate::standalone::{find_pre_digest, slot_duration};
+pub use authorities_tracker::AuthoritiesTracker;
 pub use dual::{
 	sign_slh_for_test, slh_public_to_authority_id, verify, AuraConsensusPair, AuraPair, AuraScheme,
 	AuraSeal, PqAuraPair,
@@ -486,14 +488,14 @@ where
 
 	fn should_backoff(&self, slot: Slot, chain_head: &B::Header) -> bool {
 		if let Some(ref strategy) = self.backoff_authoring_blocks {
-			if let Ok(chain_head_slot) = find_pre_digest::<B, P::Signature>(chain_head) {
+			if let Ok(chain_head_slot) = find_pre_digest::<B>(chain_head) {
 				return strategy.should_backoff(
 					*chain_head.number(),
 					chain_head_slot,
 					self.client.info().finalized_number,
 					slot,
 					self.logging_target(),
-				)
+				);
 			}
 		}
 		false
@@ -519,7 +521,7 @@ where
 	}
 
 	fn proposing_remaining_duration(&self, slot_info: &SlotInfo<B>) -> std::time::Duration {
-		let parent_slot = find_pre_digest::<B, P::Signature>(&slot_info.chain_head).ok();
+		let parent_slot = find_pre_digest::<B>(&slot_info.chain_head).ok();
 
 		sc_consensus_slots::proposing_remaining_duration(
 			parent_slot,
@@ -535,9 +537,9 @@ where
 /// Aura Errors
 #[derive(Debug, thiserror::Error)]
 pub enum Error<B: BlockT> {
-	/// Multiple Aura pre-runtime headers
-	#[error("Multiple Aura pre-runtime headers")]
-	MultipleHeaders,
+	/// Multiple AuRa pre-runtime digests
+	#[error("Multiple AuRa pre-runtime digests")]
+	MultiplePreDigests,
 	/// No Aura pre-runtime digest found
 	#[error("No Aura pre-runtime digest found")]
 	NoDigestFound,
@@ -556,9 +558,6 @@ pub enum Error<B: BlockT> {
 	/// Client Error
 	#[error(transparent)]
 	Client(sp_blockchain::Error),
-	/// Unknown inherent error for identifier
-	#[error("Unknown inherent error for identifier: {}", String::from_utf8_lossy(.0))]
-	UnknownInherentError(sp_inherents::InherentIdentifier),
 	/// Inherents Error
 	#[error("Inherent error: {0}")]
 	Inherent(sp_inherents::Error),
@@ -573,7 +572,9 @@ impl<B: BlockT> From<Error<B>> for String {
 impl<B: BlockT> From<crate::standalone::PreDigestLookupError> for Error<B> {
 	fn from(e: crate::standalone::PreDigestLookupError) -> Self {
 		match e {
-			crate::standalone::PreDigestLookupError::MultipleHeaders => Error::MultipleHeaders,
+			crate::standalone::PreDigestLookupError::MultiplePreDigests => {
+				Error::MultiplePreDigests
+			},
 			crate::standalone::PreDigestLookupError::NoDigestFound => Error::NoDigestFound,
 		}
 	}
@@ -589,7 +590,8 @@ where
 	C: ProvideRuntimeApi<B>,
 	C::Api: ApiExt<B> + PqConsensusApi<B>,
 {
-	let runtime_api = client.runtime_api();
+	let mut runtime_api = client.runtime_api();
+	runtime_api.set_call_context(CallContext::Onchain { import: false });
 	if !runtime_api
 		.has_api_with::<dyn PqConsensusApi<B>, _>(parent_hash, |v| v >= 3)
 		.map_err(|error| {
@@ -597,7 +599,7 @@ where
 				"could not inspect PQ Aura activation API: {error}"
 			))
 		})? {
-		return Ok(None)
+		return Ok(None);
 	}
 	let from_slot = runtime_api.pq_aura_from_slot(parent_hash).map_err(|error| {
 		ConsensusError::ClientImport(format!("could not read PQ Aura activation: {error}"))
@@ -618,7 +620,8 @@ where
 	C: ProvideRuntimeApi<B> + ExecutorProvider<B>,
 	C::Api: AuraApi<B, P::ApiAuthorityId> + ApiExt<B> + PqConsensusApi<B>,
 {
-	let runtime_api = client.runtime_api();
+	let mut runtime_api = client.runtime_api();
+	runtime_api.set_call_context(CallContext::Onchain { import: false });
 	let has_pq_api = runtime_api
 		.has_api_with::<dyn PqConsensusApi<B>, _>(parent_hash, |v| v >= 3)
 		.map_err(|error| {
@@ -629,7 +632,7 @@ where
 	if !has_pq_api {
 		match compatibility_mode {
 			CompatibilityMode::None => {},
-			CompatibilityMode::UseInitializeBlock { until } =>
+			CompatibilityMode::UseInitializeBlock { until } => {
 				if *until > context_block_number {
 					runtime_api
 						.initialize_block(
@@ -643,7 +646,8 @@ where
 							),
 						)
 						.map_err(|_| ConsensusError::InvalidAuthoritiesSet)?;
-				},
+				}
+			},
 		}
 		return runtime_api
 			.authorities(parent_hash)
@@ -680,7 +684,7 @@ where
 	match compatibility_mode {
 		CompatibilityMode::None => {},
 		// Use `initialize_block` until we hit the block that should disable the mode.
-		CompatibilityMode::UseInitializeBlock { until } =>
+		CompatibilityMode::UseInitializeBlock { until } => {
 			if *until > context_block_number {
 				runtime_api
 					.initialize_block(
@@ -694,7 +698,8 @@ where
 						),
 					)
 					.map_err(|_| ConsensusError::InvalidAuthoritiesSet)?;
-			},
+			}
+		},
 	}
 
 	if runtime_api
@@ -741,15 +746,11 @@ mod tests {
 	use sc_keystore::LocalKeystore;
 	use sc_network_test::{Block as TestBlock, *};
 	use sp_application_crypto::{key_types::AURA, AppCrypto};
-	use sp_consensus::{DisableProofRecording, NoNetwork as DummyOracle, Proposal};
+	use sp_consensus::{NoNetwork as DummyOracle, Proposal, ProposeArgs};
 	use sp_consensus_aura::sr25519::AuthorityPair;
-	use sp_inherents::InherentData;
 	use sp_keyring::sr25519::Keyring;
 	use sp_keystore::Keystore;
-	use sp_runtime::{
-		traits::{Block as BlockT, Header as _},
-		Digest,
-	};
+	use sp_runtime::traits::{Block as BlockT, Header as _};
 	use sp_timestamp::Timestamp;
 	use std::{
 		task::Poll,
@@ -776,31 +777,21 @@ mod tests {
 
 	impl Proposer<TestBlock> for DummyProposer {
 		type Error = Error;
-		type Proposal = future::Ready<Result<Proposal<TestBlock, ()>, Error>>;
-		type ProofRecording = DisableProofRecording;
-		type Proof = ();
+		type Proposal = future::Ready<Result<Proposal<TestBlock>, Error>>;
 
-		fn propose(
-			self,
-			_: InherentData,
-			digests: Digest,
-			_: Duration,
-			_: Option<usize>,
-		) -> Self::Proposal {
+		fn propose(self, args: ProposeArgs<TestBlock>) -> Self::Proposal {
 			let r = BlockBuilderBuilder::new(&*self.0)
 				.on_parent_block(self.0.chain_info().best_hash)
 				.fetch_parent_block_number(&*self.0)
 				.unwrap()
-				.with_inherent_digests(digests)
+				.with_inherent_digests(args.inherent_digests)
 				.build()
 				.unwrap()
 				.build();
 
-			future::ready(r.map(|b| Proposal {
-				block: b.block,
-				proof: (),
-				storage_changes: b.storage_changes,
-			}))
+			future::ready(
+				r.map(|b| Proposal { block: b.block, storage_changes: b.storage_changes }),
+			)
 		}
 	}
 
@@ -814,7 +805,7 @@ mod tests {
 				InherentDataProviders = (InherentDataProvider,),
 			>,
 		>,
-		u64,
+		TestBlock,
 	>;
 	type AuraPeer = Peer<(), PeersClient>;
 
@@ -1042,7 +1033,7 @@ mod tests {
 
 		let head = client.expect_header(client.info().genesis_hash).unwrap();
 
-		let res = worker
+		let block = worker
 			.on_slot(SlotInfo {
 				slot: 0.into(),
 				ends_at: Instant::now() + Duration::from_secs(100),
@@ -1050,11 +1041,12 @@ mod tests {
 				duration: Duration::from_millis(1000),
 				chain_head: head,
 				block_size_limit: None,
+				storage_proof_recorder: None,
 			})
 			.await
 			.unwrap();
 
 		// The returned block should be imported and we should be able to get its header by now.
-		assert!(client.header(res.block.hash()).unwrap().is_some());
+		assert!(client.header(block.hash()).unwrap().is_some());
 	}
 }

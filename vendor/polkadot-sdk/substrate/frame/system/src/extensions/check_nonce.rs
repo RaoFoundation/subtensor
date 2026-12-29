@@ -24,7 +24,7 @@ use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_support::{
 	dispatch::{DispatchInfo, Pays},
 	pallet_prelude::TransactionSource,
-	RuntimeDebugNoBound,
+	DebugNoBound,
 };
 use scale_info::TypeInfo;
 use sp_runtime::{
@@ -87,10 +87,10 @@ impl<T: Config> CheckNonce<T> {
 		let account = crate::Account::<T>::get(who);
 		if pays_fee == Pays::Yes && account.providers.is_zero() && account.sufficients.is_zero() {
 			// Nonce storage not paid for
-			return Err(InvalidTransaction::Payment.into())
+			return Err(InvalidTransaction::Payment.into());
 		}
 		if nonce < account.nonce {
-			return Err(InvalidTransaction::Stale.into())
+			return Err(InvalidTransaction::Stale.into());
 		}
 
 		let provides = vec![Encode::encode(&(who.clone(), nonce))];
@@ -110,7 +110,7 @@ impl<T: Config> CheckNonce<T> {
 	) -> Result<(), TransactionValidityError> {
 		let account = crate::Account::<T>::get(who);
 		if nonce > account.nonce {
-			return Err(InvalidTransaction::Future.into())
+			return Err(InvalidTransaction::Future.into());
 		}
 		nonce = nonce.checked_add(&T::Nonce::one()).unwrap_or(T::Nonce::zero());
 		crate::Account::<T>::mutate(who, |account| account.nonce = nonce);
@@ -131,7 +131,7 @@ impl<T: Config> core::fmt::Debug for CheckNonce<T> {
 }
 
 /// Operation to perform from `validate` to `prepare` in [`CheckNonce`] transaction extension.
-#[derive(RuntimeDebugNoBound)]
+#[derive(DebugNoBound)]
 pub enum Val<T: Config> {
 	/// Account and its nonce to check for.
 	CheckNonce((T::AccountId, T::Nonce)),
@@ -141,7 +141,7 @@ pub enum Val<T: Config> {
 
 /// Operation to perform from `prepare` to `post_dispatch_details` in [`CheckNonce`] transaction
 /// extension.
-#[derive(RuntimeDebugNoBound)]
+#[derive(DebugNoBound)]
 pub enum Pre {
 	/// The transaction extension weight should not be refunded.
 	NonceChecked,
@@ -149,32 +149,32 @@ pub enum Pre {
 	Refund(Weight),
 }
 
-impl<T: Config> TransactionExtension<T::RuntimeCall> for CheckNonce<T>
+impl<Call, T: Config> TransactionExtension<Call> for CheckNonce<T>
 where
-	T::RuntimeCall: Dispatchable<Info = DispatchInfo>,
-	<T::RuntimeCall as Dispatchable>::RuntimeOrigin: AsSystemOriginSigner<T::AccountId> + Clone,
+	Call: Dispatchable<RuntimeOrigin = T::RuntimeOrigin, Info = DispatchInfo>,
+	<Call as Dispatchable>::RuntimeOrigin: AsSystemOriginSigner<T::AccountId> + Clone,
 {
 	const IDENTIFIER: &'static str = "CheckNonce";
 	type Implicit = ();
 	type Val = Val<T>;
 	type Pre = Pre;
 
-	fn weight(&self, _: &T::RuntimeCall) -> sp_weights::Weight {
+	fn weight(&self, _: &Call) -> sp_weights::Weight {
 		<T::ExtensionsWeightInfo as super::WeightInfo>::check_nonce()
 	}
 
 	fn validate(
 		&self,
 		origin: <T as Config>::RuntimeOrigin,
-		call: &T::RuntimeCall,
-		info: &DispatchInfoOf<T::RuntimeCall>,
+		call: &Call,
+		info: &DispatchInfoOf<Call>,
 		_len: usize,
 		_self_implicit: Self::Implicit,
 		_inherited_implication: &impl Encode,
 		_source: TransactionSource,
-	) -> ValidateResult<Self::Val, T::RuntimeCall> {
+	) -> ValidateResult<Self::Val, Call> {
 		let Some(who) = origin.as_system_origin_signer() else {
-			return Ok((Default::default(), Val::Refund(self.weight(call)), origin))
+			return Ok((Default::default(), Val::Refund(self.weight(call)), origin));
 		};
 		let (ValidNonceInfo { provides, requires }, account_nonce) =
 			Self::validate_nonce_for_account_with_fee(who, self.0, info.pays_fee)?;
@@ -183,7 +183,7 @@ where
 			priority: 0,
 			requires,
 			provides,
-			longevity: TransactionLongevity::max_value(),
+			longevity: TransactionLongevity::MAX,
 			propagate: true,
 		};
 
@@ -194,8 +194,8 @@ where
 		self,
 		val: Self::Val,
 		_origin: &T::RuntimeOrigin,
-		_call: &T::RuntimeCall,
-		_info: &DispatchInfoOf<T::RuntimeCall>,
+		_call: &Call,
+		_info: &DispatchInfoOf<Call>,
 		_len: usize,
 	) -> Result<Self::Pre, TransactionValidityError> {
 		let (who, nonce) = match val {
@@ -214,7 +214,7 @@ where
 	fn post_dispatch_details(
 		pre: Self::Pre,
 		_info: &DispatchInfo,
-		_post_info: &PostDispatchInfoOf<T::RuntimeCall>,
+		_post_info: &PostDispatchInfoOf<Call>,
 		_len: usize,
 		_result: &DispatchResult,
 	) -> Result<Weight, TransactionValidityError> {

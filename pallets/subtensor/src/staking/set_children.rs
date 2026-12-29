@@ -410,14 +410,14 @@ impl<T: Config> Pallet<T> {
 
         // 2) Clean up all storage entries that reference old_hotkey
         //    2a) For each child of old_hotkey: remove old_hotkey from ParentKeys(child, netuid)
-        for (child, _) in relations.children().iter() {
+        for child in relations.children().keys() {
             let mut pk = ParentKeys::<T>::get(child.clone(), netuid);
             PCRelations::<T>::remove_edge(&mut pk, old_hotkey);
             Self::set_parentkeys(child.clone(), netuid, pk.clone());
             weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
         }
         //    2b) For each parent of old_hotkey: remove old_hotkey from ChildKeys(parent, netuid)
-        for (parent, _) in relations.parents().iter() {
+        for parent in relations.parents().keys() {
             let mut ck = ChildKeys::<T>::get(parent.clone(), netuid);
             PCRelations::<T>::remove_edge(&mut ck, old_hotkey);
             Self::set_childkeys(parent.clone(), netuid, ck);

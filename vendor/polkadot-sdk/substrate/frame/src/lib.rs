@@ -186,7 +186,7 @@ pub mod prelude {
 
 	/// Dispatch types from `frame-support`, other fundamental traits.
 	#[doc(no_inline)]
-	pub use frame_support::dispatch::{GetDispatchInfo, PostDispatchInfo};
+	pub use frame_support::dispatch::{CachedCall, GetDispatchInfo, PostDispatchInfo};
 	pub use frame_support::{
 		defensive, defensive_assert,
 		traits::{
@@ -402,9 +402,6 @@ pub mod runtime {
 		pub use sp_version::create_runtime_str;
 		pub use sp_version::{runtime_version, RuntimeVersion};
 
-		#[cfg(feature = "std")]
-		pub use sp_version::NativeVersion;
-
 		/// Macro to implement runtime APIs.
 		pub use sp_api::impl_runtime_apis;
 
@@ -561,9 +558,10 @@ pub mod token {
 pub mod derive {
 	pub use codec::{Decode, Encode};
 	pub use core::fmt::Debug;
+	pub use core::prelude::v1::Debug as RuntimeDebug;
 	pub use frame_support::{
 		CloneNoBound, DebugNoBound, DefaultNoBound, EqNoBound, OrdNoBound, PartialEqNoBound,
-		PartialOrdNoBound, RuntimeDebugNoBound,
+		PartialOrdNoBound,
 	};
 	pub use scale_info::TypeInfo;
 	pub use serde;
@@ -573,19 +571,18 @@ pub mod derive {
 	/// or specify the `#[serde(crate = "PATH_TO_THIS_CRATE::serde")]` attribute that points
 	/// to the path where serde can be found.
 	pub use serde::{Deserialize, Serialize};
-	pub use sp_runtime::RuntimeDebug;
 }
 
 /// All hashing related components.
 ///
 /// This is already part of the main [`prelude`].
 pub mod hashing {
-	pub use sp_core::{hashing::*, H160, H256, H512, U256, U512};
+	pub use sp_core::{H160, H256, H512, U256, U512};
+	pub use sp_io::hashing::*;
 	pub use sp_runtime::traits::{BlakeTwo256, Hash, Keccak256};
 }
 
 // Systems involved in transaction execution in the runtime.
-///
 /// This is already part of the [`prelude`].
 pub mod transaction {
 	pub use frame_support::traits::{CallMetadata, GetCallMetadata};

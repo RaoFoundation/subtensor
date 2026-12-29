@@ -495,7 +495,7 @@ pub fn derive_slh_pq_seed(mini_secret: &[u8; 32]) -> Zeroizing<[u8; 48]> {
 
 fn slh_keypair_from_seed(seed: &[u8; 48]) -> (slh::PrivateKey, [u8; 32]) {
     let mut seeds = Zeroizing::new([[0u8; 16]; 3]);
-    for (destination, source) in seeds.iter_mut().zip(seed.chunks_exact(16)) {
+    for (destination, source) in seeds.iter_mut().zip(seed.as_chunks::<16>().0) {
         destination.copy_from_slice(source);
     }
     let (public, private) = slh::KG::keygen_from_seed::<16>(&seeds[0], &seeds[1], &seeds[2]);

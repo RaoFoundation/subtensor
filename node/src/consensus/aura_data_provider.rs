@@ -64,8 +64,6 @@ where
     B: BlockT,
     C: Send + Sync,
 {
-    type Proof = ();
-
     fn create_digest(
         &self,
         _parent: &B::Header,
@@ -79,7 +77,7 @@ where
         _parent: &B::Header,
         _params: &mut sc_consensus::BlockImportParams<B>,
         _data: &InherentData,
-        _proof: (),
+        _proof: sp_api::StorageProof,
     ) -> Result<(), sc_consensus_manual_seal::Error> {
         Ok(())
     }

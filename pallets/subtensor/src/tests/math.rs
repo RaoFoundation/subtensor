@@ -363,6 +363,7 @@ fn test_math_vec_to_fixed() {
 }
 
 // Reshape vector to matrix with specified number of rows, cast to I32F32.
+#[allow(clippy::manual_is_multiple_of)]
 pub fn vec_to_mat_fixed(vector: &[f32], rows: usize, transpose: bool) -> Vec<Vec<I32F32>> {
     assert!(
         vector.len() % rows == 0,
@@ -412,6 +413,7 @@ fn test_math_vec_to_mat_fixed() {
 }
 
 // Reshape vector to sparse matrix with specified number of input rows, cast f32 to I32F32.
+#[allow(clippy::manual_is_multiple_of)]
 fn vec_to_sparse_mat_fixed(
     vector: &[f32],
     rows: usize,

@@ -20,21 +20,29 @@ mod bn128;
 mod ecrecover;
 mod identity;
 mod modexp;
+mod p256_verify;
 mod point_eval;
 mod ripemd160;
 mod sha256;
+mod storage;
+mod system;
 
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
 
 #[cfg(feature = "runtime-benchmarks")]
 use crate::{
-	precompiles::{ExtWithInfo, Instance, Precompiles},
 	Config,
+	exec::BuiltinPrecompileExt,
+	precompiles::{ExtWithInfo, Instance, Precompiles},
 };
 
 #[cfg(feature = "runtime-benchmarks")]
-pub use benchmarking::{IBenchmarking, NoInfo, WithInfo};
+pub use self::{
+	benchmarking::{IBenchmarking, NoInfo, WithInfo},
+	storage::Storage,
+	system::System,
+};
 
 #[cfg(not(feature = "runtime-benchmarks"))]
 pub type Builtin<T> = Production<T>;
@@ -53,6 +61,9 @@ type Production<T> = (
 	bn128::Bn128Pairing<T>,
 	blake2f::Blake2F<T>,
 	point_eval::PointEval<T>,
+	p256_verify::P256Verify<T>,
+	system::System<T>,
+	storage::Storage<T>,
 );
 
 #[cfg(feature = "runtime-benchmarks")]
@@ -64,7 +75,13 @@ impl<T: Config> Precompiles<T> for (Production<T>, Benchmarking<T>) {
 	const USES_EXTERNAL_RANGE: bool =
 		Production::<T>::USES_EXTERNAL_RANGE || Benchmarking::<T>::USES_EXTERNAL_RANGE;
 
-	fn get<E: ExtWithInfo<T = T>>(address: &[u8; 20]) -> Option<Instance<E>> {
+	fn code(address: &[u8; 20]) -> Option<&'static [u8]> {
+		<Production<T>>::code(address).or_else(|| Benchmarking::<T>::code(address))
+	}
+
+	fn get<E: ExtWithInfo<T = T> + BuiltinPrecompileExt>(
+		address: &[u8; 20],
+	) -> Option<Instance<E>> {
 		let _ = <Self as Precompiles<T>>::CHECK_COLLISION;
 		<Production<T>>::get(address).or_else(|| Benchmarking::<T>::get(address))
 	}

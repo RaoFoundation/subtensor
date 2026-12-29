@@ -153,7 +153,8 @@ where
 {
 	const VERSIONS: &'static [u8] =
 		generic::UncheckedExtrinsic::<Address, Call, Signature, Extension>::VERSIONS;
-	type TransactionExtensions = Extension;
+	type TransactionExtensionPipelines =
+		sp_runtime::traits::ExtensionVariant<Extension, sp_runtime::traits::InvalidVersion>;
 }
 
 impl<Address, Call, Signature, Extension> ExtrinsicCall
@@ -168,6 +169,10 @@ where
 
 	fn call(&self) -> &Self::Call {
 		&self.0.function
+	}
+
+	fn into_call(self) -> Self::Call {
+		self.0.function
 	}
 }
 
@@ -198,9 +203,11 @@ where
 }
 
 #[cfg(feature = "serde")]
-impl<'a, Address: Decode, Signature: Decode, Call, Extension> serde::Deserialize<'a>
+impl<'a, Address, Signature, Call, Extension> serde::Deserialize<'a>
 	for UncheckedExtrinsic<Address, Call, Signature, Extension>
 where
+	Address: Decode + DecodeWithMemTracking,
+	Signature: Decode + DecodeWithMemTracking,
 	Call: Decode + Dispatchable + DecodeWithMemTracking,
 	Extension: Decode + TransactionExtension<Call>,
 {

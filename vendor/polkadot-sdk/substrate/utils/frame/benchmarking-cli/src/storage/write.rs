@@ -25,7 +25,7 @@ use sc_client_db::{DbHash, DbState, DbStateBuilder};
 use sp_blockchain::HeaderBackend;
 use sp_database::{ColumnId, Transaction};
 use sp_runtime::traits::{Block as BlockT, HashingFor, Header as HeaderT};
-use sp_state_machine::Backend as StateBackend;
+use sp_state_machine::{Backend as StateBackend, DeltaKeyOp};
 use sp_storage::{ChildInfo, StateVersion};
 use sp_trie::{recorder::Recorder, PrefixedMemoryDB};
 use std::{
@@ -34,8 +34,13 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use super::{cmd::StorageCmd, get_wasm_module, MAX_BATCH_SIZE_FOR_BLOCK_VALIDATION};
-use crate::shared::{new_rng, BenchRecord};
+use super::{
+	cmd::StorageCmd,
+	get_wasm_module,
+	keys_selection::{select_entries, EmptyStorage as SelectEntriesEmptyStorage},
+	MAX_BATCH_SIZE_FOR_BLOCK_VALIDATION,
+};
+use crate::shared::BenchRecord;
 
 impl StorageCmd {
 	/// Benchmarks the time it takes to write a single Storage item.
@@ -59,12 +64,19 @@ impl StorageCmd {
 		C: UsageProvider<Block> + HeaderBackend<Block> + StorageProvider<Block, BA>,
 	{
 		if self.params.is_validate_block_mode() && self.params.disable_pov_recorder {
-			return Err("PoV recorder must be activated to provide a storage proof for block validation at runtime. Remove `--disable-pov-recorder`.".into())
+			return Err("PoV recorder must be activated to provide a storage proof for block validation at runtime. Remove `--disable-pov-recorder`.".into());
 		}
 		if self.params.is_validate_block_mode() &&
 			self.params.batch_size > MAX_BATCH_SIZE_FOR_BLOCK_VALIDATION
 		{
-			return Err(format!("Batch size is too large. This may cause problems with runtime memory allocation. Better set `--batch-size {}` or less.", MAX_BATCH_SIZE_FOR_BLOCK_VALIDATION).into())
+			return Err(format!("Batch size is too large. This may cause problems with runtime memory allocation. Better set `--batch-size {}` or less.", MAX_BATCH_SIZE_FOR_BLOCK_VALIDATION).into());
+		}
+		if self.params.estimation_batch_size > self.params.batch_size {
+			return Err(format!(
+				"estimation_batch_size ({}) must be 0 or <= batch_size ({})",
+				self.params.estimation_batch_size, self.params.batch_size
+			)
+			.into());
 		}
 
 		// Store the time that it took to write each value.
@@ -81,13 +93,17 @@ impl StorageCmd {
 		);
 
 		info!("Preparing keys from block {}", best_hash);
-		// Load all KV pairs and randomly shuffle them.
-		let mut kvs: Vec<_> = trie.pairs(Default::default())?.collect();
-		let (mut rng, _) = new_rng(None);
-		kvs.shuffle(&mut rng);
-		if kvs.is_empty() {
-			return Err("Can't process benchmarking with empty storage".into())
-		}
+		let (kvs, mut rng) = select_entries(
+			self.params.keys_limit,
+			self.params.random_seed,
+			|first_key_ref| {
+				let mut iter_args = sp_state_machine::IterArgs::default();
+				iter_args.start_at = first_key_ref;
+				Ok(trie.pairs(iter_args)?)
+			},
+			|| Ok(trie.pairs(Default::default())?),
+			|r| r.as_ref().map(|(k, _)| k.as_slice()).unwrap_or(&[]),
+		)?;
 
 		info!("Writing {} keys in batches of {}", kvs.len(), self.params.batch_size);
 		let remainder = kvs.len() % self.params.batch_size;
@@ -104,10 +120,29 @@ impl StorageCmd {
 			let (k, original_v) = key_value?;
 			match (self.params.include_child_trees, self.is_child_key(k.to_vec())) {
 				(true, Some(info)) => {
-					let child_keys = client
-						.child_storage_keys(best_hash, info.clone(), None, None)?
-						.collect::<Vec<_>>();
-					child_nodes.push((child_keys, info.clone()));
+					match select_entries(
+						self.params.child_keys_limit,
+						self.params.random_seed,
+						|first_key_ref| {
+							let fk = first_key_ref.map(|b| sp_storage::StorageKey(b.to_vec()));
+							Ok(client
+								.child_storage_keys(best_hash, info.clone(), None, fk.as_ref())?
+								.map(|ck| (ck, info.clone())))
+						},
+						|| {
+							Ok(client
+								.child_storage_keys(best_hash, info.clone(), None, None)?
+								.map(|ck| (ck, info.clone())))
+						},
+						|(key, _): &(sp_storage::StorageKey, ChildInfo)| key.0.as_slice(),
+					) {
+						Ok((entries, _)) => child_nodes.push((
+							entries.into_iter().map(|(ck, _)| ck).collect::<Vec<_>>(),
+							info.clone(),
+						)),
+						Err(SelectEntriesEmptyStorage::Input(_)) => {},
+						Err(e) => return Err(e),
+					}
 				},
 				_ => {
 					// regular key
@@ -127,13 +162,13 @@ impl StorageCmd {
 							state_col,
 							None,
 						) {
-							break
+							break;
 						}
 					}
 
 					batched_keys.push((k.to_vec(), new_v.to_vec()));
 					if batched_keys.len() < self.params.batch_size {
-						continue
+						continue;
 					}
 
 					// Write each value in one commit.
@@ -194,12 +229,12 @@ impl StorageCmd {
 								state_col,
 								Some(&info),
 							) {
-								break
+								break;
 							}
 						}
 						batched_keys.push((key.0, new_v.to_vec()));
 						if batched_keys.len() < self.params.batch_size {
-							continue
+							continue;
 						}
 
 						let (size, duration) = if self.params.is_validate_block_mode() {
@@ -276,6 +311,35 @@ impl StorageCmd {
 			self.create_trie_backend::<Block, H>(original_root, storage, shared_trie_cache);
 
 		let start = Instant::now();
+
+		// Call record_proof_for_dirty_keys if enabled
+		if self.params.estimation_batch_size > 0 {
+			let mut estimation_trie = None;
+
+			for trigger_changes in estimation_tiles(&changes, self.params.estimation_batch_size) {
+				let trigger_delta =
+					trigger_changes.iter().map(|(key, _)| (key.as_ref(), DeltaKeyOp::Updated));
+
+				match child_info {
+					Some(info) => {
+						let _ = trie.record_proof_for_child_dirty_keys(
+							info,
+							trigger_delta,
+							&mut estimation_trie,
+							version,
+						);
+					},
+					None => {
+						let _ = trie.record_proof_for_dirty_keys(
+							trigger_delta,
+							&mut estimation_trie,
+							version,
+						);
+					},
+				}
+			}
+		}
+
 		// Create a TX that will modify the Trie in the DB and
 		// calculate the root hash of the Trie after the modification.
 		let replace = changes
@@ -335,11 +399,14 @@ impl StorageCmd {
 			*root,
 			storage_proof,
 			(changes, maybe_child_info.cloned()),
+			self.params.estimation_batch_size as u32,
 		);
 
 		let mut durations_in_nanos = Vec::new();
 		let wasm_module = get_wasm_module();
-		let mut instance = wasm_module.new_instance().expect("Failed to create wasm instance");
+		let mut instance = wasm_module
+			.new_instance(sc_executor_common::wasm_runtime::DEFAULT_HEAP_ALLOC_STRATEGY)
+			.expect("Failed to create wasm instance");
 		let dry_run_encoded = params.as_dry_run().encode();
 		let encoded = params.encode();
 
@@ -383,6 +450,12 @@ impl StorageCmd {
 /// Converts a Trie transaction into a DB transaction.
 /// Removals are ignored and will not be included in the final tx.
 /// `invert_inserts` replaces all inserts with removals.
+/// The slices of `changes` that each size estimation call covers, up to `triggers_per_batch`
+/// of them spread evenly over the batch.
+fn estimation_tiles<T>(changes: &[T], triggers_per_batch: usize) -> impl Iterator<Item = &[T]> {
+	changes.chunks(changes.len().div_ceil(triggers_per_batch).max(1))
+}
+
 fn convert_tx<B: BlockT>(
 	db: Arc<dyn sp_database::Database<DbHash>>,
 	mut tx: PrefixedMemoryDB<HashingFor<B>>,
@@ -428,9 +501,27 @@ fn check_new_value<Block: BlockT>(
 			db.sanitize_key(&mut k);
 			if db.get(col, &k).is_some() {
 				trace!("Benchmark-store key creation: Key collision detected, retry");
-				return false
+				return false;
 			}
 		}
 	}
 	true
+}
+
+#[cfg(test)]
+mod tests {
+	use super::estimation_tiles;
+
+	/// Any trigger count the CLI accepts must tile the batch without indexing past its end;
+	/// rounding the interval up used to make the last tiles start beyond the batch.
+	#[test]
+	fn every_trigger_count_tiles_the_whole_batch() {
+		let changes: Vec<usize> = (0..100).collect();
+		for triggers_per_batch in 1..=150 {
+			let tiles: Vec<_> = estimation_tiles(&changes, triggers_per_batch).collect();
+			assert!(tiles.len() <= triggers_per_batch);
+			assert!(tiles.iter().all(|tile| !tile.is_empty()));
+			assert_eq!(tiles.concat(), changes);
+		}
+	}
 }

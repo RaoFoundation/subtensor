@@ -124,7 +124,8 @@ pub mod pallet {
 		type AllowMultipleBlocksPerSlot: Get<bool>;
 
 		/// The slot duration Aura should run with, expressed in milliseconds.
-		/// The effective value of this type should not change while the chain is running.
+		///
+		/// The effective value of this type can be changed with a runtime upgrade.
 		///
 		/// For backwards compatibility either use [`MinimumPeriodTimesTwo`] or a const.
 		#[pallet::constant]
@@ -136,6 +137,43 @@ pub mod pallet {
 
 	#[pallet::hooks]
 	impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
+		fn on_runtime_upgrade() -> Weight {
+			use pallet_timestamp::Pallet as Timestamp;
+
+			let new_slot_duration = T::SlotDuration::get();
+
+			let current_timestamp = Timestamp::<T>::get();
+			let old_slot = CurrentSlot::<T>::get();
+
+			let new_slot = current_timestamp / new_slot_duration;
+			let new_slot = Slot::from(new_slot.saturated_into::<u64>());
+
+			if old_slot != new_slot {
+				CurrentSlot::<T>::put(new_slot);
+				log::info!(
+					target: LOG_TARGET,
+					"Migrated CurrentSlot from {} to {} (timestamp: {:?}, new_slot_duration: {:?})",
+					u64::from(old_slot),
+					u64::from(new_slot),
+					current_timestamp,
+					new_slot_duration
+				);
+				T::DbWeight::get().reads_writes(2, 1)
+			} else {
+				log::debug!(
+					target: LOG_TARGET,
+					"CurrentSlot is already correct ({}), no migration needed",
+					u64::from(old_slot)
+				);
+				T::DbWeight::get().reads(2)
+			}
+		}
+
+		fn integrity_test() {
+			let slot_duration = T::SlotDuration::get();
+			assert!(!slot_duration.is_zero(), "Aura slot duration cannot be zero.");
+		}
+
 		fn on_initialize(_: BlockNumberFor<T>) -> Weight {
 			if let Some(new_slot) = Self::current_slot_from_digests() {
 				let current_slot = CurrentSlot::<T>::get();
@@ -289,6 +327,16 @@ impl<T: Config> Pallet<T> {
 		Authorities::<T>::decode_len().unwrap_or(0)
 	}
 
+	/// Map a slot to an author index in the current authority set, or `None` if the set is
+	/// empty. The set size is read from [`Authorities`].
+	pub fn slot_author_index(slot: Slot) -> Option<u32> {
+		let authorities_count = Self::authorities_len();
+		if authorities_count == 0 {
+			return None;
+		}
+		Some((u64::from(slot) % authorities_count as u64) as u32)
+	}
+
 	/// Get the current slot from the pre-runtime digests.
 	pub fn current_slot_from_digests() -> Option<Slot> {
 		let digest = frame_system::Pallet::<T>::digest();
@@ -324,6 +372,10 @@ impl<T: Config> Pallet<T> {
 	/// * The current authority cannot be disabled.
 	/// * The number of authorities must be less than or equal to `T::MaxAuthorities`. This however,
 	///   is guarded by the type system.
+	///
+	/// ## Timestamp Consistency
+	///
+	/// The timestamp divided by the slot duration must equal the current slot (after genesis).
 	#[cfg(any(test, feature = "try-runtime"))]
 	pub fn do_try_state() -> Result<(), sp_runtime::TryRuntimeError> {
 		// We don't have any guarantee that we are already after `on_initialize` and thus we have to
@@ -340,6 +392,27 @@ impl<T: Config> Pallet<T> {
 			);
 		}
 
+		if let Some(authority_index) = Self::slot_author_index(current_slot) {
+			// Check that the current authority is not disabled.
+			frame_support::ensure!(
+				!T::DisabledValidators::is_disabled(authority_index),
+				"Current validator is disabled and should not be attempting to author blocks.",
+			);
+
+			// Check that the timestamp is consistent with the current slot.
+			let timestamp = pallet_timestamp::Pallet::<T>::get();
+
+			if !timestamp.is_zero() {
+				let slot_duration = Self::slot_duration();
+
+				let timestamp_slot =
+					Slot::from((timestamp / slot_duration).saturated_into::<u64>());
+				frame_support::ensure!(
+					current_slot == timestamp_slot,
+					"Timestamp slot must match CurrentSlot.",
+				);
+			}
+		}
 		Ok(())
 	}
 }
@@ -402,12 +475,7 @@ impl<T: Config> FindAuthor<u32> for Pallet<T> {
 		for (id, mut data) in digests.into_iter() {
 			if id == AURA_ENGINE_ID {
 				let slot = Slot::decode(&mut data).ok()?;
-				let authorities_len = Self::authorities_len();
-				if authorities_len == 0 {
-					return None;
-				}
-				let author_index = *slot % authorities_len as u64;
-				return Some(author_index as u32);
+				return Self::slot_author_index(slot);
 			}
 		}
 

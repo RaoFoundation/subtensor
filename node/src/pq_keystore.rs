@@ -389,7 +389,7 @@ impl PqKeystore {
         }
         let statement =
             <Pair as sp_core::proof_of_possession::NonAggregatable>::proof_of_possession_statement(
-                public,
+                public.as_ref(),
             );
         let signature = Some(pair.sign_with_context(&statement, POP_CONTEXT));
         Ok(signature.filter(|signature| {
@@ -1051,6 +1051,7 @@ mod tests {
                 5,
                 Some(5),
             )
+            .is_valid()
         );
         assert!(
             !sp_consensus_grandpa::check_message_signature_with_activation(
@@ -1061,6 +1062,7 @@ mod tests {
                 5,
                 Some(5),
             )
+            .is_valid()
         );
     }
 
@@ -1280,7 +1282,7 @@ mod tests {
             .unwrap();
         let statement =
             <Pair as sp_core::proof_of_possession::NonAggregatable>::proof_of_possession_statement(
-                &pair.public(),
+                pair.public().as_ref(),
             );
         assert!(subtensor_pq_consensus::SlhDsaShake128s::verify(
             pair.public().as_ref(),

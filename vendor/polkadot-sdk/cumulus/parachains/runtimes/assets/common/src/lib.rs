@@ -22,7 +22,9 @@ pub mod foreign_creators;
 pub mod fungible_conversion;
 pub mod local_and_foreign_assets;
 pub mod matching;
+pub mod migrations;
 pub mod runtime_api;
+
 pub use erc20_transactor::ERC20Transactor;
 
 extern crate alloc;
@@ -40,7 +42,6 @@ use xcm::prelude::*;
 use xcm_builder::{
 	AsPrefixedGeneralIndex, MatchedConvertedConcreteId, StartsWith, WithLatestLocationConverter,
 };
-use xcm_executor::traits::JustTry;
 
 /// `Location` vs `AssetIdForTrustBackedAssets` converter for `TrustBackedAssets`
 pub type AssetIdForTrustBackedAssetsConvert<TrustBackedAssetsPalletLocation, L = Location> =
@@ -156,7 +157,7 @@ impl MaybeEquivalence<Location, H160> for AccountKey20ToH160 {
 /// [`xcm_executor::traits::MatchesFungibles`] implementation that matches
 /// ERC20 tokens.
 pub type ERC20Matcher =
-	MatchedConvertedConcreteId<H160, u128, IsLocalAccountKey20, AccountKey20ToH160, JustTry>;
+	MatchedConvertedConcreteId<H160, u128, IsLocalAccountKey20, AccountKey20ToH160, TryConvertInto>;
 
 pub type AssetIdForPoolAssets = u32;
 

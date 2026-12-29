@@ -21,7 +21,7 @@ payout: the claim pays 100% of the basket.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.unstake_all`](/code/pallets/subtensor/src/macros/dispatches.rs#L1282-L1297), [`SubtensorModule.claim_root_with_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L2290-L2338), [`Utility.batch_all`](/code/pallets/utility/src/lib.rs#L357-L411) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.unstake_all`](/code/pallets/subtensor/src/macros/dispatches.rs#L1282-L1297), [`SubtensorModule.claim_root_with_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L2290-L2338), [`Utility.batch_all`](/code/pallets/utility/src/lib.rs#L359-L413) |
 
 ## Parameters
 
@@ -150,7 +150,7 @@ pub fn claim_root_with_hotkey(
 
 Delegates to [`basket_rows_opened_in_current_transaction`](/code/pallets/subtensor/src/staking/claim_root.rs#L1679), [`root_claim_hotkey_work`](/code/pallets/subtensor/src/staking/claim_root.rs#L1423), [`root_claim_hotkey_sizing_weight`](/code/pallets/subtensor/src/staking/claim_root.rs#L1537).
 
-`Utility.batch_all` — [`pallets/utility/src/lib.rs#L363`](/code/pallets/utility/src/lib.rs#L357-L411):
+`Utility.batch_all` — [`pallets/utility/src/lib.rs#L365`](/code/pallets/utility/src/lib.rs#L359-L413):
 
 ```rust
         #[pallet::call_index(2)]
@@ -210,6 +210,6 @@ Delegates to [`basket_rows_opened_in_current_transaction`](/code/pallets/subtens
         }
 ```
 
-Delegates to [`batched_calls_limit`](/code/pallets/utility/src/lib.rs#L178).
+Delegates to [`batched_calls_limit`](/code/pallets/utility/src/lib.rs#L180).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

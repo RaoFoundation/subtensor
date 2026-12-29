@@ -11,10 +11,6 @@
 // This file is auto-generated and checked by the CI.  You can edit it manually, but it must be
 // exactly the way that the CI expects it.
 
-/// Test utils for Asset Hub runtimes.
-#[cfg(feature = "asset-test-utils")]
-pub use asset_test_utils;
-
 /// Assets common utilities.
 #[cfg(feature = "assets-common")]
 pub use assets_common;
@@ -63,14 +59,22 @@ pub use bp_xcm_bridge_hub_router;
 #[cfg(feature = "bridge-hub-common")]
 pub use bridge_hub_common;
 
-/// Utils for BridgeHub testing.
-#[cfg(feature = "bridge-hub-test-utils")]
-pub use bridge_hub_test_utils;
-
 /// Common types and functions that may be used by substrate-based runtimes of all bridged
 /// chains.
 #[cfg(feature = "bridge-runtime-common")]
 pub use bridge_runtime_common;
+
+/// Common utilities for pallets and/or runtime.
+#[cfg(feature = "bulletin-pallets-common")]
+pub use bulletin_pallets_common;
+
+/// Primitives for transaction storage pallet.
+#[cfg(feature = "bulletin-transaction-storage-primitives")]
+pub use bulletin_transaction_storage_primitives;
+
+/// AURA authorization types, signing payloads, and collator proofs for JAM parachains.
+#[cfg(feature = "cumulus-aura-authorizer-utils")]
+pub use cumulus_aura_authorizer_utils;
 
 /// Parachain bootnodes registration and discovery.
 #[cfg(feature = "cumulus-client-bootnodes")]
@@ -84,6 +88,11 @@ pub use cumulus_client_cli;
 #[cfg(feature = "cumulus-client-collator")]
 pub use cumulus_client_collator;
 
+/// Parachain collator authority discovery — keeps collators connected via reserved peers on
+/// the block-announce protocol.
+#[cfg(feature = "cumulus-client-collator-discovery")]
+pub use cumulus_client_collator_discovery;
+
 /// AURA consensus algorithm for parachains.
 #[cfg(feature = "cumulus-client-consensus-aura")]
 pub use cumulus_client_consensus_aura;
@@ -91,10 +100,6 @@ pub use cumulus_client_consensus_aura;
 /// Cumulus specific common consensus implementations.
 #[cfg(feature = "cumulus-client-consensus-common")]
 pub use cumulus_client_consensus_common;
-
-/// A Substrate `Proposer` for building parachain blocks.
-#[cfg(feature = "cumulus-client-consensus-proposer")]
-pub use cumulus_client_consensus_proposer;
 
 /// The relay-chain provided consensus algorithm.
 #[cfg(feature = "cumulus-client-consensus-relay-chain")]
@@ -113,6 +118,14 @@ pub use cumulus_client_parachain_inherent;
 #[cfg(feature = "cumulus-client-pov-recovery")]
 pub use cumulus_client_pov_recovery;
 
+/// Storage proof size recording utilities.
+#[cfg(feature = "cumulus-client-proof-size-recording")]
+pub use cumulus_client_proof_size_recording;
+
+/// Per-block proof store for unincluded segment resubmission.
+#[cfg(feature = "cumulus-client-resubmission-store")]
+pub use cumulus_client_resubmission_store;
+
 /// Common functions used to assemble the components of a parachain node.
 #[cfg(feature = "cumulus-client-service")]
 pub use cumulus_client_service;
@@ -120,10 +133,6 @@ pub use cumulus_client_service;
 /// AURA consensus extension pallet for parachains.
 #[cfg(feature = "cumulus-pallet-aura-ext")]
 pub use cumulus_pallet_aura_ext;
-
-/// Migrates messages from the old DMP queue pallet.
-#[cfg(feature = "cumulus-pallet-dmp-queue")]
-pub use cumulus_pallet_dmp_queue;
 
 /// Base pallet for cumulus-based parachains.
 #[cfg(feature = "cumulus-pallet-parachain-system")]
@@ -174,6 +183,14 @@ pub use cumulus_primitives_parachain_inherent;
 #[cfg(feature = "cumulus-primitives-proof-size-hostfunction")]
 pub use cumulus_primitives_proof_size_hostfunction;
 
+/// Speculative Messaging primitives.
+#[cfg(feature = "cumulus-primitives-spec-messaging")]
+pub use cumulus_primitives_spec_messaging;
+
+/// Speculative messaging channel, inherent, fetch and runtime API types.
+#[cfg(feature = "cumulus-primitives-spec-messaging-protocol")]
+pub use cumulus_primitives_spec_messaging_protocol;
+
 /// Utilities to reclaim storage weight.
 #[cfg(feature = "cumulus-primitives-storage-weight-reclaim")]
 pub use cumulus_primitives_storage_weight_reclaim;
@@ -210,10 +227,6 @@ pub use cumulus_relay_chain_streams;
 #[cfg(feature = "cumulus-test-relay-sproof-builder")]
 pub use cumulus_test_relay_sproof_builder;
 
-/// Common resources for integration testing with xcm-emulator.
-#[cfg(feature = "emulated-integration-tests-common")]
-pub use emulated_integration_tests_common;
-
 /// Interfaces for Ethereum standards.
 #[cfg(feature = "ethereum-standards")]
 pub use ethereum_standards;
@@ -222,6 +235,10 @@ pub use ethereum_standards;
 /// finalizing nodes.
 #[cfg(feature = "fork-tree")]
 pub use fork_tree;
+
+/// Primitives for Polkadot Coretime.
+#[cfg(feature = "fp-coretime")]
+pub use fp_coretime;
 
 /// Macro for benchmarking a FRAME runtime.
 #[cfg(feature = "frame-benchmarking")]
@@ -292,10 +309,6 @@ pub use frame_system_rpc_runtime_api;
 #[cfg(feature = "frame-try-runtime")]
 pub use frame_try_runtime;
 
-/// Bag threshold generation script for pallet-bag-list.
-#[cfg(feature = "generate-bags")]
-pub use generate_bags;
-
 /// MMR Client gadget for substrate.
 #[cfg(feature = "mmr-gadget")]
 pub use mmr_gadget;
@@ -303,6 +316,10 @@ pub use mmr_gadget;
 /// Node-specific RPC methods for interaction with Merkle Mountain Range pallet.
 #[cfg(feature = "mmr-rpc")]
 pub use mmr_rpc;
+
+/// FRAME pallet for periodic accumulation and forwarding of native token funds.
+#[cfg(feature = "pallet-accumulate-and-forward")]
+pub use pallet_accumulate_and_forward;
 
 /// The Alliance pallet provides a collective for standard-setting industry collaboration.
 #[cfg(feature = "pallet-alliance")]
@@ -315,6 +332,10 @@ pub use pallet_asset_conversion;
 /// FRAME asset conversion pallet's operations suite.
 #[cfg(feature = "pallet-asset-conversion-ops")]
 pub use pallet_asset_conversion_ops;
+
+/// Provides precompiles for `pallet-asset-conversion`.
+#[cfg(feature = "pallet-asset-conversion-precompiles")]
+pub use pallet_asset_conversion_precompiles;
 
 /// Pallet to manage transaction payments in assets by converting them to native assets.
 #[cfg(feature = "pallet-asset-conversion-tx-payment")]
@@ -343,6 +364,10 @@ pub use pallet_assets_freezer;
 /// Provides holding features to `pallet-assets`.
 #[cfg(feature = "pallet-assets-holder")]
 pub use pallet_assets_holder;
+
+/// Provides precompiles for `pallet-assets`.
+#[cfg(feature = "pallet-assets-precompiles")]
+pub use pallet_assets_precompiles;
 
 /// FRAME atomic swap pallet.
 #[cfg(feature = "pallet-atomic-swap")]
@@ -406,6 +431,22 @@ pub use pallet_bridge_relayers;
 #[cfg(feature = "pallet-broker")]
 pub use pallet_broker;
 
+/// Data renewal pallet for the Bulletin chain (manual + auto renewal).
+#[cfg(feature = "pallet-bulletin-data-renewal")]
+pub use pallet_bulletin_data_renewal;
+
+/// Pallet for promoting HOP pool data to permanent chain storage.
+#[cfg(feature = "pallet-bulletin-hop-promotion")]
+pub use pallet_bulletin_hop_promotion;
+
+/// Storage chain pallet.
+#[cfg(feature = "pallet-bulletin-transaction-storage")]
+pub use pallet_bulletin_transaction_storage;
+
+/// Runtime API for the Bulletin Chain transaction-storage pallet.
+#[cfg(feature = "pallet-bulletin-transaction-storage-runtime-api")]
+pub use pallet_bulletin_transaction_storage_runtime_api;
+
 /// FRAME pallet to manage child bounties.
 #[cfg(feature = "pallet-child-bounties")]
 pub use pallet_child_bounties;
@@ -423,22 +464,6 @@ pub use pallet_collective;
 #[cfg(feature = "pallet-collective-content")]
 pub use pallet_collective_content;
 
-/// FRAME pallet for WASM contracts.
-#[cfg(feature = "pallet-contracts")]
-pub use pallet_contracts;
-
-/// A mock network for testing pallet-contracts.
-#[cfg(feature = "pallet-contracts-mock-network")]
-pub use pallet_contracts_mock_network;
-
-/// Procedural macros used in pallet_contracts.
-#[cfg(feature = "pallet-contracts-proc-macro")]
-pub use pallet_contracts_proc_macro;
-
-/// Exposes all the host functions that a contract can import.
-#[cfg(feature = "pallet-contracts-uapi")]
-pub use pallet_contracts_uapi;
-
 /// FRAME pallet for conviction voting in referenda.
 #[cfg(feature = "pallet-conviction-voting")]
 pub use pallet_conviction_voting;
@@ -446,6 +471,10 @@ pub use pallet_conviction_voting;
 /// Logic as per the description of The Fellowship for core Polkadot technology.
 #[cfg(feature = "pallet-core-fellowship")]
 pub use pallet_core_fellowship;
+
+/// FRAME pallet for Dynamic Allocation Pool (DAP).
+#[cfg(feature = "pallet-dap")]
+pub use pallet_dap;
 
 /// FRAME delegated staking pallet.
 #[cfg(feature = "pallet-delegated-staking")]
@@ -455,13 +484,13 @@ pub use pallet_delegated_staking;
 #[cfg(feature = "pallet-democracy")]
 pub use pallet_democracy;
 
+/// FRAME derivatives pallet.
+#[cfg(feature = "pallet-derivatives")]
+pub use pallet_derivatives;
+
 /// FRAME example pallet.
 #[cfg(feature = "pallet-dev-mode")]
 pub use pallet_dev_mode;
-
-/// Dummy DIM Pallet.
-#[cfg(feature = "pallet-dummy-dim")]
-pub use pallet_dummy_dim;
 
 /// PALLET multi phase+block election providers.
 #[cfg(feature = "pallet-election-provider-multi-block")]
@@ -535,6 +564,10 @@ pub use pallet_mixnet;
 #[cfg(feature = "pallet-mmr")]
 pub use pallet_mmr;
 
+/// FRAME pallet to manage multi-asset and cross-chain bounties.
+#[cfg(feature = "pallet-multi-asset-bounties")]
+pub use pallet_multi_asset_bounties;
+
 /// FRAME multi-signature dispatch pallet.
 #[cfg(feature = "pallet-multisig")]
 pub use pallet_multisig;
@@ -579,9 +612,9 @@ pub use pallet_offences;
 #[cfg(feature = "pallet-offences-benchmarking")]
 pub use pallet_offences_benchmarking;
 
-/// Pallet to give some execution allowance for some origins.
-#[cfg(feature = "pallet-origin-restriction")]
-pub use pallet_origin_restriction;
+/// Sale of on-demand Coretime from the Coretime chain.
+#[cfg(feature = "pallet-on-demand-para")]
+pub use pallet_on_demand_para;
 
 /// FRAME pallet that provides a paged list data structure.
 #[cfg(feature = "pallet-paged-list")]
@@ -591,9 +624,9 @@ pub use pallet_paged_list;
 #[cfg(feature = "pallet-parameters")]
 pub use pallet_parameters;
 
-/// Personhood-tracking pallet.
-#[cfg(feature = "pallet-people")]
-pub use pallet_people;
+/// Transaction extension that pays transaction fees with a gas allowance asset.
+#[cfg(feature = "pallet-pgas-allowance")]
+pub use pallet_pgas_allowance;
 
 /// FRAME pallet for storing preimages of hashes.
 #[cfg(feature = "pallet-preimage")]
@@ -602,6 +635,10 @@ pub use pallet_preimage;
 /// FRAME proxying pallet.
 #[cfg(feature = "pallet-proxy")]
 pub use pallet_proxy;
+
+/// FRAME pallet for the Peg Stability Module.
+#[cfg(feature = "pallet-psm")]
+pub use pallet_psm;
 
 /// Ranked collective system: Members of a set of account IDs can make their collective
 /// feelings known through dispatched calls from one of two specialized origins.
@@ -624,13 +661,14 @@ pub use pallet_remark;
 #[cfg(feature = "pallet-revive")]
 pub use pallet_revive;
 
-/// An Ethereum JSON-RPC server for pallet-revive.
-#[cfg(feature = "pallet-revive-eth-rpc")]
-pub use pallet_revive_eth_rpc;
-
 /// Procedural macros used in pallet_revive.
 #[cfg(feature = "pallet-revive-proc-macro")]
 pub use pallet_revive_proc_macro;
+
+/// Wire types used by pallet-revive which have higher stability guarantees than internal
+/// pallet-revive types.
+#[cfg(feature = "pallet-revive-types")]
+pub use pallet_revive_types;
 
 /// Exposes all the host functions that a contract can import.
 #[cfg(feature = "pallet-revive-uapi")]
@@ -655,10 +693,6 @@ pub use pallet_salary;
 /// FRAME Scheduler pallet.
 #[cfg(feature = "pallet-scheduler")]
 pub use pallet_scheduler;
-
-/// FRAME pallet for scored pools.
-#[cfg(feature = "pallet-scored-pool")]
-pub use pallet_scored_pool;
 
 /// FRAME sessions pallet.
 #[cfg(feature = "pallet-session")]
@@ -690,14 +724,15 @@ pub use pallet_staking_async;
 #[cfg(feature = "pallet-staking-async-ah-client")]
 pub use pallet_staking_async_ah_client;
 
+/// Converts reported units of a validator service into era points, intended to be used in
+/// Asset Hub.
+#[cfg(feature = "pallet-staking-async-points-converter")]
+pub use pallet_staking_async_points_converter;
+
 /// Pallet handling the communication with staking-ah-client. It's role is to glue the staking
 /// pallet (on AssetHub chain) and session pallet (on Relay Chain) in a transparent way.
 #[cfg(feature = "pallet-staking-async-rc-client")]
 pub use pallet_staking_async_rc_client;
-
-/// Reward function for FRAME staking pallet.
-#[cfg(feature = "pallet-staking-async-reward-fn")]
-pub use pallet_staking_async_reward_fn;
 
 /// RPC runtime API for transaction payment FRAME pallet.
 #[cfg(feature = "pallet-staking-async-runtime-api")]
@@ -747,10 +782,6 @@ pub use pallet_transaction_payment_rpc;
 #[cfg(feature = "pallet-transaction-payment-rpc-runtime-api")]
 pub use pallet_transaction_payment_rpc_runtime_api;
 
-/// Storage chain pallet.
-#[cfg(feature = "pallet-transaction-storage")]
-pub use pallet_transaction_storage;
-
 /// FRAME pallet to manage treasury.
 #[cfg(feature = "pallet-treasury")]
 pub use pallet_treasury;
@@ -767,6 +798,14 @@ pub use pallet_uniques;
 #[cfg(feature = "pallet-utility")]
 pub use pallet_utility;
 
+/// Pallet that selects the relay-chain validators with registered keys as collators.
+#[cfg(feature = "pallet-validator-collators")]
+pub use pallet_validator_collators;
+
+/// Pallet that announces each era's validator set to other system chains.
+#[cfg(feature = "pallet-validator-set-announcer")]
+pub use pallet_validator_set_announcer;
+
 /// FRAME verify signature pallet.
 #[cfg(feature = "pallet-verify-signature")]
 pub use pallet_verify_signature;
@@ -774,6 +813,10 @@ pub use pallet_verify_signature;
 /// FRAME pallet for manage vesting.
 #[cfg(feature = "pallet-vesting")]
 pub use pallet_vesting;
+
+/// Vesting precompile exposing pallet-vesting to EVM contracts via pallet-revive.
+#[cfg(feature = "pallet-vesting-precompiles")]
+pub use pallet_vesting_precompiles;
 
 /// FRAME pallet for whitelisting calls, and dispatching from a specific origin.
 #[cfg(feature = "pallet-whitelist")]
@@ -795,13 +838,17 @@ pub use pallet_xcm_bridge_hub;
 #[cfg(feature = "pallet-xcm-bridge-hub-router")]
 pub use pallet_xcm_bridge_hub_router;
 
+/// Provides precompiles for `pallet-xcm`.
+#[cfg(feature = "pallet-xcm-precompiles")]
+pub use pallet_xcm_precompiles;
+
 /// Logic which is common to all parachain runtimes.
 #[cfg(feature = "parachains-common")]
 pub use parachains_common;
 
-/// Utils for Runtimes testing.
-#[cfg(feature = "parachains-runtimes-test-utils")]
-pub use parachains_runtimes_test_utils;
+/// Common types for parachains.
+#[cfg(feature = "parachains-common-types")]
+pub use parachains_common_types;
 
 /// Polkadot Approval Distribution subsystem for the distribution of assignments and approvals
 /// for approval checks on candidates over the network.
@@ -853,6 +900,10 @@ pub use polkadot_gossip_support;
 /// The Network Bridge Subsystem — protocol multiplexer for Polkadot.
 #[cfg(feature = "polkadot-network-bridge")]
 pub use polkadot_network_bridge;
+
+/// Clock abstraction shared by Polkadot node subsystems.
+#[cfg(feature = "polkadot-node-clock")]
+pub use polkadot_node_clock;
 
 /// Collator-side subsystem that handles incoming candidate submissions from the parachain.
 #[cfg(feature = "polkadot-node-collation-generation")]
@@ -926,16 +977,6 @@ pub use polkadot_node_core_pvf_checker;
 #[cfg(feature = "polkadot-node-core-pvf-common")]
 pub use polkadot_node_core_pvf_common;
 
-/// Polkadot crate that contains the logic for executing PVFs. Used by the
-/// polkadot-execute-worker binary.
-#[cfg(feature = "polkadot-node-core-pvf-execute-worker")]
-pub use polkadot_node_core_pvf_execute_worker;
-
-/// Polkadot crate that contains the logic for preparing PVFs. Used by the
-/// polkadot-prepare-worker binary.
-#[cfg(feature = "polkadot-node-core-pvf-prepare-worker")]
-pub use polkadot_node_core_pvf_prepare_worker;
-
 /// Wrapper around the parachain-related runtime APIs.
 #[cfg(feature = "polkadot-node-core-runtime-api")]
 pub use polkadot_node_core_runtime_api;
@@ -979,6 +1020,10 @@ pub use polkadot_parachain_primitives;
 /// Shared primitives used by Polkadot runtime.
 #[cfg(feature = "polkadot-primitives")]
 pub use polkadot_primitives;
+
+/// Test helpers for Polkadot runtime primitives.
+#[cfg(feature = "polkadot-primitives-test-helpers")]
+pub use polkadot_primitives_test_helpers;
 
 /// Polkadot specific RPC functionality.
 #[cfg(feature = "polkadot-rpc")]
@@ -1112,6 +1157,10 @@ pub use sc_executor_polkavm;
 #[cfg(feature = "sc-executor-wasmtime")]
 pub use sc_executor_wasmtime;
 
+/// Hand-Off Protocol (HOP) ephemeral data pool service.
+#[cfg(feature = "sc-hop")]
+pub use sc_hop;
+
 /// Substrate informant.
 #[cfg(feature = "sc-informant")]
 pub use sc_informant;
@@ -1127,6 +1176,10 @@ pub use sc_mixnet;
 /// Substrate network protocol.
 #[cfg(feature = "sc-network")]
 pub use sc_network;
+
+/// Substrate Bitswap client/server service.
+#[cfg(feature = "sc-network-bitswap")]
+pub use sc_network_bitswap;
 
 /// Substrate network common.
 #[cfg(feature = "sc-network-common")]
@@ -1197,6 +1250,10 @@ pub use sc_state_db;
 #[cfg(feature = "sc-statement-store")]
 pub use sc_statement_store;
 
+/// Substrate storage-chain bitswap peer rotation and indexed transaction fetching service.
+#[cfg(feature = "sc-storage-chain-sync")]
+pub use sc_storage_chain_sync;
+
 /// Storage monitor service for substrate.
 #[cfg(feature = "sc-storage-monitor")]
 pub use sc_storage_monitor;
@@ -1232,6 +1289,10 @@ pub use sc_transaction_pool_api;
 /// I/O for Substrate runtimes.
 #[cfg(feature = "sc-utils")]
 pub use sc_utils;
+
+/// Host-side PolkaVM backend driving the sp-virtualization host functions.
+#[cfg(feature = "sc-virtualization")]
+pub use sc_virtualization;
 
 /// Helper crate for generating slot ranges for the Polkadot runtime.
 #[cfg(feature = "slot-range-helper")]
@@ -1318,6 +1379,10 @@ pub use sp_crypto_hashing;
 #[cfg(feature = "sp-crypto-hashing-proc-macro")]
 pub use sp_crypto_hashing_proc_macro;
 
+/// Primitives for the Dynamic Allocation Pool (DAP).
+#[cfg(feature = "sp-dap")]
+pub use sp_dap;
+
 /// Substrate database trait.
 #[cfg(feature = "sp-database")]
 pub use sp_database;
@@ -1333,6 +1398,10 @@ pub use sp_externalities;
 /// Substrate RuntimeGenesisConfig builder API.
 #[cfg(feature = "sp-genesis-builder")]
 pub use sp_genesis_builder;
+
+/// HOP (Hand-Off Protocol) primitives and runtime API.
+#[cfg(feature = "sp-hop")]
+pub use sp_hop;
 
 /// Provides types and traits for creating and checking inherents.
 #[cfg(feature = "sp-inherents")]
@@ -1449,6 +1518,14 @@ pub use sp_version;
 /// Macro for defining a runtime version.
 #[cfg(feature = "sp-version-proc-macro")]
 pub use sp_version_proc_macro;
+
+/// Spawn a new polkavm instance from within the runtime/pvf.
+#[cfg(feature = "sp-virtualization")]
+pub use sp_virtualization;
+
+/// A PolkaVM program that is used by the `sp-virtualization` tests.
+#[cfg(feature = "sp-virtualization-test-fixture")]
+pub use sp_virtualization_test_fixture;
 
 /// Types and traits for interfacing between the host and the wasm runtime.
 #[cfg(feature = "sp-wasm-interface")]

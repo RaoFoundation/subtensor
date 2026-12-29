@@ -1355,6 +1355,7 @@ fn immediate_aura_swap_refreshes_and_clears_stale_mev_shield_keys() {
         pallet_shield::AuthorKeys::<Runtime>::insert(&new_b, &key_new_b);
 
         // Initialize block 3 at slot 3: current = idx 0 (old_a), N+1 = idx 1 (old_b), N+2 = idx 2 (old_c).
+        System::set_block_number(2);
         System::initialize(
             &3,
             &Default::default(),
@@ -1875,6 +1876,7 @@ fn scheduled_and_cancelled_aura_rotations_refresh_mev_shield_keys() {
         pallet_shield::AuthorKeys::<Runtime>::insert(&new_c, &key_new_c);
 
         // Slot 3: N+1 = slot 4 (idx 1), N+2 = slot 5 (idx 2).
+        System::set_block_number(2);
         System::initialize(
             &3,
             &Default::default(),

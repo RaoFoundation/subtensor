@@ -22,7 +22,8 @@
 use crate::{mock::*, *};
 
 use frame_support::{
-	assert_noop, assert_ok, assert_storage_noop, traits::BatchFootprint, StorageNoopGuard,
+	assert_err, assert_noop, assert_ok, assert_storage_noop, traits::BatchFootprint,
+	StorageNoopGuard,
 };
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use sp_crypto_hashing::blake2_256;
@@ -333,7 +334,7 @@ fn reap_page_permanent_overweight_works() {
 			let watermark = b.begin.saturating_sub(backlog);
 
 			if i >= watermark {
-				break
+				break;
 			}
 			assert_ok!(MessageQueue::do_reap_page(&Here, i));
 			assert_eq!(QueueChanges::take(), vec![(Here, b.message_count - 1, b.size - 23)]);
@@ -871,7 +872,7 @@ fn page_try_append_message_basic_works() {
 	for i in 0..u32::MAX {
 		let r = i.using_encoded(|i| page.try_append_message::<Test>(i.try_into().unwrap()));
 		if r.is_err() {
-			break
+			break;
 		} else {
 			msgs += 1;
 		}
@@ -1986,6 +1987,75 @@ fn execute_overweight_keeps_stack_ov_message() {
 		);
 		assert_pages(&[]);
 		System::reset_events();
+	});
+}
+
+/// A message stays in the overweight queue when `execute_overweight` is called with no
+/// transactional layers left to process it. The dispatchable takes the last available layer.
+#[test]
+fn execute_overweight_keeps_message_at_transactional_limit() {
+	use frame_support::storage::{transactional::TRANSACTIONAL_LIMIT, with_transaction};
+	use MessageOrigin::*;
+
+	fn with_nested_transactions<R>(depth: u32, f: impl FnOnce() -> R) -> R {
+		if depth == 0 {
+			return f();
+		}
+		with_transaction(|| -> TransactionOutcome<Result<R, DispatchError>> {
+			TransactionOutcome::Commit(Ok(with_nested_transactions(depth - 1, f)))
+		})
+		.expect("depth is at most `TRANSACTIONAL_LIMIT`; qed")
+	}
+
+	build_and_execute::<Test>(|| {
+		MessageQueue::enqueue_message(msg("weight=200"), Here);
+		MessageQueue::service_queues(0.into_weight());
+		assert_last_event::<Test>(
+			Event::OverweightEnqueued {
+				id: blake2_256(b"weight=200"),
+				origin: MessageOrigin::Here,
+				message_index: 0,
+				page_index: 0,
+			}
+			.into(),
+		);
+		assert_pages(&[0]);
+
+		System::reset_events();
+		let storage_noop = StorageNoopGuard::new();
+		with_nested_transactions(TRANSACTIONAL_LIMIT - 1, || {
+			assert_err!(
+				MessageQueue::execute_overweight(
+					RuntimeOrigin::signed(1),
+					Here,
+					0,
+					0,
+					200.into_weight()
+				),
+				Error::<Test>::TemporarilyUnprocessable
+			);
+		});
+		drop(storage_noop);
+		assert!(MessagesProcessed::take().is_empty());
+		assert_pages(&[0]);
+
+		assert_ok!(MessageQueue::execute_overweight(
+			RuntimeOrigin::signed(1),
+			Here,
+			0,
+			0,
+			200.into_weight()
+		));
+		assert_last_event::<Test>(
+			Event::Processed {
+				id: blake2_256(b"weight=200").into(),
+				origin: MessageOrigin::Here,
+				weight_used: 200.into_weight(),
+				success: true,
+			}
+			.into(),
+		);
+		assert_pages(&[]);
 	});
 }
 

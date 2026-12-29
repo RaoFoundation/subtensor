@@ -38,7 +38,7 @@
 //! the following is the idea of how to implement multi-page unsigned, which we don't have.
 //!
 //! All validators will run their miners and compute the full paginated solution. They submit all
-//! pages as individual unsigned transactions to their local tx-pool.
+//! pages as individual authorized transactions to their local tx-pool.
 //!
 //! Upon validation, if any page is now present the corresponding transaction is dropped.
 //!
@@ -88,10 +88,10 @@ mod pallet {
 		verifier::Verifier,
 		CommonError,
 	};
+	use alloc::boxed::Box;
 	use frame_support::pallet_prelude::*;
-	use frame_system::{offchain::CreateBare, pallet_prelude::*};
+	use frame_system::{offchain::CreateAuthorizedTransaction, pallet_prelude::*};
 	use sp_runtime::traits::SaturatedConversion;
-	use sp_std::prelude::*;
 
 	/// convert a [`crate::CommonError`] to a custom InvalidTransaction with the inner code being
 	/// the index of the variant.
@@ -104,17 +104,22 @@ mod pallet {
 
 	#[pallet::config]
 	#[pallet::disable_frame_system_supertrait_check]
-	pub trait Config: crate::Config + CreateBare<Call<Self>> {
+	pub trait Config: crate::Config + CreateAuthorizedTransaction<Call<Self>> {
 		/// The repeat threshold of the offchain worker.
 		///
-		/// For example, if it is 5, that means that at least 5 blocks will elapse between attempts
-		/// to submit the worker's solution.
+		/// For example, if it is `5`, that means that at least 5 blocks will elapse between
+		/// attempts to submit the worker's solution.
 		type OffchainRepeat: Get<BlockNumberFor<Self>>;
 
 		/// The solver used in hte offchain worker miner
 		type OffchainSolver: frame_election_provider_support::NposSolver<
 			AccountId = Self::AccountId,
 		>;
+
+		/// Whether the offchain worker miner would attempt to store the solutions in a local
+		/// database and reuse then. If set to `false`, it will try and re-mine solutions every
+		/// time.
+		type OffchainStorage: Get<bool>;
 
 		/// The priority of the unsigned transaction submitted in the unsigned-phase
 		type MinerTxPriority: Get<TransactionPriority>;
@@ -147,12 +152,14 @@ mod pallet {
 		/// 1, 2, 3], with 3 being msp. But, in this case, then the `paged_raw_solution.pages` is
 		/// expected to correspond to `[snapshot(2), snapshot(3)]`.
 		#[pallet::weight((UnsignedWeightsOf::<T>::submit_unsigned(), DispatchClass::Operational))]
+		#[pallet::weight_of_authorize(UnsignedWeightsOf::<T>::authorize_submit_unsigned())]
+		#[pallet::authorize(Self::authorize_submit_unsigned)]
 		#[pallet::call_index(0)]
 		pub fn submit_unsigned(
 			origin: OriginFor<T>,
 			paged_solution: Box<PagedRawSolution<T::MinerConfig>>,
 		) -> DispatchResultWithPostInfo {
-			ensure_none(origin)?;
+			ensure_authorized(origin)?;
 			let error_message = "Invalid unsigned submission must produce invalid block and \
 				 deprive validator from their authoring reward.";
 
@@ -171,61 +178,43 @@ mod pallet {
 			)
 			.expect(error_message);
 
-			sublog!(info, "unsigned", "queued an unsigned solution with score {:?}", claimed_score);
-
 			Ok(None.into())
 		}
 	}
 
-	#[pallet::validate_unsigned]
-	impl<T: Config> ValidateUnsigned for Pallet<T> {
-		type Call = Call<T>;
-		fn validate_unsigned(source: TransactionSource, call: &Self::Call) -> TransactionValidity {
-			if let Call::submit_unsigned { paged_solution, .. } = call {
-				match source {
-					TransactionSource::Local | TransactionSource::InBlock => { /* allowed */ },
-					_ => return InvalidTransaction::Call.into(),
-				}
-
-				let _ = Self::validate_unsigned_checks(paged_solution.as_ref())
-					.map_err(|err| {
-						sublog!(
-							debug,
-							"unsigned",
-							"unsigned transaction validation failed due to {:?}",
-							err
-						);
-						err
-					})
-					.map_err(base_error_to_invalid)?;
-
-				ValidTransaction::with_tag_prefix("OffchainElection")
-					// The higher the score.minimal_stake, the better a paged_solution is.
-					.priority(
-						T::MinerTxPriority::get()
-							.saturating_add(paged_solution.score.minimal_stake.saturated_into()),
-					)
-					// Used to deduplicate unsigned solutions: each validator should produce one
-					// paged_solution per round at most, and solutions are not propagate.
-					.and_provides(paged_solution.round)
-					// Transaction should stay in the pool for the duration of the unsigned phase.
-					.longevity(T::UnsignedPhase::get().saturated_into::<u64>())
-					// We don't propagate this. This can never be validated at a remote node.
-					.propagate(false)
-					.build()
-			} else {
-				InvalidTransaction::Call.into()
+	impl<T: Config> Pallet<T> {
+		/// Authorization logic for the [`Call::submit_unsigned`] call.
+		fn authorize_submit_unsigned(
+			source: TransactionSource,
+			paged_solution: &Box<PagedRawSolution<T::MinerConfig>>,
+		) -> TransactionValidityWithRefund {
+			match source {
+				TransactionSource::Local | TransactionSource::InBlock => { /* allowed */ },
+				_ => return Err(InvalidTransaction::Call.into()),
 			}
-		}
 
-		fn pre_dispatch(call: &Self::Call) -> Result<(), TransactionValidityError> {
-			if let Call::submit_unsigned { paged_solution, .. } = call {
-				Self::validate_unsigned_checks(paged_solution.as_ref())
-					.map_err(base_error_to_invalid)
-					.map_err(Into::into)
-			} else {
-				Err(InvalidTransaction::Call.into())
-			}
+			Self::validate_unsigned_checks(paged_solution.as_ref())
+				.map_err(|err| {
+					sublog!(debug, "unsigned", "solution authorization failed due to {:?}", err);
+					err
+				})
+				.map_err(base_error_to_invalid)?;
+
+			ValidTransaction::with_tag_prefix("OffchainElection")
+				// The higher the score.minimal_stake, the better a paged_solution is.
+				.priority(
+					T::MinerTxPriority::get()
+						.saturating_add(paged_solution.score.minimal_stake.saturated_into()),
+				)
+				// Used to deduplicate unsigned solutions: each validator should produce one
+				// paged_solution per round at most, and solutions are not propagate.
+				.and_provides(paged_solution.round)
+				// Transaction should stay in the pool for the duration of the unsigned phase.
+				.longevity(T::UnsignedPhase::get().saturated_into::<u64>())
+				// We don't propagate this. This can never be validated at a remote node.
+				.propagate(false)
+				.build()
+				.map(|validity| (validity, Weight::zero()))
 		}
 	}
 
@@ -266,7 +255,7 @@ mod pallet {
 				},
 				Err(deadline) => {
 					sublog!(
-						debug,
+						trace,
 						"unsigned",
 						"offchain worker lock not released, deadline is {:?}",
 						deadline
@@ -281,7 +270,6 @@ mod pallet {
 		/// acquired with success.
 		fn do_synchronized_offchain_worker(now: BlockNumberFor<T>) {
 			use miner::OffchainWorkerMiner;
-
 			let current_phase = crate::Pallet::<T>::current_phase();
 			sublog!(
 				trace,
@@ -289,30 +277,41 @@ mod pallet {
 				"lock for offchain worker acquired. Phase = {:?}",
 				current_phase
 			);
+
+			// do the repeat frequency check just one, if we are in unsigned phase.
+			if current_phase.is_unsigned() {
+				if let Err(reason) = OffchainWorkerMiner::<T>::ensure_offchain_repeat_frequency(now)
+				{
+					sublog!(
+						debug,
+						"unsigned",
+						"offchain worker repeat frequency check failed: {:?}",
+						reason
+					);
+					return;
+				}
+			}
+
 			if current_phase.is_unsigned_opened_now() {
-				// Mine a new solution, cache it, and attempt to submit it
-				let initial_output =
-					OffchainWorkerMiner::<T>::ensure_offchain_repeat_frequency(now)
-						.and_then(|_| OffchainWorkerMiner::<T>::mine_check_save_submit());
+				// Mine a new solution, (maybe) cache it, and attempt to submit it
+				let initial_output = if T::OffchainStorage::get() {
+					OffchainWorkerMiner::<T>::mine_check_maybe_save_submit(true)
+				} else {
+					OffchainWorkerMiner::<T>::mine_check_maybe_save_submit(false)
+				};
 				sublog!(debug, "unsigned", "initial offchain worker output: {:?}", initial_output);
 			} else if current_phase.is_unsigned() {
-				// Try and resubmit the cached solution, and recompute ONLY if it is not
-				// feasible.
-				let resubmit_output = OffchainWorkerMiner::<T>::ensure_offchain_repeat_frequency(
-					now,
-				)
-				.and_then(|_| OffchainWorkerMiner::<T>::restore_or_compute_then_maybe_submit());
-				sublog!(
-					debug,
-					"unsigned",
-					"resubmit offchain worker output: {:?}",
-					resubmit_output
-				);
+				// Maybe resubmit the cached solution, else re-compute.
+				let resubmit_output = if T::OffchainStorage::get() {
+					OffchainWorkerMiner::<T>::restore_or_compute_then_maybe_submit()
+				} else {
+					OffchainWorkerMiner::<T>::mine_check_maybe_save_submit(false)
+				};
+				sublog!(debug, "unsigned", "later offchain worker output: {:?}", resubmit_output);
 			};
 		}
 
-		/// The checks that should happen in the `ValidateUnsigned`'s `pre_dispatch` and
-		/// `validate_unsigned` functions.
+		/// The checks that should happen in the authorize callback.
 		///
 		/// These check both for snapshot independent checks, and some checks that are specific to
 		/// the unsigned phase.
@@ -356,89 +355,90 @@ mod pallet {
 }
 
 #[cfg(test)]
-mod validate_unsigned {
+mod authorize {
 	use frame_election_provider_support::Support;
 	use frame_support::{
 		pallet_prelude::InvalidTransaction,
-		unsigned::{TransactionSource, TransactionValidityError, ValidateUnsigned},
+		traits::Authorize,
+		unsigned::{TransactionSource, TransactionValidityError},
 	};
 
 	use super::Call;
 	use crate::{mock::*, types::*, verifier::Verifier};
 
 	#[test]
-	fn retracts_weak_score_accepts_threshold_better() {
-		ExtBuilder::unsigned()
-			.solution_improvement_threshold(sp_runtime::Perbill::from_percent(10))
-			.build_and_execute(|| {
-				roll_to_snapshot_created();
+	fn retracts_weak_score_accepts_better() {
+		ExtBuilder::mock_signed().build_and_execute(|| {
+			roll_to_snapshot_created();
 
-				let solution = mine_full_solution().unwrap();
-				load_mock_signed_and_start(solution.clone());
-				roll_to_full_verification();
+			let base_minimal_stake = 55;
+			let solution = mine_full_solution().unwrap();
+			load_mock_signed_and_start(solution.clone());
+			roll_to_full_verification();
 
-				// Some good solution is queued now.
-				assert_eq!(
-					<VerifierPallet as Verifier>::queued_score(),
-					Some(ElectionScore {
-						minimal_stake: 55,
-						sum_stake: 130,
-						sum_stake_squared: 8650
-					})
-				);
+			// Some good solution is queued now.
+			assert_eq!(
+				<VerifierPallet as Verifier>::queued_score(),
+				Some(ElectionScore {
+					minimal_stake: base_minimal_stake,
+					sum_stake: 130,
+					sum_stake_squared: 8650
+				})
+			);
 
-				roll_to_unsigned_open();
+			roll_to_unsigned_open();
 
-				// this is just worse
-				let attempt =
-					fake_solution(ElectionScore { minimal_stake: 20, ..Default::default() });
-				let call = Call::submit_unsigned { paged_solution: Box::new(attempt) };
-				assert_eq!(
-					UnsignedPallet::validate_unsigned(TransactionSource::Local, &call).unwrap_err(),
-					TransactionValidityError::Invalid(InvalidTransaction::Custom(2)),
-				);
+			// This is just worse.
+			let attempt = fake_solution(ElectionScore {
+				minimal_stake: base_minimal_stake - 1,
+				..Default::default()
+			});
+			let call = Call::<Runtime>::submit_unsigned { paged_solution: Box::new(attempt) };
+			assert_eq!(
+				call.authorize(TransactionSource::Local).unwrap().unwrap_err(),
+				TransactionValidityError::Invalid(InvalidTransaction::Custom(2)),
+			);
 
-				// this is better, but not enough better.
-				let insufficient_improvement = 55 * 105 / 100;
-				let attempt = fake_solution(ElectionScore {
-					minimal_stake: insufficient_improvement,
-					..Default::default()
-				});
-				let call = Call::submit_unsigned { paged_solution: Box::new(attempt) };
-				assert_eq!(
-					UnsignedPallet::validate_unsigned(TransactionSource::Local, &call).unwrap_err(),
-					TransactionValidityError::Invalid(InvalidTransaction::Custom(2)),
-				);
+			// This is better, but the number of winners is incorrect.
+			let attempt = fake_solution(ElectionScore {
+				minimal_stake: base_minimal_stake + 1,
+				..Default::default()
+			});
+			let call = Call::<Runtime>::submit_unsigned { paged_solution: Box::new(attempt) };
+			assert_eq!(
+				call.authorize(TransactionSource::Local).unwrap().unwrap_err(),
+				TransactionValidityError::Invalid(InvalidTransaction::Custom(4)),
+			);
 
-				// note that we now have to use a solution with 2 winners, just to pass all of the
-				// snapshot independent checks.
-				let mut paged = raw_paged_from_supports(
-					vec![vec![
-						(40, Support { total: 10, voters: vec![(3, 5)] }),
-						(30, Support { total: 10, voters: vec![(3, 5)] }),
-					]],
-					0,
-				);
-				let sufficient_improvement = 55 * 115 / 100;
-				paged.score =
-					ElectionScore { minimal_stake: sufficient_improvement, ..Default::default() };
-				let call = Call::submit_unsigned { paged_solution: Box::new(paged) };
-				assert!(UnsignedPallet::validate_unsigned(TransactionSource::Local, &call).is_ok());
-			})
+			// Note that we now have to use a solution with 2 winners, just to pass all of the
+			// snapshot independent checks.
+			let mut paged = raw_paged_from_supports(
+				vec![vec![
+					(40, Support { total: 10, voters: vec![(3, 5)] }),
+					(30, Support { total: 10, voters: vec![(3, 5)] }),
+				]],
+				0,
+			);
+
+			paged.score =
+				ElectionScore { minimal_stake: base_minimal_stake + 1, ..Default::default() };
+			let call = Call::<Runtime>::submit_unsigned { paged_solution: Box::new(paged) };
+			assert!(call.authorize(TransactionSource::Local).unwrap().is_ok());
+		})
 	}
 
 	#[test]
 	fn retracts_wrong_round() {
-		ExtBuilder::unsigned().build_and_execute(|| {
+		ExtBuilder::mock_signed().build_and_execute(|| {
 			roll_to_unsigned_open();
 
 			let mut attempt =
 				fake_solution(ElectionScore { minimal_stake: 5, ..Default::default() });
 			attempt.round += 1;
-			let call = Call::submit_unsigned { paged_solution: Box::new(attempt) };
+			let call = Call::<Runtime>::submit_unsigned { paged_solution: Box::new(attempt) };
 
 			assert_eq!(
-				UnsignedPallet::validate_unsigned(TransactionSource::Local, &call).unwrap_err(),
+				call.authorize(TransactionSource::Local).unwrap().unwrap_err(),
 				// WrongRound is index 1
 				TransactionValidityError::Invalid(InvalidTransaction::Custom(1)),
 			);
@@ -447,37 +447,37 @@ mod validate_unsigned {
 
 	#[test]
 	fn retracts_too_many_pages_unsigned() {
-		ExtBuilder::unsigned().build_and_execute(|| {
+		ExtBuilder::mock_signed().build_and_execute(|| {
 			// NOTE: unsigned solutions should have just 1 page, regardless of the configured
 			// page count.
 			roll_to_unsigned_open();
 			let attempt = mine_full_solution().unwrap();
-			let call = Call::submit_unsigned { paged_solution: Box::new(attempt) };
+			let call = Call::<Runtime>::submit_unsigned { paged_solution: Box::new(attempt) };
 
 			assert_eq!(
-				UnsignedPallet::validate_unsigned(TransactionSource::Local, &call).unwrap_err(),
+				call.authorize(TransactionSource::Local).unwrap().unwrap_err(),
 				// WrongPageCount is index 3
 				TransactionValidityError::Invalid(InvalidTransaction::Custom(3)),
 			);
 
 			let attempt = mine_solution(2).unwrap();
-			let call = Call::submit_unsigned { paged_solution: Box::new(attempt) };
+			let call = Call::<Runtime>::submit_unsigned { paged_solution: Box::new(attempt) };
 
 			assert_eq!(
-				UnsignedPallet::validate_unsigned(TransactionSource::Local, &call).unwrap_err(),
+				call.authorize(TransactionSource::Local).unwrap().unwrap_err(),
 				TransactionValidityError::Invalid(InvalidTransaction::Custom(3)),
 			);
 
 			let attempt = mine_solution(1).unwrap();
-			let call = Call::submit_unsigned { paged_solution: Box::new(attempt) };
+			let call = Call::<Runtime>::submit_unsigned { paged_solution: Box::new(attempt) };
 
-			assert!(UnsignedPallet::validate_unsigned(TransactionSource::Local, &call).is_ok(),);
+			assert!(call.authorize(TransactionSource::Local).unwrap().is_ok(),);
 		})
 	}
 
 	#[test]
 	fn retracts_wrong_winner_count() {
-		ExtBuilder::unsigned().desired_targets(2).build_and_execute(|| {
+		ExtBuilder::mock_signed().desired_targets(2).build_and_execute(|| {
 			roll_to_unsigned_open();
 
 			let paged = raw_paged_from_supports(
@@ -485,10 +485,10 @@ mod validate_unsigned {
 				0,
 			);
 
-			let call = Call::submit_unsigned { paged_solution: Box::new(paged) };
+			let call = Call::<Runtime>::submit_unsigned { paged_solution: Box::new(paged) };
 
 			assert_eq!(
-				UnsignedPallet::validate_unsigned(TransactionSource::Local, &call).unwrap_err(),
+				call.authorize(TransactionSource::Local).unwrap().unwrap_err(),
 				// WrongWinnerCount is index 4
 				TransactionValidityError::Invalid(InvalidTransaction::Custom(4)),
 			);
@@ -497,23 +497,20 @@ mod validate_unsigned {
 
 	#[test]
 	fn retracts_wrong_phase() {
-		ExtBuilder::unsigned().signed_phase(5, 0).build_and_execute(|| {
+		ExtBuilder::mock_signed().signed_phase(5, 6).build_and_execute(|| {
 			let solution = raw_paged_solution_low_score();
-			let call = Call::submit_unsigned { paged_solution: Box::new(solution.clone()) };
+			let call =
+				Call::<Runtime>::submit_unsigned { paged_solution: Box::new(solution.clone()) };
 
 			// initial
 			assert_eq!(MultiBlock::current_phase(), Phase::Off);
 			assert!(matches!(
-				<UnsignedPallet as ValidateUnsigned>::validate_unsigned(
-					TransactionSource::Local,
-					&call
-				)
-				.unwrap_err(),
+				call.authorize(TransactionSource::Local).unwrap().unwrap_err(),
 				// because EarlySubmission is index 0.
 				TransactionValidityError::Invalid(InvalidTransaction::Custom(0))
 			));
 			assert!(matches!(
-				<UnsignedPallet as ValidateUnsigned>::pre_dispatch(&call).unwrap_err(),
+				call.authorize(TransactionSource::InBlock).unwrap().unwrap_err(),
 				TransactionValidityError::Invalid(InvalidTransaction::Custom(0))
 			));
 
@@ -521,33 +518,30 @@ mod validate_unsigned {
 			roll_to_signed_open();
 			assert!(MultiBlock::current_phase().is_signed());
 			assert!(matches!(
-				<UnsignedPallet as ValidateUnsigned>::validate_unsigned(
-					TransactionSource::Local,
-					&call
-				)
-				.unwrap_err(),
+				call.authorize(TransactionSource::Local).unwrap().unwrap_err(),
 				TransactionValidityError::Invalid(InvalidTransaction::Custom(0))
 			));
 			assert!(matches!(
-				<UnsignedPallet as ValidateUnsigned>::pre_dispatch(&call).unwrap_err(),
+				call.authorize(TransactionSource::InBlock).unwrap().unwrap_err(),
 				TransactionValidityError::Invalid(InvalidTransaction::Custom(0))
 			));
 
 			// unsigned
-			roll_to(25);
+			roll_to_unsigned_open();
 			assert!(MultiBlock::current_phase().is_unsigned());
 
-			assert_ok!(<UnsignedPallet as ValidateUnsigned>::validate_unsigned(
-				TransactionSource::Local,
-				&call
-			));
-			assert_ok!(<UnsignedPallet as ValidateUnsigned>::pre_dispatch(&call));
+			assert_ok!(call.authorize(TransactionSource::Local).unwrap());
+			assert_ok!(call.authorize(TransactionSource::InBlock).unwrap());
+			assert_eq!(
+				call.authorize(TransactionSource::External).unwrap().unwrap_err(),
+				TransactionValidityError::Invalid(InvalidTransaction::Call),
+			);
 		})
 	}
 
 	#[test]
 	fn priority_is_set() {
-		ExtBuilder::unsigned()
+		ExtBuilder::mock_signed()
 			.miner_tx_priority(20)
 			.desired_targets(0)
 			.build_and_execute(|| {
@@ -556,15 +550,11 @@ mod validate_unsigned {
 
 				let solution =
 					fake_solution(ElectionScore { minimal_stake: 5, ..Default::default() });
-				let call = Call::submit_unsigned { paged_solution: Box::new(solution.clone()) };
+				let call =
+					Call::<Runtime>::submit_unsigned { paged_solution: Box::new(solution.clone()) };
 
 				assert_eq!(
-					<UnsignedPallet as ValidateUnsigned>::validate_unsigned(
-						TransactionSource::Local,
-						&call
-					)
-					.unwrap()
-					.priority,
+					call.authorize(TransactionSource::Local).unwrap().unwrap().0.priority,
 					25
 				);
 			})
@@ -577,7 +567,7 @@ mod call {
 
 	#[test]
 	fn unsigned_submission_e2e() {
-		let (mut ext, pool) = ExtBuilder::unsigned().build_offchainify();
+		let (mut ext, pool) = ExtBuilder::mock_signed().build_offchainify();
 		ext.execute_with_sanity_checks(|| {
 			roll_to_unsigned_open();
 
@@ -605,7 +595,7 @@ mod call {
 		expected = "Invalid unsigned submission must produce invalid block and deprive validator from their authoring reward."
 	)]
 	fn unfeasible_solution_panics() {
-		let (mut ext, pool) = ExtBuilder::unsigned().build_offchainify();
+		let (mut ext, pool) = ExtBuilder::mock_signed().build_offchainify();
 		ext.execute_with_sanity_checks(|| {
 			roll_to_unsigned_open();
 

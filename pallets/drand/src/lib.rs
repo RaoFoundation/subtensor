@@ -32,6 +32,8 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 // Many errors are transformed throughout the pallet.
 #![allow(clippy::manual_inspect)]
+// polkadot-stable2612 deprecates ValidateUnsigned (removal after April 2027).
+#![allow(deprecated, clippy::let_unit_value)]
 
 // Re-export pallet items so that they can be accessed from the crate namespace.
 pub use pallet::*;

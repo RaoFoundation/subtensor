@@ -81,8 +81,6 @@ use sp_runtime::{
 };
 use sp_std::cmp::Ordering;
 use sp_std::prelude::*;
-#[cfg(feature = "std")]
-use sp_version::NativeVersion;
 use sp_version::RuntimeVersion;
 use stp_shield::ShieldedTransaction;
 use substrate_fixed::types::U64F64;
@@ -356,15 +354,6 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 
 pub const MAXIMUM_BLOCK_WEIGHT: Weight =
     Weight::from_parts(4u64 * WEIGHT_REF_TIME_PER_SECOND, u64::MAX);
-
-// The version information used to identify this runtime when compiled natively.
-#[cfg(feature = "std")]
-pub fn native_version() -> NativeVersion {
-    NativeVersion {
-        runtime_version: VERSION,
-        can_author_with: Default::default(),
-    }
-}
 
 const NORMAL_DISPATCH_RATIO: Perbill = Perbill::from_percent(75);
 
@@ -733,6 +722,54 @@ impl Contains<RuntimeCall> for NoNestingCallFilter {
 
 // Configure FRAME pallets to include in runtime.
 
+/// Extension weights preserving pre-`polkadot-stable2612` fees until `decode_extrinsic`
+/// is benchmarked on reference hardware and explicitly approved for fee rebaselining.
+/// Upstream `SubstrateExtensionsWeight::decode_extrinsic` currently uses an unbenchmarked
+/// placeholder (`124_515 * len`), while Subtensor already bills per-byte fees via `LengthToFee`.
+pub struct SubtensorExtensionsWeight;
+
+impl frame_system::ExtensionsWeightInfo for SubtensorExtensionsWeight {
+    fn check_genesis() -> Weight {
+        <frame_system::SubstrateExtensionsWeight<Runtime> as frame_system::ExtensionsWeightInfo>::check_genesis()
+    }
+
+    fn check_mortality_mortal_transaction() -> Weight {
+        <frame_system::SubstrateExtensionsWeight<Runtime> as frame_system::ExtensionsWeightInfo>::check_mortality_mortal_transaction()
+    }
+
+    fn check_mortality_immortal_transaction() -> Weight {
+        <frame_system::SubstrateExtensionsWeight<Runtime> as frame_system::ExtensionsWeightInfo>::check_mortality_immortal_transaction()
+    }
+
+    fn check_non_zero_sender() -> Weight {
+        <frame_system::SubstrateExtensionsWeight<Runtime> as frame_system::ExtensionsWeightInfo>::check_non_zero_sender()
+    }
+
+    fn check_nonce() -> Weight {
+        <frame_system::SubstrateExtensionsWeight<Runtime> as frame_system::ExtensionsWeightInfo>::check_nonce()
+    }
+
+    fn check_spec_version() -> Weight {
+        <frame_system::SubstrateExtensionsWeight<Runtime> as frame_system::ExtensionsWeightInfo>::check_spec_version()
+    }
+
+    fn check_tx_version() -> Weight {
+        <frame_system::SubstrateExtensionsWeight<Runtime> as frame_system::ExtensionsWeightInfo>::check_tx_version()
+    }
+
+    fn check_weight() -> Weight {
+        <frame_system::SubstrateExtensionsWeight<Runtime> as frame_system::ExtensionsWeightInfo>::check_weight()
+    }
+
+    fn weight_reclaim() -> Weight {
+        <frame_system::SubstrateExtensionsWeight<Runtime> as frame_system::ExtensionsWeightInfo>::weight_reclaim()
+    }
+
+    fn decode_extrinsic(_l: u32) -> Weight {
+        Weight::zero()
+    }
+}
+
 impl frame_system::Config for Runtime {
     // The basic call filter to use in dispatchable.
     type BaseCallFilter = InsideBoth<
@@ -789,7 +826,7 @@ impl frame_system::Config for Runtime {
     type PreInherents = ();
     type PostInherents = ();
     type PostTransactions = ();
-    type ExtensionsWeightInfo = frame_system::SubstrateExtensionsWeight<Runtime>;
+    type ExtensionsWeightInfo = SubtensorExtensionsWeight;
     type DispatchExtension = (
         pallet_subtensor::CheckColdkeySwap<Runtime>,
         pallet_subtensor::CheckWeights<Runtime>,
@@ -946,8 +983,7 @@ impl pallet_balances::Config for Runtime {
 
     type RuntimeHoldReason = RuntimeHoldReason;
     type RuntimeFreezeReason = RuntimeFreezeReason;
-    type FreezeIdentifier = RuntimeFreezeReason;
-    type MaxFreezes = ConstU32<50>;
+    const MAX_FREEZES: u32 = 50;
     type DoneSlashHandler = ();
 }
 
@@ -2721,7 +2757,7 @@ impl_runtime_apis! {
             VERSION
         }
 
-        fn execute_block(block: Block) {
+        fn execute_block(block: <Block as BlockT>::LazyBlock) {
             Executive::execute_block(block);
         }
 
@@ -2758,7 +2794,7 @@ impl_runtime_apis! {
         }
 
         fn check_inherents(
-            block: Block,
+            block: <Block as BlockT>::LazyBlock,
             data: sp_inherents::InherentData,
         ) -> sp_inherents::CheckInherentsResult {
             data.check_extrinsics(&block)
@@ -2856,9 +2892,14 @@ impl_runtime_apis! {
         }
     }
 
-    impl sp_session::SessionKeys<Block> for Runtime {
+    impl sp_session::v1::SessionKeys<Block> for Runtime {
         fn generate_session_keys(seed: Option<Vec<u8>>) -> Vec<u8> {
-            opaque::SessionKeys::generate(seed)
+            use sp_runtime::RuntimeAppPublic;
+            opaque::SessionKeys {
+                aura: sp_consensus_aura::sr25519::AuthorityId::generate_pair(seed.clone()),
+                grandpa: fg_primitives::SessionAuthorityId::generate_pair(seed),
+            }
+            .encode()
         }
 
         fn decode_session_keys(
@@ -3351,7 +3392,7 @@ impl_runtime_apis! {
 
         #[allow(clippy::expect_used)]
         fn execute_block(
-            block: Block,
+            block: <Block as BlockT>::LazyBlock,
             state_root_check: bool,
             signature_check: bool,
             select: frame_try_runtime::TryStateSelect
@@ -3931,6 +3972,24 @@ impl_runtime_apis! {
         fn carrier_dispatched(uxt: <Block as BlockT>::Extrinsic) -> bool {
             hashed_extrinsic::carrier_dispatched(uxt)
         }
+    }
+}
+
+#[cfg(feature = "std")]
+impl<B, C> sp_session::SessionKeys<B> for RuntimeApiImpl<B, C>
+where
+    B: BlockT,
+    C: sp_api::CallApiAt<B> + Sync,
+{
+    fn __runtime_api_internal_call_api_at(
+        &self,
+        at: B::Hash,
+        params: sp_std::vec::Vec<u8>,
+        fn_name: &dyn Fn(RuntimeVersion) -> &'static str,
+    ) -> Result<sp_std::vec::Vec<u8>, sp_api::ApiError> {
+        <Self as sp_session::v1::SessionKeys<B>>::__runtime_api_internal_call_api_at(
+            self, at, params, fn_name,
+        )
     }
 }
 

@@ -17,7 +17,7 @@ set -euo pipefail
 # exists afterwards if this run produced it: a stale or foreign local image
 # can never stand in for the builder.
 IMAGE_TAG="${1:-srtool}"
-RUSTC_VERSION="1.89.0"
+RUSTC_VERSION="1.101.0"
 SRTOOL_COMMIT="0a446889c5e60abe92a41e426377276f5c7295e6"
 SRTOOL_CONTEXT="https://github.com/paritytech/srtool.git#${SRTOOL_COMMIT}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

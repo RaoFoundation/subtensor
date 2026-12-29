@@ -146,10 +146,10 @@ pub fn run() -> sc_cli::Result<()> {
                         let db_path = db_config_dir.join("sql");
                         match std::fs::remove_dir_all(&db_path) {
                             Ok(_) => {
-                                println!("{:?} removed.", &db_path);
+                                println!("{:?} removed.", db_path);
                             }
                             Err(ref err) if err.kind() == std::io::ErrorKind::NotFound => {
-                                eprintln!("{:?} did not exist.", &db_path);
+                                eprintln!("{:?} did not exist.", db_path);
                             }
                             Err(err) => {
                                 return Err(format!(
@@ -457,6 +457,7 @@ fn override_default_heap_pages(config: Configuration, pages: u64) -> Configurati
             rate_limit: config.rpc.rate_limit,
             rate_limit_whitelisted_ips: config.rpc.rate_limit_whitelisted_ips,
             rate_limit_trust_proxy_headers: config.rpc.rate_limit_trust_proxy_headers,
+            request_logger_limit: config.rpc.request_logger_limit,
         },
     }
 }

@@ -205,7 +205,8 @@ fn extend_rpc_aet_api<P, CT, CIDP, EC>(
     pending_consensus_data_provider: Option<Box<dyn fc_rpc::pending::ConsensusDataProvider<Block>>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 where
-    P: TransactionPool<
+    P: ?Sized
+        + TransactionPool<
             Block = Block,
             Hash = <sp_runtime::generic::Block<
                 sp_runtime::generic::Header<u32, BlakeTwo256>,
@@ -251,7 +252,8 @@ fn extend_rpc_eth_filter<P, CT, CIDP>(
     deps: &EthDeps<P, CT, CIDP>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 where
-    P: TransactionPool<
+    P: ?Sized
+        + TransactionPool<
             Block = Block,
             Hash = <sp_runtime::generic::Block<
                 sp_runtime::generic::Header<u32, BlakeTwo256>,
@@ -290,7 +292,8 @@ fn extend_rpc_eth_pubsub<P, CT, CIDP>(
     >,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 where
-    P: TransactionPool<
+    P: ?Sized
+        + TransactionPool<
             Block = Block,
             Hash = <sp_runtime::generic::Block<
                 sp_runtime::generic::Header<u32, BlakeTwo256>,
@@ -319,7 +322,8 @@ fn extend_rpc_net<P, CT, CIDP>(
     deps: &EthDeps<P, CT, CIDP>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 where
-    P: TransactionPool<
+    P: ?Sized
+        + TransactionPool<
             Block = Block,
             Hash = <sp_runtime::generic::Block<
                 sp_runtime::generic::Header<u32, BlakeTwo256>,
@@ -345,7 +349,8 @@ fn extend_rpc_web3<P, CT, CIDP>(
     deps: &EthDeps<P, CT, CIDP>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 where
-    P: TransactionPool<
+    P: ?Sized
+        + TransactionPool<
             Block = Block,
             Hash = <sp_runtime::generic::Block<
                 sp_runtime::generic::Header<u32, BlakeTwo256>,
@@ -364,7 +369,8 @@ fn extend_rpc_debug<P, CT, CIDP>(
     deps: &EthDeps<P, CT, CIDP>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 where
-    P: TransactionPool<
+    P: ?Sized
+        + TransactionPool<
             Block = Block,
             Hash = <sp_runtime::generic::Block<
                 sp_runtime::generic::Header<u32, BlakeTwo256>,
@@ -399,7 +405,8 @@ pub fn create_eth<P, CT, CIDP, EC>(
     pending_consensus_data_provider: Option<Box<dyn fc_rpc::pending::ConsensusDataProvider<Block>>>,
 ) -> Result<RpcModule<()>, Box<dyn std::error::Error + Send + Sync>>
 where
-    P: TransactionPool<
+    P: ?Sized
+        + TransactionPool<
             Block = Block,
             Hash = <sp_runtime::generic::Block<
                 sp_runtime::generic::Header<u32, BlakeTwo256>,

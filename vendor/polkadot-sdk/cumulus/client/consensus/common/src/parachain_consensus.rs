@@ -31,7 +31,11 @@ use cumulus_relay_chain_interface::RelayChainInterface;
 use polkadot_primitives::Id as ParaId;
 
 use codec::Decode;
-use futures::{channel::mpsc::Sender, pin_mut, select, FutureExt, StreamExt};
+use futures::{
+	channel::mpsc::{Sender, UnboundedSender},
+	pin_mut, select, FutureExt, SinkExt, Stream, StreamExt,
+};
+use sp_core::traits::SpawnEssentialNamed;
 
 use std::sync::Arc;
 
@@ -40,25 +44,13 @@ const FINALIZATION_CACHE_SIZE: u32 = 40;
 
 fn handle_new_finalized_head<P, Block, B>(
 	parachain: &Arc<P>,
-	finalized_head: Vec<u8>,
+	header: Block::Header,
 	last_seen_finalized_hashes: &mut LruMap<Block::Hash, ()>,
 ) where
 	Block: BlockT,
 	B: Backend<Block>,
 	P: Finalizer<Block, B> + UsageProvider<Block> + BlockchainEvents<Block>,
 {
-	let header = match Block::Header::decode(&mut &finalized_head[..]) {
-		Ok(header) => header,
-		Err(err) => {
-			tracing::debug!(
-				target: LOG_TARGET,
-				error = ?err,
-				"Could not decode parachain header while following finalized heads.",
-			);
-			return
-		},
-	};
-
 	let hash = header.hash();
 
 	last_seen_finalized_hashes.insert(hash, ());
@@ -88,28 +80,54 @@ fn handle_new_finalized_head<P, Block, B>(
 	}
 }
 
+/// Decodes finalized parachain heads and forwards them as headers.
+///
+/// This worker decodes the raw parachain head bytes yielded by `finalized_heads` and sends the
+/// decoded headers through the provided channel for consumption by the consensus system.
+///
+/// This is necessary because finalization of blocks can take a long
+/// time. During this blocking operation, we should not keep references to finality notifications,
+/// because that prevents the corresponding blocks from getting pruned.
+pub async fn finalized_head_stream_worker<Block: BlockT>(
+	mut tx: UnboundedSender<Block::Header>,
+	finalized_heads: impl Stream<Item = Vec<u8>> + Send,
+) {
+	pin_mut!(finalized_heads);
+	while let Some(head_data) = finalized_heads.next().await {
+		let header = match Block::Header::decode(&mut &head_data[..]) {
+			Ok(header) => header,
+			Err(err) => {
+				tracing::debug!(
+					target: LOG_TARGET,
+					error = ?err,
+					"Could not decode parachain header while following finalized heads.",
+				);
+				continue;
+			},
+		};
+		if let Err(e) = tx.send(header).await {
+			tracing::error!(target: LOG_TARGET, ?e, "Error while sending finalized head.");
+			return;
+		};
+	}
+	tracing::debug!(target: LOG_TARGET, "Stopping following finalized heads.");
+}
+
 /// Follow the finalized head of the given parachain.
 ///
 /// For every finalized block of the relay chain, it will get the included parachain header
 /// corresponding to `para_id` and will finalize it in the parachain.
-async fn follow_finalized_head<P, Block, B, R>(para_id: ParaId, parachain: Arc<P>, relay_chain: R)
-where
+async fn follow_finalized_head<P, Block, B>(
+	parachain: Arc<P>,
+	finalized_head_stream: impl Stream<Item = Block::Header> + Send,
+) where
 	Block: BlockT,
 	P: Finalizer<Block, B> + UsageProvider<Block> + BlockchainEvents<Block>,
-	R: RelayChainInterface + Clone,
 	B: Backend<Block>,
 {
-	let finalized_heads = match finalized_heads(relay_chain, para_id).await {
-		Ok(finalized_heads_stream) => finalized_heads_stream.fuse(),
-		Err(err) => {
-			tracing::error!(target: LOG_TARGET, error = ?err, "Unable to retrieve finalized heads stream.");
-			return
-		},
-	};
-
 	let mut imported_blocks = parachain.import_notification_stream().fuse();
-
-	pin_mut!(finalized_heads);
+	let finalized_head_stream = finalized_head_stream.fuse();
+	pin_mut!(finalized_head_stream);
 
 	// We use this cache to finalize blocks that are imported late.
 	// For example, a block that has been recovered via PoV-Recovery
@@ -119,9 +137,9 @@ where
 
 	loop {
 		select! {
-			fin = finalized_heads.next() => {
+			fin = finalized_head_stream.next() => {
 				match fin {
-					Some((finalized_head, _)) =>
+					Some(finalized_head) =>
 						handle_new_finalized_head(&parachain, finalized_head, &mut last_seen_finalized_hashes),
 					None => {
 						tracing::debug!(target: LOG_TARGET, "Stopping following finalized head.");
@@ -170,21 +188,118 @@ where
 	}
 }
 
+/// Spawns the essential finalization tasks for parachain consensus.
+///
+/// This function creates and spawns two critical background tasks:
+/// 1. A finalized head stream worker that monitors relay chain finality and extracts included
+///    headers
+/// 2. The main parachain consensus task that handles finalization and best block updates
+///
+/// This is specific to a relay chain: both tasks follow the parachain heads found in
+/// the state of `relay_chain`. To follow heads from another source, call
+/// [`run_parachain_consensus`] directly with your own streams.
+pub fn spawn_parachain_consensus_tasks<P, R, Block, B, S>(
+	para_id: ParaId,
+	parachain: Arc<P>,
+	relay_chain: R,
+	announce_block: Arc<dyn Fn(Block::Hash, Option<Vec<u8>>) + Send + Sync>,
+	recovery_chan_tx: Option<Sender<RecoveryRequest<Block>>>,
+	spawn_handle: S,
+) where
+	Block: BlockT,
+	P: Finalizer<Block, B>
+		+ UsageProvider<Block>
+		+ Send
+		+ Sync
+		+ BlockBackend<Block>
+		+ BlockchainEvents<Block>
+		+ 'static,
+	for<'a> &'a P: BlockImport<Block>,
+	R: RelayChainInterface + Clone + 'static,
+	S: SpawnEssentialNamed + 'static,
+	B: Backend<Block> + 'static,
+{
+	let (tx, rx) = futures::channel::mpsc::unbounded();
+	let worker = {
+		let relay_chain = relay_chain.clone();
+		async move {
+			match finalized_heads(relay_chain, para_id).await {
+				Ok(finalized_heads_stream) => {
+					finalized_head_stream_worker::<Block>(
+						tx,
+						finalized_heads_stream.map(|(head_data, _)| head_data),
+					)
+					.await
+				},
+				Err(err) => tracing::error!(
+					target: LOG_TARGET,
+					error = ?err,
+					"Unable to retrieve finalized heads stream.",
+				),
+			}
+		}
+	};
+	let consensus = async move {
+		match new_best_heads(relay_chain, para_id).await {
+			Ok(best_heads_stream) => {
+				run_parachain_consensus(
+					parachain,
+					announce_block,
+					decode_best_heads::<Block>(best_heads_stream),
+					rx,
+					recovery_chan_tx,
+				)
+				.await
+			},
+			Err(err) => tracing::error!(
+				target: LOG_TARGET,
+				error = ?err,
+				"Unable to retrieve best heads stream.",
+			),
+		}
+	};
+
+	spawn_handle.spawn_essential_blocking("cumulus-consensus", None, Box::pin(consensus));
+	spawn_handle.spawn_essential_blocking(
+		"cumulus-consensus-finality-stream",
+		None,
+		Box::pin(worker),
+	);
+}
+
+/// Decodes new best parachain heads, skipping the ones that do not decode.
+pub(crate) fn decode_best_heads<Block: BlockT>(
+	best_heads: impl Stream<Item = Vec<u8>> + Send,
+) -> impl Stream<Item = Block::Header> + Send {
+	best_heads.filter_map(|head| {
+		let header = Block::Header::decode(&mut &head[..])
+			.inspect_err(|err| {
+				tracing::debug!(
+					target: LOG_TARGET,
+					error = ?err,
+					"Could not decode Parachain header while following best heads.",
+				)
+			})
+			.ok();
+		futures::future::ready(header)
+	})
+}
+
 /// Run the parachain consensus.
 ///
-/// This will follow the given `relay_chain` to act as consensus for the parachain that corresponds
-/// to the given `para_id`. It will set the new best block of the parachain as it gets aware of it.
-/// The same happens for the finalized block.
+/// This will follow the injected best/finalized head streams to act as consensus for the
+/// parachain. It will set the new best block of the parachain as it gets aware of it. The same
+/// happens for the finalized block. The caller decides where the heads come from.
 ///
 /// # Note
 ///
 /// This will access the backend of the parachain and thus, this future should be spawned as
 /// blocking task.
-pub async fn run_parachain_consensus<P, R, Block, B>(
-	para_id: ParaId,
+pub async fn run_parachain_consensus<P, Block, B>(
 	parachain: Arc<P>,
-	relay_chain: R,
 	announce_block: Arc<dyn Fn(Block::Hash, Option<Vec<u8>>) + Send + Sync>,
+	new_best_head_stream: impl Stream<Item = Block::Header> + Send,
+	finalized_head_stream: impl Stream<Item = Block::Header> + Send,
 	recovery_chan_tx: Option<Sender<RecoveryRequest<Block>>>,
 ) where
 	Block: BlockT,
@@ -195,29 +310,22 @@ pub async fn run_parachain_consensus<P, R, Block, B>(
 		+ BlockBackend<Block>
 		+ BlockchainEvents<Block>,
 	for<'a> &'a P: BlockImport<Block>,
-	R: RelayChainInterface + Clone,
 	B: Backend<Block>,
 {
-	let follow_new_best = follow_new_best(
-		para_id,
-		parachain.clone(),
-		relay_chain.clone(),
-		announce_block,
-		recovery_chan_tx,
-	);
-	let follow_finalized_head = follow_finalized_head(para_id, parachain, relay_chain);
+	let follow_new_best =
+		follow_new_best(parachain.clone(), announce_block, new_best_head_stream, recovery_chan_tx);
+	let follow_finalized_head = follow_finalized_head(parachain, finalized_head_stream);
 	select! {
 		_ = follow_new_best.fuse() => {},
 		_ = follow_finalized_head.fuse() => {},
 	}
 }
 
-/// Follow the relay chain new best head, to update the Parachain new best head.
-async fn follow_new_best<P, R, Block, B>(
-	para_id: ParaId,
+/// Follow the given new best heads, to update the Parachain new best head.
+async fn follow_new_best<P, Block, B>(
 	parachain: Arc<P>,
-	relay_chain: R,
 	announce_block: Arc<dyn Fn(Block::Hash, Option<Vec<u8>>) + Send + Sync>,
+	new_best_heads: impl Stream<Item = Block::Header> + Send,
 	mut recovery_chan_tx: Option<Sender<RecoveryRequest<Block>>>,
 ) where
 	Block: BlockT,
@@ -228,16 +336,9 @@ async fn follow_new_best<P, R, Block, B>(
 		+ BlockBackend<Block>
 		+ BlockchainEvents<Block>,
 	for<'a> &'a P: BlockImport<Block>,
-	R: RelayChainInterface + Clone,
 	B: Backend<Block>,
 {
-	let new_best_heads = match new_best_heads(relay_chain, para_id).await {
-		Ok(best_heads_stream) => best_heads_stream.fuse(),
-		Err(err) => {
-			tracing::error!(target: LOG_TARGET, error = ?err, "Unable to retrieve best heads stream.");
-			return
-		},
-	};
+	let new_best_heads = new_best_heads.fuse();
 
 	pin_mut!(new_best_heads);
 
@@ -312,12 +413,12 @@ async fn handle_new_block_imported<Block, P>(
 	};
 
 	let unset_hash = if notification.header.number() < unset_best_header.number() {
-		return
+		return;
 	} else if notification.header.number() == unset_best_header.number() {
 		let unset_hash = unset_best_header.hash();
 
 		if unset_hash != notification.hash {
-			return
+			return;
 		} else {
 			unset_hash
 		}
@@ -349,7 +450,7 @@ async fn handle_new_block_imported<Block, P>(
 
 /// Handle the new best parachain head as extracted from the new best relay chain.
 async fn handle_new_best_parachain_head<Block, P>(
-	head: Vec<u8>,
+	parachain_head: Block::Header,
 	parachain: &P,
 	unset_best_header: &mut Option<Block::Header>,
 	mut recovery_chan_tx: Option<&mut Sender<RecoveryRequest<Block>>>,
@@ -358,18 +459,6 @@ async fn handle_new_best_parachain_head<Block, P>(
 	P: UsageProvider<Block> + Send + Sync + BlockBackend<Block>,
 	for<'a> &'a P: BlockImport<Block>,
 {
-	let parachain_head = match <<Block as BlockT>::Header>::decode(&mut &head[..]) {
-		Ok(header) => header,
-		Err(err) => {
-			tracing::debug!(
-				target: LOG_TARGET,
-				error = ?err,
-				"Could not decode Parachain header while following best heads.",
-			);
-			return
-		},
-	};
-
 	let hash = parachain_head.hash();
 
 	if parachain.usage_info().chain.best_hash == hash {
@@ -450,7 +539,7 @@ where
 			"Skipping importing block as new best block, because there already exists a \
 			 best block with an higher number",
 		);
-		return
+		return;
 	}
 
 	// Make it the new best block

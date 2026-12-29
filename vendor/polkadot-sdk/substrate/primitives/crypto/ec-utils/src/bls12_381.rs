@@ -17,121 +17,125 @@
 
 //! *BLS12-381* types and host functions.
 
-use crate::utils;
+use crate::utils::{self, FAIL_MSG};
 use alloc::vec::Vec;
 use ark_bls12_381_ext::CurveHooks;
-use ark_ec::{pairing::Pairing, CurveConfig};
+use ark_ec::{
+	pairing::{MillerLoopOutput, Pairing},
+	short_weierstrass::{Affine as SWAffine, Projective as SWProjective, SWCurveConfig},
+	VariableBaseMSM,
+};
+use ark_scale::{
+	hazmat::ArkScaleProjective,
+	scale::{Decode, Encode},
+};
 use sp_runtime_interface::{
 	pass_by::{AllocateAndReturnByCodec, PassFatPointerAndRead},
 	runtime_interface,
 };
 
-/// First pairing group definitions.
-pub mod g1 {
-	pub use ark_bls12_381_ext::g1::{BETA, G1_GENERATOR_X, G1_GENERATOR_Y};
-	/// Group configuration.
-	pub type Config = ark_bls12_381_ext::g1::Config<super::HostHooks>;
-	/// Short Weierstrass form point affine representation.
-	pub type G1Affine = ark_bls12_381_ext::g1::G1Affine<super::HostHooks>;
-	/// Short Weierstrass form point projective representation.
-	pub type G1Projective = ark_bls12_381_ext::g1::G1Projective<super::HostHooks>;
-}
+/// Configuration for *BLS12-381* curve.
+pub type Config = ark_bls12_381_ext::Config<HostHooks>;
 
-/// Second pairing group definitions.
-pub mod g2 {
-	pub use ark_bls12_381_ext::g2::{
-		G2_GENERATOR_X, G2_GENERATOR_X_C0, G2_GENERATOR_X_C1, G2_GENERATOR_Y, G2_GENERATOR_Y_C0,
-		G2_GENERATOR_Y_C1,
-	};
-	/// Group configuration.
-	pub type Config = ark_bls12_381_ext::g2::Config<super::HostHooks>;
-	/// Short Weierstrass form point affine representation.
-	pub type G2Affine = ark_bls12_381_ext::g2::G2Affine<super::HostHooks>;
-	/// Short Weierstrass form point projective representation.
-	pub type G2Projective = ark_bls12_381_ext::g2::G2Projective<super::HostHooks>;
-}
+/// *BLS12-381* pairing friendly curve.
+pub type Bls12_381 = ark_bls12_381_ext::Bls12_381<HostHooks>;
 
-pub use self::{
-	g1::{Config as G1Config, G1Affine, G1Projective},
-	g2::{Config as G2Config, G2Affine, G2Projective},
-};
+/// G1 group configuration.
+pub type G1Config = ark_bls12_381_ext::g1::Config<HostHooks>;
+/// An element in G1 (affine).
+pub type G1Affine = ark_bls12_381_ext::g1::G1Affine<HostHooks>;
+/// An element in G1 (projective).
+pub type G1Projective = ark_bls12_381_ext::g1::G1Projective<HostHooks>;
+
+/// G2 group configuration.
+pub type G2Config = ark_bls12_381_ext::g2::Config<HostHooks>;
+/// An element in G2 (affine).
+pub type G2Affine = ark_bls12_381_ext::g2::G2Affine<HostHooks>;
+/// An element in G2 (projective).
+pub type G2Projective = ark_bls12_381_ext::g2::G2Projective<HostHooks>;
+
+/// G1 and G2 scalar field (Fr).
+pub type ScalarField = <Bls12_381 as Pairing>::ScalarField;
+
+/// An element in G1 preprocessed for pairing.
+pub type G1Prepared = <Bls12_381 as Pairing>::G1Prepared;
+/// An element in G2 preprocessed for pairing.
+pub type G2Prepared = <Bls12_381 as Pairing>::G2Prepared;
+/// Pairing target field.
+pub type TargetField = <Bls12_381 as Pairing>::TargetField;
 
 /// Curve hooks jumping into [`host_calls`] host functions.
 #[derive(Copy, Clone)]
 pub struct HostHooks;
 
-/// Configuration for *BLS12-381* curve.
-pub type Config = ark_bls12_381_ext::Config<HostHooks>;
+#[inline(always)]
+fn encode_proj_sw<T: SWCurveConfig>(val: &SWProjective<T>) -> Vec<u8> {
+	ArkScaleProjective::from(val).encode()
+}
 
-/// *BLS12-381* definition.
-///
-/// A generic *BLS12* model specialized with *BLS12-381* configuration.
-pub type Bls12_381 = ark_bls12_381_ext::Bls12_381<HostHooks>;
+#[inline(always)]
+fn decode_proj_sw<T: SWCurveConfig>(buf: &[u8]) -> Result<SWProjective<T>, ()> {
+	ArkScaleProjective::decode(&mut &buf[..]).map_err(|_| ()).map(|v| v.0)
+}
 
 impl CurveHooks for HostHooks {
-	fn bls12_381_multi_miller_loop(
-		g1: impl Iterator<Item = <Bls12_381 as Pairing>::G1Prepared>,
-		g2: impl Iterator<Item = <Bls12_381 as Pairing>::G2Prepared>,
-	) -> Result<<Bls12_381 as Pairing>::TargetField, ()> {
-		let g1 = utils::encode(g1.collect::<Vec<_>>());
-		let g2 = utils::encode(g2.collect::<Vec<_>>());
-		let res = host_calls::bls12_381_multi_miller_loop(g1, g2).unwrap_or_default();
-		utils::decode(res)
+	fn multi_miller_loop(
+		g1: impl Iterator<Item = G1Prepared>,
+		g2: impl Iterator<Item = G2Prepared>,
+	) -> TargetField {
+		let res = host_calls::bls12_381_multi_miller_loop(
+			utils::encode_iter(g1),
+			utils::encode_iter(g2),
+		)
+		.expect(FAIL_MSG);
+		utils::decode::<TargetField>(&res).expect(FAIL_MSG)
 	}
 
-	fn bls12_381_final_exponentiation(
-		target: <Bls12_381 as Pairing>::TargetField,
-	) -> Result<<Bls12_381 as Pairing>::TargetField, ()> {
-		let target = utils::encode(target);
-		let res = host_calls::bls12_381_final_exponentiation(target).unwrap_or_default();
-		utils::decode(res)
+	fn final_exponentiation(target: TargetField) -> TargetField {
+		let res =
+			host_calls::bls12_381_final_exponentiation(utils::encode(target)).expect(FAIL_MSG);
+		utils::decode::<TargetField>(&res).expect(FAIL_MSG)
 	}
 
-	fn bls12_381_msm_g1(
-		bases: &[G1Affine],
-		scalars: &[<G1Config as CurveConfig>::ScalarField],
-	) -> Result<G1Projective, ()> {
-		let bases = utils::encode(bases);
-		let scalars = utils::encode(scalars);
-		let res = host_calls::bls12_381_msm_g1(bases, scalars).unwrap_or_default();
-		utils::decode_proj_sw(res)
+	fn msm_g1(bases: &[G1Affine], scalars: &[ScalarField]) -> G1Projective {
+		let res = host_calls::bls12_381_msm_g1(utils::encode(bases), utils::encode(scalars))
+			.expect(FAIL_MSG);
+		decode_proj_sw(&res).expect(FAIL_MSG)
 	}
 
-	fn bls12_381_msm_g2(
-		bases: &[G2Affine],
-		scalars: &[<G2Config as CurveConfig>::ScalarField],
-	) -> Result<G2Projective, ()> {
-		let bases = utils::encode(bases);
-		let scalars = utils::encode(scalars);
-		let res = host_calls::bls12_381_msm_g2(bases, scalars).unwrap_or_default();
-		utils::decode_proj_sw(res)
+	fn msm_g2(bases: &[G2Affine], scalars: &[ScalarField]) -> G2Projective {
+		let res = host_calls::bls12_381_msm_g2(utils::encode(bases), utils::encode(scalars))
+			.expect(FAIL_MSG);
+		decode_proj_sw(&res).expect(FAIL_MSG)
 	}
 
-	fn bls12_381_mul_projective_g1(
-		base: &G1Projective,
-		scalar: &[u64],
-	) -> Result<G1Projective, ()> {
-		let base = utils::encode_proj_sw(base);
-		let scalar = utils::encode(scalar);
-		let res = host_calls::bls12_381_mul_projective_g1(base, scalar).unwrap_or_default();
-		utils::decode_proj_sw(res)
+	fn mul_projective_g1(base: &G1Projective, scalar: &[u64]) -> G1Projective {
+		let res = host_calls::bls12_381_mul_projective_g1(
+			encode_proj_sw(base),
+			utils::encode(scalar),
+		)
+		.expect(FAIL_MSG);
+		decode_proj_sw(&res).expect(FAIL_MSG)
 	}
 
-	fn bls12_381_mul_projective_g2(
-		base: &G2Projective,
-		scalar: &[u64],
-	) -> Result<G2Projective, ()> {
-		let base = utils::encode_proj_sw(base);
-		let scalar = utils::encode(scalar);
-		let res = host_calls::bls12_381_mul_projective_g2(base, scalar).unwrap_or_default();
-		utils::decode_proj_sw(res)
+	fn mul_projective_g2(base: &G2Projective, scalar: &[u64]) -> G2Projective {
+		let res = host_calls::bls12_381_mul_projective_g2(
+			encode_proj_sw(base),
+			utils::encode(scalar),
+		)
+		.expect(FAIL_MSG);
+		decode_proj_sw(&res).expect(FAIL_MSG)
 	}
 }
 
 /// Interfaces for working with *Arkworks* *BLS12-381* elliptic curve related types
 /// from within the runtime.
 ///
-/// All types are (de-)serialized through the wrapper types from the `ark-scale` trait,
+/// Preserves the `polkadot-stable2506-2` `version_1` host-function ABI so the upgraded
+/// runtime WASM remains 100% compatible with deployed `origin/main` nodes (zero node-upgrade
+/// requirement) and new nodes can still execute historical blocks.
+///
+/// All types are (de-)serialized through the wrapper types from `ark-scale`,
 /// with `ark_scale::{ArkScale, ArkScaleProjective}`.
 ///
 /// `ArkScale`'s `Usage` generic parameter is expected to be set to "not-validated"
@@ -148,20 +152,28 @@ pub trait HostCalls {
 		a: PassFatPointerAndRead<Vec<u8>>,
 		b: PassFatPointerAndRead<Vec<u8>>,
 	) -> AllocateAndReturnByCodec<Result<Vec<u8>, ()>> {
-		utils::multi_miller_loop::<ark_bls12_381::Bls12_381>(a, b)
+		let g1 = utils::decode::<Vec<ark_bls12_381::G1Affine>>(&a).map_err(|_| ())?;
+		let g2 = utils::decode::<Vec<ark_bls12_381::G2Affine>>(&b).map_err(|_| ())?;
+		let res = ark_bls12_381::Bls12_381::multi_miller_loop(g1, g2);
+		Ok(utils::encode(res.0))
 	}
 
 	/// Pairing final exponentiation for *BLS12-381*.
 	///
-	/// - Receives encoded: `ArkScale<<Bls12_377::TargetField>`.
-	/// - Returns encoded: `ArkScale<<Bls12_377::TargetField>`
+	/// - Receives encoded: `ArkScale<Bls12_381::TargetField>`.
+	/// - Returns encoded: `ArkScale<Bls12_381::TargetField>`.
 	fn bls12_381_final_exponentiation(
 		f: PassFatPointerAndRead<Vec<u8>>,
 	) -> AllocateAndReturnByCodec<Result<Vec<u8>, ()>> {
-		utils::final_exponentiation::<ark_bls12_381::Bls12_381>(f)
+		let target =
+			utils::decode::<<ark_bls12_381::Bls12_381 as Pairing>::TargetField>(&f)
+				.map_err(|_| ())?;
+		let res = ark_bls12_381::Bls12_381::final_exponentiation(MillerLoopOutput(target))
+			.ok_or(())?;
+		Ok(utils::encode(res.0))
 	}
 
-	/// Multi scalar multiplication on *G1* for *BLS12-381*
+	/// Multi scalar multiplication on *G1* for *BLS12-381*.
 	///
 	/// - Receives encoded:
 	///   - `bases`: `ArkScale<Vec<G1Affine>>`.
@@ -171,20 +183,36 @@ pub trait HostCalls {
 		bases: PassFatPointerAndRead<Vec<u8>>,
 		scalars: PassFatPointerAndRead<Vec<u8>>,
 	) -> AllocateAndReturnByCodec<Result<Vec<u8>, ()>> {
-		utils::msm_sw::<ark_bls12_381::g1::Config>(bases, scalars)
+		let bases =
+			utils::decode::<Vec<SWAffine<ark_bls12_381::g1::Config>>>(&bases).map_err(|_| ())?;
+		let scalars =
+			utils::decode::<Vec<ark_bls12_381::Fr>>(&scalars).map_err(|_| ())?;
+		let res = <SWProjective<ark_bls12_381::g1::Config> as VariableBaseMSM>::msm(
+			&bases, &scalars,
+		)
+		.map_err(|_| ())?;
+		Ok(encode_proj_sw(&res))
 	}
 
-	/// Multi scalar multiplication on *G2* for *BLS12-381*
+	/// Multi scalar multiplication on *G2* for *BLS12-381*.
 	///
 	/// - Receives encoded:
 	///   - `bases`: `ArkScale<Vec<G2Affine>>`.
 	///   - `scalars`: `ArkScale<Vec<G2Config::ScalarField>>`.
-	/// - Returns encoded: `ArkScaleProjective<G2Projective>`.
+	/// - Returns encoded: `ArkScaleProjective<ark_bls12_381::G2Projective>`.
 	fn bls12_381_msm_g2(
 		bases: PassFatPointerAndRead<Vec<u8>>,
 		scalars: PassFatPointerAndRead<Vec<u8>>,
 	) -> AllocateAndReturnByCodec<Result<Vec<u8>, ()>> {
-		utils::msm_sw::<ark_bls12_381::g2::Config>(bases, scalars)
+		let bases =
+			utils::decode::<Vec<SWAffine<ark_bls12_381::g2::Config>>>(&bases).map_err(|_| ())?;
+		let scalars =
+			utils::decode::<Vec<ark_bls12_381::Fr>>(&scalars).map_err(|_| ())?;
+		let res = <SWProjective<ark_bls12_381::g2::Config> as VariableBaseMSM>::msm(
+			&bases, &scalars,
+		)
+		.map_err(|_| ())?;
+		Ok(encode_proj_sw(&res))
 	}
 
 	/// Projective multiplication on *G1* for *BLS12-381*.
@@ -197,10 +225,13 @@ pub trait HostCalls {
 		base: PassFatPointerAndRead<Vec<u8>>,
 		scalar: PassFatPointerAndRead<Vec<u8>>,
 	) -> AllocateAndReturnByCodec<Result<Vec<u8>, ()>> {
-		utils::mul_projective_sw::<ark_bls12_381::g1::Config>(base, scalar)
+		let base = decode_proj_sw::<ark_bls12_381::g1::Config>(&base)?;
+		let scalar = utils::decode::<Vec<u64>>(&scalar).map_err(|_| ())?;
+		let res = <ark_bls12_381::g1::Config as SWCurveConfig>::mul_projective(&base, &scalar);
+		Ok(encode_proj_sw(&res))
 	}
 
-	/// Projective multiplication on *G2* for *BLS12-381*
+	/// Projective multiplication on *G2* for *BLS12-381*.
 	///
 	/// - Receives encoded:
 	///   - `base`: `ArkScaleProjective<G2Projective>`.
@@ -210,6 +241,40 @@ pub trait HostCalls {
 		base: PassFatPointerAndRead<Vec<u8>>,
 		scalar: PassFatPointerAndRead<Vec<u8>>,
 	) -> AllocateAndReturnByCodec<Result<Vec<u8>, ()>> {
-		utils::mul_projective_sw::<ark_bls12_381::g2::Config>(base, scalar)
+		let base = decode_proj_sw::<ark_bls12_381::g2::Config>(&base)?;
+		let scalar = utils::decode::<Vec<u64>>(&scalar).map_err(|_| ())?;
+		let res = <ark_bls12_381::g2::Config as SWCurveConfig>::mul_projective(&base, &scalar);
+		Ok(encode_proj_sw(&res))
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::utils::testing::*;
+
+	#[test]
+	fn mul_g1_works() {
+		mul_test::<G1Affine, ark_bls12_381::G1Affine>();
+	}
+
+	#[test]
+	fn msm_g1_works() {
+		msm_test::<G1Affine, ark_bls12_381::G1Affine>();
+	}
+
+	#[test]
+	fn mul_g2_works() {
+		mul_test::<G2Affine, ark_bls12_381::G2Affine>();
+	}
+
+	#[test]
+	fn msm_g2_works() {
+		msm_test::<G2Affine, ark_bls12_381::G2Affine>();
+	}
+
+	#[test]
+	fn pairing_works() {
+		pairing_test::<Bls12_381, ark_bls12_381::Bls12_381>();
 	}
 }

@@ -1,7 +1,7 @@
 [package]
 name = "parachain-template-node"
 description = "A parachain node template built with Substrate and Cumulus, part of Polkadot Sdk."
-version = "0.1.0"
+version = "0.0.0"
 license = "Unlicense"
 authors.workspace = true
 homepage.workspace = true
@@ -10,20 +10,27 @@ edition.workspace = true
 publish = false
 build = "build.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 clap = { features = ["derive"], workspace = true }
+codec = { workspace = true, default-features = true }
 color-print = { workspace = true }
 docify = { workspace = true }
 futures = { workspace = true }
 jsonrpsee = { features = ["server"], workspace = true }
 log = { workspace = true, default-features = true }
-parachain-template-runtime.workspace = true
-polkadot-sdk = { workspace = true, features = ["node"] }
-prometheus-endpoint.default-features = true
-prometheus-endpoint.workspace = true
 serde = { features = ["derive"], workspace = true, default-features = true }
 stc-shield.default-features = true
 stc-shield.workspace = true
+
+polkadot-sdk = { workspace = true, features = ["node", "polkadot-primitives"] }
+
+parachain-template-runtime = { workspace = true }
+
+# Substrate
+prometheus-endpoint = { workspace = true, default-features = true }
 
 [build-dependencies]
 polkadot-sdk = { workspace = true, features = ["substrate-build-script-utils"] }
@@ -38,8 +45,4 @@ std = [
 runtime-benchmarks = [
 	"parachain-template-runtime/runtime-benchmarks",
 	"polkadot-sdk/runtime-benchmarks",
-]
-try-runtime = [
-	"parachain-template-runtime/try-runtime",
-	"polkadot-sdk/try-runtime",
 ]

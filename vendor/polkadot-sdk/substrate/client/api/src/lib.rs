@@ -26,12 +26,14 @@ pub mod execution_extensions;
 pub mod in_mem;
 pub mod leaves;
 pub mod notifications;
+pub mod partial_state;
 pub mod proof_provider;
 
 pub use backend::*;
 pub use call_executor::*;
 pub use client::*;
 pub use notifications::*;
+pub use partial_state::{PartialStateImport, PartialStateStore};
 pub use proof_provider::*;
 pub use sp_blockchain as blockchain;
 pub use sp_blockchain::HeaderBackend;
@@ -65,17 +67,17 @@ pub mod utils {
 	{
 		move |base, hash| {
 			if base == hash {
-				return Ok(false)
+				return Ok(false);
 			}
 
 			let mut hash = hash;
 			if let Some((current_hash, current_parent_hash)) = &current {
 				if base == current_hash {
-					return Ok(false)
+					return Ok(false);
 				}
 				if hash == current_hash {
 					if base == current_parent_hash {
-						return Ok(true)
+						return Ok(true);
 					} else {
 						hash = current_parent_hash;
 					}

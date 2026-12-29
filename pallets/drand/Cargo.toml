@@ -34,9 +34,12 @@ ark-bls12-381 = { workspace = true, features = ["curve"] }
 ark-serialize = { workspace = true, features = ["derive"] }
 ark-ff.workspace = true
 ark-ec.workspace = true
+ark-ec-06 = { package = "ark-ec", version = "0.6.0", default-features = false }
 ark-std.workspace = true
+ark-std-06 = { package = "ark-std", version = "0.6.0", default-features = false }
 ark-crypto-primitives = { workspace = true, features = ["r1cs", "snark"] }
 ark-scale = { workspace = true, features = ["hazmat"] }
+ark-scale-014 = { package = "ark-scale", version = "0.0.14", default-features = false, features = ["hazmat"] }
 w3f-bls.workspace = true
 sp-keyring.workspace = true
 subtensor-macros.workspace = true
@@ -70,9 +73,12 @@ std = [
 	"ark-serialize/std",
 	"ark-ff/std",
 	"ark-ec/std",
+	"ark-ec-06/std",
 	"ark-std/std",
+	"ark-std-06/std",
 	"ark-crypto-primitives/std",
 	"ark-scale/std",
+	"ark-scale-014/std",
 	"w3f-bls/std",
 	"tle/std",
 	"subtensor-runtime-common/std",

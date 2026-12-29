@@ -41,8 +41,9 @@ pub enum AssetTypes {
 impl From<&Asset> for AssetTypes {
 	fn from(asset: &Asset) -> Self {
 		match asset {
-			Asset { id: AssetId(Location { parents: 0, interior: Here }), .. } =>
-				AssetTypes::Balances,
+			Asset { id: AssetId(Location { parents: 0, interior: Here }), .. } => {
+				AssetTypes::Balances
+			},
 			_ => AssetTypes::Unknown,
 		}
 	}
@@ -50,6 +51,10 @@ impl From<&Asset> for AssetTypes {
 
 trait WeighAssets {
 	fn weigh_assets(&self, balances_weight: Weight) -> Weight;
+
+	fn weigh_assets_with_base(&self, base: Weight, per_asset: Weight) -> Weight {
+		base.saturating_add(self.weigh_assets(per_asset))
+	}
 }
 
 // Westend only knows about one asset, the balances pallet.
@@ -70,8 +75,9 @@ impl WeighAssets for AssetFilter {
 			// We don't support any NFTs on Westend, so these two variants will always match
 			// only 1 kind of fungible asset.
 			Self::Wild(AllOf { .. } | AllOfCounted { .. }) => balances_weight,
-			Self::Wild(AllCounted(count)) =>
-				balances_weight.saturating_mul(MAX_ASSETS.min(*count as u64)),
+			Self::Wild(AllCounted(count)) => {
+				balances_weight.saturating_mul(MAX_ASSETS.min(*count as u64))
+			},
 			Self::Wild(All) => balances_weight.saturating_mul(MAX_ASSETS),
 		}
 	}
@@ -113,7 +119,10 @@ impl<RuntimeCall> XcmWeightInfo<RuntimeCall> for WestendXcmWeight<RuntimeCall> {
 		assets.weigh_assets(XcmBalancesWeight::<Runtime>::transfer_asset())
 	}
 	fn transfer_reserve_asset(assets: &Assets, _dest: &Location, _xcm: &Xcm<()>) -> Weight {
-		assets.weigh_assets(XcmBalancesWeight::<Runtime>::transfer_reserve_asset())
+		assets.weigh_assets_with_base(
+			XcmBalancesWeight::<Runtime>::transfer_reserve_asset(),
+			XcmBalancesWeight::<Runtime>::transfer_asset(),
+		)
 	}
 	fn transact(
 		_origin_kind: &OriginKind,
@@ -152,7 +161,10 @@ impl<RuntimeCall> XcmWeightInfo<RuntimeCall> for WestendXcmWeight<RuntimeCall> {
 		assets.weigh_assets(XcmBalancesWeight::<Runtime>::deposit_asset())
 	}
 	fn deposit_reserve_asset(assets: &AssetFilter, _dest: &Location, _xcm: &Xcm<()>) -> Weight {
-		assets.weigh_assets(XcmBalancesWeight::<Runtime>::deposit_reserve_asset())
+		assets.weigh_assets_with_base(
+			XcmBalancesWeight::<Runtime>::deposit_reserve_asset(),
+			XcmBalancesWeight::<Runtime>::transfer_asset(),
+		)
 	}
 	fn exchange_asset(_give: &AssetFilter, _receive: &Assets, _maximal: &bool) -> Weight {
 		// Westend does not currently support exchange asset operations
@@ -163,10 +175,16 @@ impl<RuntimeCall> XcmWeightInfo<RuntimeCall> for WestendXcmWeight<RuntimeCall> {
 		_reserve: &Location,
 		_xcm: &Xcm<()>,
 	) -> Weight {
-		assets.weigh_assets(XcmBalancesWeight::<Runtime>::initiate_reserve_withdraw())
+		assets.weigh_assets_with_base(
+			XcmBalancesWeight::<Runtime>::initiate_reserve_withdraw(),
+			XcmBalancesWeight::<Runtime>::transfer_asset(),
+		)
 	}
 	fn initiate_teleport(assets: &AssetFilter, _dest: &Location, _xcm: &Xcm<()>) -> Weight {
-		assets.weigh_assets(XcmBalancesWeight::<Runtime>::initiate_teleport())
+		assets.weigh_assets_with_base(
+			XcmBalancesWeight::<Runtime>::initiate_teleport(),
+			XcmBalancesWeight::<Runtime>::transfer_asset(),
+		)
 	}
 	fn initiate_transfer(
 		_dest: &Location,
@@ -175,17 +193,13 @@ impl<RuntimeCall> XcmWeightInfo<RuntimeCall> for WestendXcmWeight<RuntimeCall> {
 		assets: &BoundedVec<AssetTransferFilter, MaxAssetTransferFilters>,
 		_xcm: &Xcm<()>,
 	) -> Weight {
-		let base_weight = XcmBalancesWeight::<Runtime>::initiate_transfer();
-		let mut weight = if let Some(remote_fees) = remote_fees {
-			let fees = remote_fees.inner();
-			fees.weigh_assets(base_weight)
-		} else {
-			base_weight
-		};
+		let per_asset = XcmBalancesWeight::<Runtime>::transfer_asset();
+		let mut weight = XcmBalancesWeight::<Runtime>::initiate_transfer();
+		if let Some(remote_fees) = remote_fees {
+			weight = weight.saturating_add(remote_fees.inner().weigh_assets(per_asset));
+		}
 		for asset_filter in assets {
-			let assets = asset_filter.inner();
-			let extra = assets.weigh_assets(XcmBalancesWeight::<Runtime>::initiate_transfer());
-			weight = weight.saturating_add(extra);
+			weight = weight.saturating_add(asset_filter.inner().weigh_assets(per_asset));
 		}
 		weight
 	}
@@ -221,8 +235,8 @@ impl<RuntimeCall> XcmWeightInfo<RuntimeCall> for WestendXcmWeight<RuntimeCall> {
 		}
 		weight
 	}
-	fn claim_asset(_assets: &Assets, _ticket: &Location) -> Weight {
-		XcmGeneric::<Runtime>::claim_asset()
+	fn claim_asset(assets: &Assets, _ticket: &Location) -> Weight {
+		assets.weigh_assets(XcmGeneric::<Runtime>::claim_asset())
 	}
 	fn trap(_code: &u64) -> Weight {
 		XcmGeneric::<Runtime>::trap()

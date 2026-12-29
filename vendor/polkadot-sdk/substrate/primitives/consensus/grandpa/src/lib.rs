@@ -36,7 +36,7 @@ use scale_info::TypeInfo;
 use sp_keystore::KeystorePtr;
 use sp_runtime::{
 	traits::{Header as HeaderT, NumberFor},
-	ConsensusEngineId, OpaqueValue, RuntimeDebug,
+	ConsensusEngineId, Debug, OpaqueValue,
 };
 
 /// The log target to be used by client code.
@@ -82,7 +82,7 @@ pub type AuthorityId = PqAuthorityId;
 /// them as `[0xff, 0xff, 0x00] || raw64` (67 bytes) so decoding never depends on
 /// stream remaining length inside composite structures. PQ signatures use
 /// `[0xff, 0xff, scheme_id]` (`1..=4`) followed by the fixed-length raw signature.
-#[derive(Clone, PartialEq, Eq, RuntimeDebug, TypeInfo)]
+#[derive(Clone, PartialEq, Eq, Debug, TypeInfo)]
 #[scale_info(skip_type_params(app))]
 pub enum AuthoritySignature {
 	/// Legacy Ed25519 signature (set IDs below the activation point).
@@ -336,7 +336,7 @@ pub struct GrandpaJustification<Header: HeaderT> {
 }
 
 /// A scheduled change of authority set.
-#[derive(Clone, Eq, PartialEq, Encode, Decode, RuntimeDebug, TypeInfo)]
+#[derive(Clone, Eq, PartialEq, Encode, Decode, Debug, TypeInfo)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct ScheduledChange<N> {
 	/// The new authorities after the change, along with their respective weights.
@@ -346,7 +346,7 @@ pub struct ScheduledChange<N> {
 }
 
 /// An consensus log item for GRANDPA.
-#[derive(Decode, Encode, PartialEq, Eq, Clone, RuntimeDebug)]
+#[derive(Decode, Encode, PartialEq, Eq, Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
 pub enum ConsensusLog<N: Codec> {
 	/// Schedule an authority set change.
@@ -627,7 +627,8 @@ where
 				$equivocation.round_number,
 				report.set_id,
 				activation,
-			);
+			)
+			.is_valid();
 
 			let valid_second = check_message_signature_with_activation(
 				&$message($equivocation.second.0),
@@ -636,7 +637,8 @@ where
 				$equivocation.round_number,
 				report.set_id,
 				activation,
-			);
+			)
+			.is_valid();
 
 			return valid_first && valid_second
 		};
@@ -672,6 +674,27 @@ pub fn localized_payload_with_buffer<E: Encode>(
 	(message, round, set_id).encode_to(buf)
 }
 
+/// Result of checking a message signature.
+#[derive(Clone, Encode, Decode, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(Debug))]
+pub enum SignatureResult {
+	/// Valid signature.
+	Valid,
+
+	/// Invalid signature.
+	Invalid,
+
+	/// Valid signature, but the message was signed in the previous set.
+	OutdatedSet,
+}
+
+impl SignatureResult {
+	/// Returns `true` if the signature is valid.
+	pub fn is_valid(&self) -> bool {
+		matches!(self, SignatureResult::Valid)
+	}
+}
+
 /// Check a message signature by encoding the message as a localized payload and
 /// verifying the provided signature using the expected authority id.
 pub fn check_message_signature<H, N>(
@@ -680,7 +703,7 @@ pub fn check_message_signature<H, N>(
 	signature: &AuthoritySignature,
 	round: RoundNumber,
 	set_id: SetId,
-) -> bool
+) -> SignatureResult
 where
 	H: Encode,
 	N: Encode,
@@ -699,7 +722,7 @@ pub fn check_message_signature_with_buffer<H, N>(
 	round: RoundNumber,
 	set_id: SetId,
 	buf: &mut Vec<u8>,
-) -> bool
+) -> SignatureResult
 where
 	H: Encode,
 	N: Encode,
@@ -717,7 +740,7 @@ pub fn check_message_signature_with_activation<H, N>(
 	round: RoundNumber,
 	set_id: SetId,
 	activation: Option<SetId>,
-) -> bool
+) -> SignatureResult
 where
 	H: Encode,
 	N: Encode,
@@ -742,7 +765,7 @@ pub fn check_message_signature_with_activation_and_buffer<H, N>(
 	set_id: SetId,
 	activation: Option<SetId>,
 	buf: &mut Vec<u8>,
-) -> bool
+) -> SignatureResult
 where
 	H: Encode,
 	N: Encode,
@@ -752,15 +775,34 @@ where
 	// Membership and voting weight come from the voter set. In a mixed set,
 	// an authorized legacy voter continues using its ordinary Ed25519 key.
 	let signer_activation = if id.legacy_bytes().is_some() { None } else { activation };
-	let valid = verify_signature(buf, id, signature, set_id, signer_activation);
-
-	if !valid {
-		let log_target = if cfg!(feature = "std") { CLIENT_LOG_TARGET } else { RUNTIME_LOG_TARGET };
-
-		log::debug!(target: log_target, "Bad signature on message from {:?}", id);
+	if verify_signature(buf, id, signature, set_id, signer_activation) {
+		return SignatureResult::Valid;
 	}
 
-	valid
+	let log_target = if cfg!(feature = "std") { CLIENT_LOG_TARGET } else { RUNTIME_LOG_TARGET };
+	log::debug!(
+		target: log_target,
+		"Bad signature on message from id={id:?} round={round:?} set_id={set_id:?}",
+	);
+
+	// Check if the signature is valid in the previous set.
+	if set_id == 0 {
+		return SignatureResult::Invalid;
+	}
+
+	let prev_set_id = set_id - 1;
+	localized_payload_with_buffer(round, prev_set_id, message, buf);
+	let valid = verify_signature(buf, id, signature, prev_set_id, signer_activation);
+	log::debug!(
+		target: log_target,
+		"Previous set signature check for id={id:?} round={round:?} previous_set={prev_set_id:?} valid={valid:?}"
+	);
+
+	if valid {
+		SignatureResult::OutdatedSet
+	} else {
+		SignatureResult::Invalid
+	}
 }
 
 /// Localizes the message to the given set and round and signs the payload.
