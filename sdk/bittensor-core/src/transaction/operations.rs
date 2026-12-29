@@ -217,6 +217,7 @@ impl IntentCall {
                 "logo_url",
                 "additional",
             ],
+            "SubtensorModule.allow_coldkey_swap_from" => &["source_coldkey"],
             "SubtensorModule.swap_coldkey" => &["destination_coldkey"],
             "SubtensorModule.swap_coldkey_announced" => &["new_coldkey"],
             "System.remark_with_event" => &["remark"],

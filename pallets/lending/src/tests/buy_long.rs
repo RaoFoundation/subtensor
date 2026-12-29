@@ -2290,3 +2290,101 @@ fn former_owner_hotkey_with_more_than_8_lockers_settles_buy_long_lock_lazily() {
         assert_invariants();
     });
 }
+
+#[test]
+fn decayed_buy_long_lock_swap_keeps_hotkey_synced_and_fallback_deposits_before_sell() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        set_long_duration(7_200);
+        let c2 = U256::from(550);
+        let hk1 = U256::from(551);
+        let hk2 = U256::from(552);
+        fund(&c2, 10 * RAO);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(&c2, &hk1));
+        give_stake(alice(), hk1, netuid, LONG_COLLATERAL + 10_000);
+        give_stake(carol(), hk1, netuid, 10_000);
+
+        // Alice locks 100 rao (decaying) and opens BuyLong on hk1.
+        assert_ok!(SubtensorModule::lock_stake(
+            RuntimeOrigin::signed(alice()),
+            hk1,
+            netuid,
+            AlphaBalance::from(100),
+        ));
+        assert_ok!(Lending::open_buy_long(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT,
+            LONG_COLLATERAL,
+            hk1,
+            0,
+        ));
+
+        // Roll DecayingHotkeyLock(netuid, hk1) to zero and delete it via Carol.
+        step_lending(1);
+        assert_ok!(SubtensorModule::lock_stake(
+            RuntimeOrigin::signed(carol()),
+            hk1,
+            netuid,
+            AlphaBalance::from(100),
+        ));
+        step_lending(1);
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(carol()),
+            netuid,
+            true,
+        ));
+        assert!(!pallet_subtensor::DecayingHotkeyLock::<Test>::contains_key(
+            netuid, hk1
+        ));
+
+        // Single-subnet swap must still visit LockingColdkeys and move BuyLongPositions.hotkey to hk2.
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(c2),
+            hk1,
+            hk2,
+            Some(netuid),
+            false,
+        ));
+        assert_eq!(buy_long(alice(), netuid).unwrap().hotkey, hk2);
+        assert!(pallet_subtensor::StakingHotkeys::<Test>::get(alice()).contains(&hk2));
+
+        // Even if return_collateral is forced to fail at expiry (e.g. RejectStakingHotkeyGrowth +
+        // hotkey removed from StakingHotkeys), fallback sell must run AFTER lending_deposit_alpha
+        // so the payout matches the post-deposit pool and preserves pool invariant k.
+        let pos_exp = buy_long(alice(), netuid).unwrap();
+        let expiry = Lending::long_expires_at(pos_exp.opened_at);
+        run_lending_to(expiry - 1);
+        let pre_tao = pool_tao(netuid);
+        let pre_alpha = pool_alpha(netuid);
+        let lifted = buy_long(alice(), netuid).unwrap().lifted_alpha;
+        let k_before_expiry = u128::from(pre_tao) * u128::from(pre_alpha);
+        assert_ok!(SubtensorModule::set_reject_staking_hotkey_growth(
+            RuntimeOrigin::signed(alice()),
+            true,
+        ));
+        pallet_subtensor::StakingHotkeys::<Test>::mutate(alice(), |hks| {
+            hks.retain(|h| *h != hk2 && *h != long_hotkey());
+        });
+        let tao_before = balance(&alice());
+        System::reset_events();
+        run_lending_to(expiry);
+        assert!(buy_long(alice(), netuid).is_none());
+        let alpha_kept = lending_events()
+            .into_iter()
+            .find_map(|e| match e {
+                Event::BuyLongExpired { alpha_kept, .. } => Some(alpha_kept),
+                _ => None,
+            })
+            .expect("BuyLongExpired");
+        let received = balance(&alice()).saturating_sub(tao_before);
+        let sold = pool_alpha(netuid).saturating_sub(pre_alpha + lifted + alpha_kept);
+        let post_deposit_bound = (u128::from(pre_tao) * u128::from(sold)
+            / u128::from(pre_alpha + lifted + alpha_kept + sold))
+            as u64;
+        let k_after = u128::from(pool_tao(netuid)) * u128::from(pool_alpha(netuid));
+        assert!(sold > 0 && received > 0 && received <= post_deposit_bound);
+        assert!(k_after >= k_before_expiry);
+        assert_invariants();
+    });
+}

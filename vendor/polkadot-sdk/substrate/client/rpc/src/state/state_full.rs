@@ -65,6 +65,8 @@ use sp_version::RuntimeVersion;
 
 /// The maximum time allowed for an RPC call when running without unsafe RPC enabled.
 const MAXIMUM_SAFE_RPC_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum number of keys in a single `state_subscribeStorage` subscription.
+const MAX_SUBSCRIBED_STORAGE_KEYS: u32 = 1000;
 
 /// Removes repeated keys, keeping the first occurrence of each.
 fn dedup_keys(keys: Vec<StorageKey>) -> Vec<StorageKey> {
@@ -538,6 +540,19 @@ where
 		if keys.is_none() {
 			if let Err(err) = deny_unsafe.check_if_safe() {
 				spawn_subscription_task(&self.executor, pending.reject(ErrorObject::from(err)));
+				return;
+			}
+		}
+
+		if let Some(keys) = &keys {
+			if keys.len() > MAX_SUBSCRIBED_STORAGE_KEYS as usize {
+				spawn_subscription_task(
+					&self.executor,
+					pending.reject(Error::InvalidCount {
+						value: keys.len().try_into().unwrap_or(u32::MAX),
+						max: MAX_SUBSCRIBED_STORAGE_KEYS,
+					}),
+				);
 				return;
 			}
 		}

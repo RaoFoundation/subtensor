@@ -6421,3 +6421,39 @@ fn test_crv3_yuma_timelocked_commit_limit_is_configurable_per_subnet() {
         );
     });
 }
+
+#[test]
+fn crv3_admission_rejects_past_reveal_round() {
+    new_test_ext(10).execute_with(|| {
+        let netuid = NetUid::from(1);
+        add_network(netuid, 10, 0);
+        SubtensorModule::set_commit_reveal_weights_enabled(netuid, true);
+        assert_ok!(SubtensorModule::set_reveal_period(netuid, 1));
+        SubtensorModule::set_weights_set_rate_limit(netuid, 0);
+        SubtensorModule::set_stake_threshold(0);
+
+        let hk = U256::from(10);
+        register_ok_neuron(netuid, hk, U256::from(11), 0);
+        let version = SubtensorModule::get_commit_reveal_weights_version();
+
+        let base_round: u64 = 50_000;
+        pallet_drand::LastStoredRound::<Test>::put(base_round);
+        frame_support::assert_noop!(
+            SubtensorModule::do_commit_timelocked_weights(
+                RuntimeOrigin::signed(hk),
+                netuid,
+                vec![1u8; 4].try_into().unwrap(),
+                base_round - 1,
+                version,
+            ),
+            Error::<Test>::InvalidRevealRound
+        );
+        assert_ok!(SubtensorModule::do_commit_timelocked_weights(
+            RuntimeOrigin::signed(hk),
+            netuid,
+            vec![1u8; 4].try_into().unwrap(),
+            base_round + 100,
+            version,
+        ));
+    });
+}

@@ -268,9 +268,7 @@ where
 		start_key: Option<StorageKey>,
 		block: Option<Block::Hash>,
 	) -> Result<Vec<StorageKey>, Error> {
-		if count > STORAGE_KEYS_PAGED_MAX_COUNT {
-			return Err(Error::InvalidCount { value: count, max: STORAGE_KEYS_PAGED_MAX_COUNT });
-		}
+		check_count(count as usize)?;
 		self.backend
 			.storage_keys_paged(block, prefix, count, start_key)
 			.map_err(Into::into)
@@ -332,6 +330,7 @@ where
 		keys: Vec<StorageKey>,
 		at: Option<Block::Hash>,
 	) -> Result<Vec<StorageChangeSet<Block::Hash>>, Error> {
+		check_count(keys.len())?;
 		self.backend
 			.query_storage_at(keys, at, MaxResponseSize::from_extensions(ext))
 			.map_err(Into::into)
@@ -343,6 +342,7 @@ where
 		keys: Vec<StorageKey>,
 		block: Option<Block::Hash>,
 	) -> Result<ReadProof<Block::Hash>, Error> {
+		check_count(keys.len())?;
 		self.backend
 			.read_proof(block, keys, MaxResponseSize::from_extensions(ext))
 			.map_err(Into::into)
@@ -504,6 +504,7 @@ where
 		start_key: Option<StorageKey>,
 		block: Option<Block::Hash>,
 	) -> Result<Vec<StorageKey>, Error> {
+		check_count(count as usize)?;
 		self.backend
 			.storage_keys_paged(block, storage_key, prefix, count, start_key)
 			.map_err(Into::into)
@@ -525,6 +526,7 @@ where
 		keys: Vec<StorageKey>,
 		block: Option<Block::Hash>,
 	) -> Result<Vec<Option<StorageData>>, Error> {
+		check_count(keys.len())?;
 		self.backend
 			.storage_entries(block, storage_key, keys, MaxResponseSize::from_extensions(ext))
 			.map_err(Into::into)
@@ -555,10 +557,21 @@ where
 		keys: Vec<StorageKey>,
 		block: Option<Block::Hash>,
 	) -> Result<ReadProof<Block::Hash>, Error> {
+		check_count(keys.len())?;
 		self.backend
 			.read_child_proof(block, child_storage_key, keys, MaxResponseSize::from_extensions(ext))
 			.map_err(Into::into)
 	}
+}
+
+fn check_count(len: usize) -> Result<(), Error> {
+	if len > STORAGE_KEYS_PAGED_MAX_COUNT as usize {
+		return Err(Error::InvalidCount {
+			value: len.try_into().unwrap_or(u32::MAX),
+			max: STORAGE_KEYS_PAGED_MAX_COUNT,
+		})
+	}
+	Ok(())
 }
 
 fn client_err(err: sp_blockchain::Error) -> Error {

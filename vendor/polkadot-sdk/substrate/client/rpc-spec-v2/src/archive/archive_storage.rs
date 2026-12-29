@@ -222,6 +222,10 @@ where
 		let mut diff_iter = lexicographic_diff(keys_iter, previous_keys_iter);
 
 		while let Some(item) = diff_iter.next() {
+			if tx.is_closed() {
+				return Ok(())
+			}
+
 			let (operation_type, key) = match item {
 				Diff::Added(key) => (ArchiveStorageDiffOperationType::Added, key),
 				Diff::Deleted(key) => (ArchiveStorageDiffOperationType::Deleted, key),

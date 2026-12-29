@@ -55,6 +55,12 @@ where
 		newest_block: BlockNumberOrHash,
 		reward_percentiles: Option<Vec<f64>>,
 	) -> RpcResult<FeeHistory> {
+		if reward_percentiles.as_ref().is_some_and(|p| p.len() > 100) {
+			return Err(internal_err(
+				"rewardPercentiles exceeds maximum length of 100",
+			));
+		}
+
 		// The max supported range size is 1024 by spec.
 		let range_limit: u64 = 1024;
 		let block_count: u64 = u64::min(block_count, range_limit);

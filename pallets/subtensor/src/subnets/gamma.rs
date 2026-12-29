@@ -950,6 +950,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Whether `coldkey` holds a gamma balance on any subnet.
+    #[cfg(test)]
     pub(crate) fn coldkey_has_gamma_balance(coldkey: &T::AccountId) -> bool {
         Self::get_all_subnet_netuids()
             .into_iter()

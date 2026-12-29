@@ -1022,8 +1022,19 @@ fn test_contribute_fails_if_max_contributors_has_been_reached() {
                 ));
             }
 
-            // try to contribute
-            let contributor: AccountOf<Test> = U256::from(10);
+            // Existing contributor can still top up at MaxContributors.
+            assert_ok!(Crowdloan::contribute(
+                RuntimeOrigin::signed(U256::from(2)),
+                crowdloan_id,
+                amount
+            ));
+            assert_eq!(
+                pallet_crowdloan::Contributions::<Test>::get(crowdloan_id, U256::from(2)),
+                Some(40.into())
+            );
+
+            // Brand-new contributor is rejected at MaxContributors.
+            let contributor: AccountOf<Test> = U256::from(11);
             assert_err!(
                 Crowdloan::contribute(RuntimeOrigin::signed(contributor), crowdloan_id, amount),
                 pallet_crowdloan::Error::<Test>::MaxContributorsReached

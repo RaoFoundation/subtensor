@@ -998,9 +998,10 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         hotkey: &T::AccountId,
     ) -> Result<frame_support::weights::Weight, sp_runtime::DispatchError> {
-        // Ensure that hotkey is not a special account
+        // Reject system accounts unless already bound to this subnet's protocol owner (e.g. lease keys).
         ensure!(
-            Self::is_subnet_account_id(hotkey).is_none(),
+            !Self::is_system_account(hotkey)
+                || Self::coldkey_owns_hotkey(&SubnetOwner::<T>::get(netuid), hotkey),
             Error::<T>::CannotUseSystemAccount
         );
 

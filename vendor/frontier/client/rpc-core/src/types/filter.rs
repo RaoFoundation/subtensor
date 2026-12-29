@@ -159,7 +159,31 @@ pub struct Filter {
 	/// Address
 	pub address: Option<FilterAddress>,
 	/// Topics
+	#[serde(default, deserialize_with = "bounded_topics")]
 	pub topics: Option<Topic>,
+}
+
+/// `FilteredParams::flatten` expands nested topics into their cartesian product.
+fn bounded_topics<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Topic>, D::Error> {
+	let topics = Option::<Topic>::deserialize(d)?;
+	match &topics {
+		Some(VariadicValue::Single(Some(VariadicValue::Multiple(positions))))
+			if positions.len() > 4 =>
+		{
+			return Err(D::Error::custom("too many topics"));
+		}
+		Some(VariadicValue::Multiple(positions)) => {
+			let combinations = positions.iter().fold(1usize, |n, position| match position {
+				Some(VariadicValue::Multiple(list)) => n.saturating_mul(list.len().max(1)),
+				_ => n,
+			});
+			if positions.len() > 4 || combinations > VARIADIC_MULTIPLE_MAX_SIZE {
+				return Err(D::Error::custom("too many topics"));
+			}
+		}
+		_ => {}
+	}
+	Ok(topics)
 }
 
 /// Helper for Filter matching.
@@ -289,6 +313,7 @@ impl FilteredParams {
 								VariadicValue::Single(s) => {
 									vec![*s]
 								}
+								VariadicValue::Multiple(s) if s.is_empty() => vec![None],
 								VariadicValue::Multiple(s) => s.clone(),
 								VariadicValue::Null => {
 									vec![None]
@@ -769,5 +794,36 @@ mod tests {
 			block_bloom(),
 			&topics_bloom
 		));
+	}
+
+	#[test]
+	fn filter_topics_deserialization_bounds_and_matching() {
+		let h = |b: u8| format!("{:?}", H256::repeat_byte(b));
+		let ok_32x32 = serde_json::json!({
+			"topics": [(0u8..32).map(h).collect::<Vec<_>>(), (32u8..64).map(h).collect::<Vec<_>>()]
+		});
+		assert!(serde_json::from_value::<Filter>(ok_32x32).is_ok());
+
+		let bad_32x33 = serde_json::json!({
+			"topics": [(0u8..32).map(h).collect::<Vec<_>>(), (32u8..65).map(h).collect::<Vec<_>>()]
+		});
+		assert!(serde_json::from_value::<Filter>(bad_32x33).is_err());
+
+		let five_nested = serde_json::json!({ "topics": [[h(1)], [h(2)], [h(3)], [h(4)], [h(5)]] });
+		assert!(serde_json::from_value::<Filter>(five_nested).is_err());
+
+		let five_flat = serde_json::json!({ "topics": [h(1), h(2), h(3), h(4), h(5)] });
+		assert!(serde_json::from_value::<Filter>(five_flat).is_err());
+
+		let (a, b, c) = (
+			H256::repeat_byte(1),
+			H256::repeat_byte(2),
+			H256::repeat_byte(3),
+		);
+		let empty_pos: Filter =
+			serde_json::from_value(serde_json::json!({ "topics": [[], h(2)] })).unwrap();
+		let empty_params = FilteredParams::new(Some(empty_pos));
+		assert!(empty_params.filter_topics(&[a, b]));
+		assert!(!empty_params.filter_topics(&[a, c]));
 	}
 }

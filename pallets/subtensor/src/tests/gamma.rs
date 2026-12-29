@@ -2133,6 +2133,10 @@ fn exits_stay_open_with_minting_off() {
         assert_ok!(withdraw(netuid, COLDKEY, HOTKEY, 3 * GAMMA));
         assert_ok!(transfer(netuid, COLDKEY, 66, GAMMA, None, None));
         assert_ok!(deposit_to(netuid, COLDKEY, HOTKEY, GAMMA));
+        assert_ok!(SubtensorModule::allow_coldkey_swap_from(
+            RuntimeOrigin::signed(U256::from(66)),
+            Some(U256::from(COLDKEY)),
+        ));
         assert_ok!(SubtensorModule::do_swap_coldkey(
             &U256::from(COLDKEY),
             &U256::from(66)

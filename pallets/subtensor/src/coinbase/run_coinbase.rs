@@ -1307,10 +1307,16 @@ impl<T: Config> Pallet<T> {
         blocks_since >= tempo as u64
     }
 
+    pub(crate) fn blocks_until_step_safety_net(netuid: NetUid, tempo: u16) -> u64 {
+        u64::from(tempo)
+            .saturating_add(1)
+            .saturating_sub(BlocksSinceLastStep::<T>::get(netuid))
+    }
+
     /// Returns the number of blocks remaining before the next automatic epoch under the
-    /// stateful scheduler (period `tempo`, anchored on `LastEpochBlock`). Does NOT account for:
+    /// stateful scheduler (minimum of the `LastEpochBlock + tempo` anchor and the
+    /// `BlocksSinceLastStep > tempo` safety net). Does NOT account for:
     ///     - `PendingEpochAt` (owner-triggered manual fire — could happen sooner),
-    ///     - `BlocksSinceLastStep > tempo` safety-net,
     ///     - per-block-cap defer (could push the actual fire one or more blocks later)
     /// Used by the admin-freeze-window predicate and external tooling. Returns `u64::MAX` when
     /// `tempo == 0` (legacy defensive short-circuit).
@@ -1319,9 +1325,12 @@ impl<T: Config> Pallet<T> {
             return u64::MAX;
         }
         let last = LastEpochBlock::<T>::get(netuid);
-        // Period is `tempo`: next firing at `last + tempo`.
-        let next_auto = last.saturating_add(tempo as u64);
-        next_auto.saturating_sub(block_number)
+        // Period is `tempo`: next firing at `last + tempo`, or earlier via the
+        // `BlocksSinceLastStep > tempo` safety net (`tempo + 1 - BlocksSinceLastStep`).
+        let by_anchor = last
+            .saturating_add(u64::from(tempo))
+            .saturating_sub(block_number);
+        by_anchor.min(Self::blocks_until_step_safety_net(netuid, tempo))
     }
 
     /// Returns the absolute block number at which the next epoch is expected to fire for the

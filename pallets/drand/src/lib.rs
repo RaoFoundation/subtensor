@@ -312,16 +312,21 @@ pub mod pallet {
         /// By default unsigned transactions are disallowed, but implementing the validator
         /// here we make sure that some particular calls (the ones produced by offchain worker)
         /// are being whitelisted and marked as valid.
-        fn validate_unsigned(_source: TransactionSource, call: &Self::Call) -> TransactionValidity {
-            // Only `write_pulse` is produced by the offchain worker. `set_beacon_config`
-            // is root-only, so an unsigned copy can never dispatch; admitting it here
-            // would let anyone fill the pool and blocks with fee-less, high-priority
-            // transactions that always fail.
+        fn validate_unsigned(source: TransactionSource, call: &Self::Call) -> TransactionValidity {
+            // Only `write_pulse` is produced by the local offchain worker and validated
+            // again during block import. External submissions must not enter the pool
+            // where forged rounds would squat `("drand", r)` tags at top priority.
             match call {
                 Call::write_pulse {
                     pulses_payload: payload,
                     signature,
                 } => {
+                    if !matches!(
+                        source,
+                        TransactionSource::Local | TransactionSource::InBlock
+                    ) {
+                        return InvalidTransaction::BadSigner.into();
+                    }
                     let signature = signature.as_ref().ok_or(InvalidTransaction::BadSigner)?;
                     let rounds: Vec<RoundNumber> = payload.pulses.iter().map(|p| p.round).collect();
                     Self::validate_signature_and_parameters(

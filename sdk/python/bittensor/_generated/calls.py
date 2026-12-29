@@ -247,6 +247,11 @@ class SubtensorModule:
         return Call('SubtensorModule', 'add_stake_limit', {'hotkey': hotkey, 'netuid': netuid, 'amount_staked': amount_staked, 'limit_price': limit_price, 'allow_partial': allow_partial})
 
     @staticmethod
+    def allow_coldkey_swap_from(source_coldkey: 'Any') -> Call:
+        'Grants or revokes one-shot permission for `source_coldkey` to merge into the caller via `swap_coldkey`. Required only when the destination already exists on chain; fresh unused destinations still accept `swap_coldkey` in a single call.'
+        return Call('SubtensorModule', 'allow_coldkey_swap_from', {'source_coldkey': source_coldkey})
+
+    @staticmethod
     def announce_coldkey_swap(new_coldkey_hash: 'H256') -> Call:
         'Announced coldkey swaps are closed to new announcements.  # Note This function is deprecated; please migrate to `swap_coldkey`. Announcements made before it closed can still be executed, disputed or cleared.'
         return Call('SubtensorModule', 'announce_coldkey_swap', {'new_coldkey_hash': new_coldkey_hash})

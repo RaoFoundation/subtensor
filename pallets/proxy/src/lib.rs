@@ -1403,9 +1403,12 @@ impl<T: Config> Pallet<T> {
                 {
                     false
                 }
-                // Proxy call cannot remove all proxies or kill pure proxies unless it has full
-                // permissions.
+                // Proxy call cannot remove all proxies, spawn pure proxies (which reserve
+                // deposit from the real account and can lock funds under restricted grants),
+                // or kill pure proxies unless it has full permissions.
                 Some(Call::remove_proxies { .. })
+                | Some(Call::create_pure { .. })
+                | Some(Call::create_safe_pure { .. })
                 | Some(Call::kill_pure { .. })
                 | Some(Call::kill_safe_pure { .. })
                     if def.proxy_type != T::ProxyType::default() =>

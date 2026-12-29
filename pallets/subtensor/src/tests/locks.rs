@@ -4175,6 +4175,7 @@ fn test_coldkey_swap_swaps_lock() {
             RuntimeOrigin::signed(new_coldkey),
             false,
         ));
+        allow_coldkey_swap(new_coldkey, old_coldkey);
 
         // Perform coldkey swap
         assert_ok!(SubtensorModule::do_swap_coldkey(&old_coldkey, &new_coldkey));
@@ -4213,6 +4214,7 @@ fn test_coldkey_swap_lock_blocks_unstake() {
             RuntimeOrigin::signed(new_coldkey),
             false,
         ));
+        allow_coldkey_swap(new_coldkey, old_coldkey);
 
         // Swap coldkey
         assert_ok!(SubtensorModule::do_swap_coldkey(&old_coldkey, &new_coldkey));
@@ -6313,5 +6315,97 @@ fn same_block_owner_hotkey_promotion_and_demotion_is_forbidden() {
             LastOwnerHotkeyLostBlock::<Test>::get(netuid, hk_b),
             Some(11u64)
         );
+    });
+}
+
+#[test]
+fn conviction_takeover_succeeds_for_protocol_owned_lease_hotkey() {
+    new_test_ext(1).execute_with(|| {
+        let old_owner_coldkey = U256::from(701);
+        let old_owner_hotkey = U256::from(702);
+        let netuid = setup_subnet_with_stake(old_owner_coldkey, old_owner_hotkey, 100_000_000_000);
+        SubnetOwner::<Test>::insert(netuid, old_owner_coldkey);
+        SubnetOwnerHotkey::<Test>::insert(netuid, old_owner_hotkey);
+
+        let lease_coldkey = SubtensorModule::lease_coldkey(99);
+        let lease_hotkey = SubtensorModule::lease_hotkey(99);
+        assert!(SubtensorModule::is_system_account(&lease_hotkey));
+        Owner::<Test>::insert(lease_hotkey, lease_coldkey);
+        OwnedHotkeys::<Test>::insert(lease_coldkey, vec![lease_hotkey]);
+
+        let now = crate::staking::lock::ONE_YEAR + 1;
+        System::set_block_number(now);
+        NetworkRegisteredAt::<Test>::insert(netuid, 1);
+        SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(10_000u64));
+        SubnetProtocolAlpha::<Test>::insert(netuid, AlphaBalance::from(2_000u64));
+        pallet_alpha_assets::AlphaBurned::<Test>::insert(netuid, AlphaBalance::from(1_000u64));
+
+        let locked_mass = AlphaBalance::from(1_400u64);
+        Lock::<Test>::insert(
+            (lease_coldkey, netuid, lease_hotkey),
+            LockState {
+                locked_mass,
+                conviction: U64F64::from_num(1_400),
+                last_update: now,
+            },
+        );
+        HotkeyLock::<Test>::insert(
+            netuid,
+            lease_hotkey,
+            LockState {
+                locked_mass,
+                conviction: U64F64::from_num(1_400),
+                last_update: now,
+            },
+        );
+
+        // 1. Unbound system hotkey (no lease record) must not win conviction takeover.
+        SubtensorModule::change_subnet_owner_if_needed(netuid);
+        assert_eq!(SubnetOwner::<Test>::get(netuid), old_owner_coldkey);
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), old_owner_hotkey);
+
+        // 2. Terminated-but-unsettled lease (retained record without beneficiary proxy) must
+        // not reclaim ownership into a keyless lease coldkey.
+        let beneficiary = U256::from(703);
+        crate::SubnetLeases::<Test>::insert(
+            99u32,
+            crate::subnets::leasing::SubnetLease {
+                beneficiary,
+                coldkey: lease_coldkey,
+                hotkey: lease_hotkey,
+                emissions_share: sp_runtime::Percent::from_percent(30),
+                end_block: None,
+                netuid,
+                cost: TaoBalance::ZERO,
+            },
+        );
+        crate::SubnetUidToLeaseId::<Test>::insert(netuid, 99u32);
+        SubtensorModule::change_subnet_owner_if_needed(netuid);
+        assert_eq!(SubnetOwner::<Test>::get(netuid), old_owner_coldkey);
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), old_owner_hotkey);
+
+        // 3. Expired lease (end_block <= now) must not reclaim ownership even while its
+        // beneficiary proxy is still attached.
+        assert_ok!(
+            <FakeProxier as crate::ProxyInterface<U256>>::add_lease_beneficiary_proxy(
+                &lease_coldkey,
+                &beneficiary,
+            )
+        );
+        crate::SubnetLeases::<Test>::mutate(99u32, |entry| {
+            entry.as_mut().unwrap().end_block = Some(now);
+        });
+        SubtensorModule::change_subnet_owner_if_needed(netuid);
+        assert_eq!(SubnetOwner::<Test>::get(netuid), old_owner_coldkey);
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), old_owner_hotkey);
+
+        // 4. Active unexpired lease with live beneficiary proxy can reclaim ownership.
+        crate::SubnetLeases::<Test>::mutate(99u32, |entry| {
+            entry.as_mut().unwrap().end_block = Some(now + 1);
+        });
+        SubtensorModule::change_subnet_owner_if_needed(netuid);
+
+        assert_eq!(SubnetOwner::<Test>::get(netuid), lease_coldkey);
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), lease_hotkey);
     });
 }

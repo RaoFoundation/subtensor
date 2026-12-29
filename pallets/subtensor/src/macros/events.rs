@@ -1210,5 +1210,12 @@ mod events {
             /// Holder's remaining owed shares on this validator after redemption.
             remaining_shares: u64,
         },
+        /// A destination coldkey updated which source coldkey is permitted to swap into it.
+        ColdkeySwapAllowedFromSet {
+            /// Destination coldkey granting or revoking consent.
+            destination_coldkey: T::AccountId,
+            /// Permitted source coldkey, or `None` when revoked.
+            source_coldkey: Option<T::AccountId>,
+        },
     }
 }

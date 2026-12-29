@@ -16,9 +16,9 @@ use sp_runtime::traits::{AsSystemOriginSigner, Dispatchable};
 use sp_std::vec::Vec;
 use subtensor_runtime_common::{MechId, NetUid, NetUidStorageIndex};
 
+use crate::extensions::STORAGE_WORD_GAS;
 use crate::{PrecompileExt, PrecompileHandleExt};
 
-const WORD_GAS: u64 = 3;
 const MAX_BATCH_OUTER_LEN: usize = 16;
 const MAX_BATCH_INNER_LEN: usize = 4096;
 
@@ -124,7 +124,7 @@ where
                 words = words.max(elems);
             }
         }
-        handle.record_cost(words.saturating_mul(WORD_GAS))?;
+        handle.record_cost(words.saturating_mul(STORAGE_WORD_GAS))?;
         Ok(())
     }
 
@@ -992,11 +992,12 @@ where
         netuid: u16,
         uid: u16,
     ) -> EvmResult<Vec<(u16, u16)>> {
-        handle.record_db_reads::<R>(1)?;
-        Ok(pallet_subtensor::Weights::<R>::get(
-            NetUidStorageIndex::from(NetUid::from(netuid)),
+        let netuid_index = NetUidStorageIndex::from(NetUid::from(netuid));
+        handle.record_storage_read_bytes::<R>(&pallet_subtensor::Weights::<R>::hashed_key_for(
+            netuid_index,
             uid,
-        ))
+        ))?;
+        Ok(pallet_subtensor::Weights::<R>::get(netuid_index, uid))
     }
 
     #[precompile::public("getBonds(uint16,uint16)")]
@@ -1006,11 +1007,12 @@ where
         netuid: u16,
         uid: u16,
     ) -> EvmResult<Vec<(u16, u16)>> {
-        handle.record_db_reads::<R>(1)?;
-        Ok(pallet_subtensor::Bonds::<R>::get(
-            NetUidStorageIndex::from(NetUid::from(netuid)),
+        let netuid_index = NetUidStorageIndex::from(NetUid::from(netuid));
+        handle.record_storage_read_bytes::<R>(&pallet_subtensor::Bonds::<R>::hashed_key_for(
+            netuid_index,
             uid,
-        ))
+        ))?;
+        Ok(pallet_subtensor::Bonds::<R>::get(netuid_index, uid))
     }
 
     #[precompile::public("getBlockAtRegistration(uint16,uint16)")]
@@ -1169,21 +1171,22 @@ where
         handle: &mut impl PrecompileHandle,
         netuid: u16,
     ) -> EvmResult<(bool, Vec<(H256, u64, u64)>)> {
-        handle.record_db_reads::<R>(1)?;
-        Ok(
-            match pallet_subtensor::LoadedEmission::<R>::get(NetUid::from(netuid)) {
-                Some(emission) => (
-                    true,
-                    emission
-                        .into_iter()
-                        .map(|(hotkey, server, validator)| {
-                            (H256::from(hotkey.into()), server, validator)
-                        })
-                        .collect(),
-                ),
-                None => (false, Vec::new()),
-            },
-        )
+        let netuid = NetUid::from(netuid);
+        handle.record_storage_read_bytes::<R>(
+            &pallet_subtensor::LoadedEmission::<R>::hashed_key_for(netuid),
+        )?;
+        Ok(match pallet_subtensor::LoadedEmission::<R>::get(netuid) {
+            Some(emission) => (
+                true,
+                emission
+                    .into_iter()
+                    .map(|(hotkey, server, validator)| {
+                        (H256::from(hotkey.into()), server, validator)
+                    })
+                    .collect(),
+            ),
+            None => (false, Vec::new()),
+        })
     }
 
     #[precompile::public("getTransactionKeyLastBlock(bytes32,uint16,uint16)")]
@@ -1226,11 +1229,12 @@ where
         hotkey: H256,
         index: u32,
     ) -> EvmResult<(bool, H256, u64, u64)> {
-        handle.record_db_reads::<R>(1)?;
-        let commits = pallet_subtensor::WeightCommits::<R>::get(
-            NetUidStorageIndex::from(NetUid::from(netuid)),
-            R::AccountId::from(hotkey.0),
-        );
+        let netuid_index = NetUidStorageIndex::from(NetUid::from(netuid));
+        let hotkey = R::AccountId::from(hotkey.0);
+        handle.record_storage_read_bytes::<R>(
+            &pallet_subtensor::WeightCommits::<R>::hashed_key_for(netuid_index, &hotkey),
+        )?;
+        let commits = pallet_subtensor::WeightCommits::<R>::get(netuid_index, hotkey);
         Ok(commits
             .and_then(|commits| commits.get(index as usize).copied())
             .map(|(hash, epoch, block, _)| (true, hash, epoch, block))
@@ -1244,13 +1248,10 @@ where
         netuid: u16,
         hotkey: H256,
     ) -> EvmResult<u32> {
-        handle.record_db_reads::<R>(1)?;
-        Ok(pallet_subtensor::WeightCommits::<R>::get(
+        handle.read_storage_seq_len::<R>(&pallet_subtensor::WeightCommits::<R>::hashed_key_for(
             NetUidStorageIndex::from(NetUid::from(netuid)),
             R::AccountId::from(hotkey.0),
-        )
-        .map(|commits| commits.len() as u32)
-        .unwrap_or(0))
+        ))
     }
 
     #[precompile::public("getTimelockedWeightCommit(uint16,uint64,uint32)")]
@@ -1261,24 +1262,17 @@ where
         epoch: u64,
         index: u32,
     ) -> EvmResult<(bool, H256, u64, H256, u32, u64)> {
-        handle.record_db_reads::<R>(1)?;
-        let commits = pallet_subtensor::TimelockedWeightCommits::<R>::get(
-            NetUidStorageIndex::from(NetUid::from(netuid)),
-            epoch,
-        );
-        Ok(commits
-            .get(index as usize)
-            .map(|(who, block, ciphertext, round)| {
-                (
-                    true,
-                    H256::from(who.clone().into()),
-                    *block,
-                    H256::from(sp_io::hashing::keccak_256(ciphertext.as_slice())),
-                    ciphertext.len() as u32,
-                    *round,
-                )
-            })
-            .unwrap_or((false, H256::zero(), 0, H256::zero(), 0, 0)))
+        let netuid_index = NetUidStorageIndex::from(NetUid::from(netuid));
+        handle.record_storage_read_bytes::<R>(
+            &pallet_subtensor::TimelockedWeightCommits::<R>::hashed_key_for(netuid_index, epoch),
+        )?;
+        let commits = pallet_subtensor::TimelockedWeightCommits::<R>::get(netuid_index, epoch);
+        commit_view::<R>(
+            handle,
+            commits
+                .get(index as usize)
+                .map(|(who, block, ct, round)| (who, *block, ct.as_slice(), *round)),
+        )
     }
 
     #[precompile::public("getTimelockedWeightCommitCount(uint16,uint64)")]
@@ -1288,12 +1282,12 @@ where
         netuid: u16,
         epoch: u64,
     ) -> EvmResult<u32> {
-        handle.record_db_reads::<R>(1)?;
-        Ok(pallet_subtensor::TimelockedWeightCommits::<R>::get(
-            NetUidStorageIndex::from(NetUid::from(netuid)),
-            epoch,
+        handle.read_storage_seq_len::<R>(
+            &pallet_subtensor::TimelockedWeightCommits::<R>::hashed_key_for(
+                NetUidStorageIndex::from(NetUid::from(netuid)),
+                epoch,
+            ),
         )
-        .len() as u32)
     }
 
     #[precompile::public("getLegacyTimelockedWeightCommit(uint8,uint16,uint64,uint32)")]
@@ -1305,37 +1299,32 @@ where
         epoch: u64,
         index: u32,
     ) -> EvmResult<(bool, H256, u64, H256, u32, u64)> {
-        handle.record_db_reads::<R>(1)?;
         let netuid = NetUidStorageIndex::from(NetUid::from(netuid));
         match version {
-            1 => Ok(pallet_subtensor::CRV3WeightCommits::<R>::get(netuid, epoch)
-                .get(index as usize)
-                .map(|(who, ciphertext, round)| {
-                    (
-                        true,
-                        H256::from(who.clone().into()),
-                        0,
-                        H256::from(sp_io::hashing::keccak_256(ciphertext.as_slice())),
-                        ciphertext.len() as u32,
-                        *round,
-                    )
-                })
-                .unwrap_or((false, H256::zero(), 0, H256::zero(), 0, 0))),
-            2 => Ok(
-                pallet_subtensor::CRV3WeightCommitsV2::<R>::get(netuid, epoch)
-                    .get(index as usize)
-                    .map(|(who, block, ciphertext, round)| {
-                        (
-                            true,
-                            H256::from(who.clone().into()),
-                            *block,
-                            H256::from(sp_io::hashing::keccak_256(ciphertext.as_slice())),
-                            ciphertext.len() as u32,
-                            *round,
-                        )
-                    })
-                    .unwrap_or((false, H256::zero(), 0, H256::zero(), 0, 0)),
-            ),
+            1 => {
+                handle.record_storage_read_bytes::<R>(
+                    &pallet_subtensor::CRV3WeightCommits::<R>::hashed_key_for(netuid, epoch),
+                )?;
+                let commits = pallet_subtensor::CRV3WeightCommits::<R>::get(netuid, epoch);
+                commit_view::<R>(
+                    handle,
+                    commits
+                        .get(index as usize)
+                        .map(|(who, ct, round)| (who, 0, ct.as_slice(), *round)),
+                )
+            }
+            2 => {
+                handle.record_storage_read_bytes::<R>(
+                    &pallet_subtensor::CRV3WeightCommitsV2::<R>::hashed_key_for(netuid, epoch),
+                )?;
+                let commits = pallet_subtensor::CRV3WeightCommitsV2::<R>::get(netuid, epoch);
+                commit_view::<R>(
+                    handle,
+                    commits
+                        .get(index as usize)
+                        .map(|(who, block, ct, round)| (who, *block, ct.as_slice(), *round)),
+                )
+            }
             _ => Err(revert("unsupported legacy weight-commit version")),
         }
     }
@@ -1348,14 +1337,42 @@ where
         netuid: u16,
         epoch: u64,
     ) -> EvmResult<u32> {
-        handle.record_db_reads::<R>(1)?;
         let netuid = NetUidStorageIndex::from(NetUid::from(netuid));
         match version {
-            1 => Ok(pallet_subtensor::CRV3WeightCommits::<R>::get(netuid, epoch).len() as u32),
-            2 => Ok(pallet_subtensor::CRV3WeightCommitsV2::<R>::get(netuid, epoch).len() as u32),
+            1 => handle.read_storage_seq_len::<R>(
+                &pallet_subtensor::CRV3WeightCommits::<R>::hashed_key_for(netuid, epoch),
+            ),
+            2 => handle.read_storage_seq_len::<R>(
+                &pallet_subtensor::CRV3WeightCommitsV2::<R>::hashed_key_for(netuid, epoch),
+            ),
             _ => Err(revert("unsupported legacy weight-commit version")),
         }
     }
+}
+
+fn commit_view<R>(
+    handle: &mut impl PrecompileHandle,
+    entry: Option<(&R::AccountId, u64, &[u8], u64)>,
+) -> EvmResult<(bool, H256, u64, H256, u32, u64)>
+where
+    R: frame_system::Config,
+    R::AccountId: Clone + Into<[u8; 32]>,
+{
+    let Some((who, block, ciphertext, round)) = entry else {
+        return Ok((false, H256::zero(), 0, H256::zero(), 0, 0));
+    };
+    let words = u64::try_from(ciphertext.len())
+        .unwrap_or(u64::MAX)
+        .div_ceil(32);
+    handle.record_cost(30u64.saturating_add(words.saturating_mul(6)))?;
+    Ok((
+        true,
+        H256::from(who.clone().into()),
+        block,
+        H256::from(sp_io::hashing::keccak_256(ciphertext)),
+        u32::try_from(ciphertext.len()).unwrap_or(u32::MAX),
+        round,
+    ))
 }
 
 fn dispatch_neuron<R>(
@@ -2354,6 +2371,109 @@ mod tests {
                 set.prepare_test(caller, addr, input)
                     .execute_reverts(|_| true);
             }
+        });
+    }
+
+    #[test]
+    fn view_precompiles_meter_storage_bytes_and_keccak_cost() {
+        let (_guard, db_read) = crate::mock::with_db_read_gas();
+        new_test_ext().execute_with(|| {
+            let set = precompiles::<NeuronPrecompile<Runtime>>();
+            let (caller, addr) = (
+                addr_from_index(0x6239),
+                addr_from_index(NeuronPrecompile::<Runtime>::INDEX),
+            );
+            let netuid_index = NetUidStorageIndex::from(NetUid::from(TEST_NETUID_U16));
+            fn static_gas<P: fp_evm::PrecompileSet>(
+                precompile_set: &P,
+                caller: H160,
+                target: H160,
+                input: Vec<u8>,
+            ) -> u64 {
+                let mut h = MockHandle::new(
+                    target,
+                    Context {
+                        address: target,
+                        caller,
+                        apparent_value: U256::zero(),
+                    },
+                );
+                h.is_static = true;
+                h.input = input;
+                h.gas_limit = u64::MAX;
+                assert!(precompile_set.execute(&mut h).unwrap().is_ok());
+                h.gas_used
+            }
+
+            // 2,000 weight pairs = ~8 KB encoded (~750 word gas above db_read).
+            pallet_subtensor::Weights::<Runtime>::insert(
+                netuid_index,
+                0u16,
+                (0..2_000u16).map(|i| (i, 1)).collect::<Vec<_>>(),
+            );
+            let get_weights = encode_with_selector(
+                selector_u32("getWeights(uint16,uint16)"),
+                (TEST_NETUID_U16, 0u16),
+            );
+            set.prepare_test(caller, addr, get_weights.clone())
+                .with_static_call(true)
+                .with_target_gas(Some(db_read))
+                .execute_error(fp_evm::ExitError::OutOfGas);
+            assert!(static_gas(&set, caller, addr, get_weights) > db_read + 700);
+
+            // 4,096-byte timelocked commit charges storage words + KECCAK256; count reads length prefix.
+            let mut queue = sp_std::collections::vec_deque::VecDeque::new();
+            queue.push_back((
+                AccountId::from([0x11; 32]),
+                5u64,
+                vec![0xABu8; 4_096].try_into().unwrap(),
+                100u64,
+            ));
+            pallet_subtensor::TimelockedWeightCommits::<Runtime>::insert(netuid_index, 1u64, queue);
+            assert!(
+                static_gas(
+                    &set,
+                    caller,
+                    addr,
+                    encode_with_selector(
+                        selector_u32("getTimelockedWeightCommit(uint16,uint64,uint32)"),
+                        (TEST_NETUID_U16, 1u64, 0u32),
+                    ),
+                ) > db_read + 1_100
+            );
+            set.prepare_test(
+                caller,
+                addr,
+                encode_with_selector(
+                    selector_u32("getTimelockedWeightCommitCount(uint16,uint64)"),
+                    (TEST_NETUID_U16, 1u64),
+                ),
+            )
+            .with_static_call(true)
+            .execute_returns(1u32);
+
+            // Staking view getter (`getOwnedHotkeys`) also meters storage bytes.
+            let ck = AccountId::from([0x22; 32]);
+            pallet_subtensor::OwnedHotkeys::<Runtime>::insert(
+                &ck,
+                (0..100u8)
+                    .map(|i| AccountId::from([i; 32]))
+                    .collect::<Vec<_>>(),
+            );
+            let staking_set = precompiles::<crate::staking::StakingPrecompileV2<Runtime>>();
+            let staking_addr =
+                addr_from_index(crate::staking::StakingPrecompileV2::<Runtime>::INDEX);
+            assert!(
+                static_gas(
+                    &staking_set,
+                    caller,
+                    staking_addr,
+                    encode_with_selector(
+                        selector_u32("getOwnedHotkeys(bytes32)"),
+                        H256::from_slice(ck.as_ref()),
+                    ),
+                ) > db_read + 250
+            );
         });
     }
 }

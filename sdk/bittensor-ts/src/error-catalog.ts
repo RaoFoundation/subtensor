@@ -265,6 +265,7 @@ export const CHAIN_ERROR_CODES = {
   "ColdkeySwapDestinationReserved": "already_exists",
   "ColdkeySwapDestinationReservationNotFound": "not_found",
   "ColdkeySwapDestinationHasLendingPositions": "already_exists",
+  "ColdkeySwapDestinationNotAllowed": "not_authorized",
   "LendingSwapNotFilled": "insufficient_liquidity",
   "TooManyCalls": "limit_exceeded",
   "InvalidDerivedAccount": "invalid_argument",
@@ -2213,7 +2214,7 @@ export const CHAIN_ERROR_CATALOG = [
     "errorIndex": 188,
     "pallet": "SubtensorModule",
     "name": "ColdkeySwapDestinationReserved",
-    "docs": "This account is reserved as the destination of an in-flight coldkey-swap announcement, so it cannot be registered as a hotkey (and another coldkey cannot announce to it) until that announcement is executed, cleared, released by the destination, reset, or the reservation TTL expires. Prevents recovery-delay griefing after announce reveals the dest."
+    "docs": "This account is reserved as the destination of an in-flight coldkey-swap announcement or has granted coldkey-swap consent via `allow_coldkey_swap_from`, so it cannot be registered as a hotkey (and another coldkey cannot announce to it) until the announcement is executed, cleared, released by the destination, reset, its TTL expires, or consent is revoked via `allow_coldkey_swap_from(None)`."
   },
   {
     "palletIndex": 7,
@@ -2417,6 +2418,13 @@ export const CHAIN_ERROR_CATALOG = [
     "pallet": "SubtensorModule",
     "name": "SubnetOwnerRemarkTooLong",
     "docs": "The subnet owner remark exceeds the maximum allowed byte length (256 bytes)."
+  },
+  {
+    "palletIndex": 7,
+    "errorIndex": 218,
+    "pallet": "SubtensorModule",
+    "name": "ColdkeySwapDestinationNotAllowed",
+    "docs": "The destination coldkey of a coldkey swap already exists on chain and has not granted consent via `allow_coldkey_swap_from(Some(source_coldkey))`."
   },
   {
     "palletIndex": 11,

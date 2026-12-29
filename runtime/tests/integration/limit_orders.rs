@@ -3066,3 +3066,331 @@ fn amm_fees_follow_the_sealing_author_across_immediate_rotations() {
         );
     });
 }
+
+// PROTECTED_REGRESSION: protocol pallet accounts (including bt/limit and bt/lmhky) reject swap_coldkey, transfer_stake, and hotkey association so limit orders cannot be bricked; changes require explicit human approval.
+#[test]
+fn protocol_pallet_accounts_reject_coldkey_swap_and_limit_orders_stay_healthy() {
+    use node_subtensor_runtime::{
+        CrowdloanPalletId, LendingPalletId, LimitOrdersPalletHotkey, LimitOrdersPalletId,
+        SwapProtocolId,
+    };
+
+    new_test_ext().execute_with(|| {
+        let netuid = NetUid::from(1u16);
+        let alice = Sr25519Keyring::Alice;
+        let bob = Sr25519Keyring::Bob;
+        let (alice_id, bob_id, charlie_id, dave_id) = (
+            alice.to_account_id(),
+            bob.to_account_id(),
+            Sr25519Keyring::Charlie.to_account_id(),
+            Sr25519Keyring::Dave.to_account_id(),
+        );
+        setup_subnet(netuid);
+        setup_buyer_seller(netuid, &alice_id, &charlie_id, &bob_id, &dave_id);
+        add_balance_to_coldkey_account(
+            &bob_id,
+            SubtensorModule::get_key_swap_cost() + min_default_stake(),
+        );
+
+        let limit_pallet: AccountId = LimitOrdersPalletId::get().into_account_truncating();
+        let limit_hotkey: AccountId = LimitOrdersPalletHotkey::get();
+        for target in [
+            limit_pallet.clone(),
+            limit_hotkey.clone(),
+            LimitOrdersPalletId::get().into_sub_account_truncating(1u32),
+            LendingPalletId::get().into_account_truncating(),
+            CrowdloanPalletId::get().into_account_truncating(),
+            SwapProtocolId::get().into_account_truncating(),
+        ] {
+            assert!(SubtensorModule::is_system_account(&target));
+        }
+
+        for target in [limit_pallet, limit_hotkey] {
+            assert_noop!(
+                SubtensorModule::swap_coldkey(
+                    RuntimeOrigin::signed(bob_id.clone()),
+                    target.clone()
+                )
+                .map(|_| ())
+                .map_err(|e| e.error),
+                pallet_subtensor::Error::<Runtime>::CannotUseSystemAccount
+            );
+            assert_noop!(
+                SubtensorModule::transfer_stake(
+                    RuntimeOrigin::signed(bob_id.clone()),
+                    target.clone(),
+                    dave_id.clone(),
+                    netuid,
+                    netuid,
+                    min_default_stake().to_u64().into(),
+                )
+                .map(|_| ())
+                .map_err(|e| e.error),
+                pallet_subtensor::Error::<Runtime>::CannotUseSystemAccount
+            );
+            assert_noop!(
+                SubtensorModule::try_associate_hotkey(
+                    RuntimeOrigin::signed(bob_id.clone()),
+                    target.clone()
+                ),
+                pallet_subtensor::Error::<Runtime>::CannotUseSystemAccount
+            );
+            assert_noop!(
+                SubtensorModule::swap_hotkey_v2(
+                    RuntimeOrigin::signed(bob_id.clone()),
+                    dave_id.clone(),
+                    target,
+                    Some(netuid),
+                    false,
+                )
+                .map(|_| ())
+                .map_err(|e| e.error),
+                pallet_subtensor::Error::<Runtime>::CannotUseSystemAccount
+            );
+        }
+
+        // Batched sell-side limit order execution still succeeds (registering bt/lmhky internally).
+        let sell = make_signed_order(
+            bob,
+            dave_id,
+            netuid,
+            OrderType::TakeProfit,
+            min_default_stake().into(),
+            0,
+            u64::MAX,
+            Perbill::zero(),
+            charlie_id.clone(),
+        );
+        let id = order_id(&sell.order);
+        assert_ok!(LimitOrders::execute_batched_orders(
+            RuntimeOrigin::signed(charlie_id),
+            netuid,
+            make_order_batch(vec![sell]),
+        ));
+        assert_eq!(Orders::<Runtime>::get(id), Some(OrderStatus::Fulfilled));
+    });
+}
+
+#[test]
+fn allow_coldkey_swap_from_holds_through_batch_and_proxy_wrappers() {
+    use node_subtensor_runtime::{Proxy, RuntimeCall, Utility};
+    use subtensor_runtime_common::ProxyType;
+
+    new_test_ext().execute_with(|| {
+        let (source, dest, any_del, narrow_del) = (
+            Sr25519Keyring::Alice.to_account_id(),
+            Sr25519Keyring::Bob.to_account_id(),
+            Sr25519Keyring::Charlie.to_account_id(),
+            Sr25519Keyring::Dave.to_account_id(),
+        );
+        for who in [&source, &any_del, &narrow_del] {
+            fund_account(who);
+        }
+        add_balance_to_coldkey_account(&dest, TaoBalance::from(100_000_000_000_u64));
+
+        let allow = |source_coldkey| {
+            RuntimeCall::SubtensorModule(pallet_subtensor::Call::allow_coldkey_swap_from {
+                source_coldkey,
+            })
+        };
+        let consent = || pallet_subtensor::ColdkeySwapAllowedFrom::<Runtime>::get(&dest);
+
+        assert_ok!(Utility::batch_all(
+            RuntimeOrigin::signed(dest.clone()),
+            vec![allow(Some(any_del.clone())), allow(Some(source.clone()))],
+        ));
+        assert_eq!(consent(), Some(source.clone()));
+
+        for (del, pt) in [
+            (any_del.clone(), ProxyType::Any),
+            (narrow_del.clone(), ProxyType::NonTransfer),
+        ] {
+            assert_ok!(Proxy::add_proxy(
+                RuntimeOrigin::signed(dest.clone()),
+                del.into(),
+                pt,
+                0,
+            ));
+        }
+        for (del, pt, expected) in [
+            (narrow_del, ProxyType::NonTransfer, Some(source)),
+            (any_del, ProxyType::Any, None),
+        ] {
+            assert_ok!(Proxy::proxy(
+                RuntimeOrigin::signed(del),
+                dest.clone().into(),
+                Some(pt),
+                Box::new(allow(None)),
+            ));
+            assert_eq!(consent(), expected);
+        }
+    });
+}
+
+#[test]
+fn fresh_hashed_registration_and_pure_proxy_swap_without_preapproval() {
+    use node_subtensor_runtime::{Proxy, RuntimeCall, Utility};
+    use pallet_hashed_accounts::RegistrationDescriptor;
+    use subtensor_runtime_common::ProxyType;
+
+    let deny = |from: &AccountId, to: &AccountId| {
+        assert_noop!(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(from.clone()), to.clone())
+                .map(|_| ())
+                .map_err(|e| e.error),
+            pallet_subtensor::Error::<Runtime>::ColdkeySwapDestinationNotAllowed
+        );
+    };
+    let fund = |who: &AccountId| {
+        add_balance_to_coldkey_account(who, TaoBalance::from(100_000_000_000_u64));
+    };
+    let mldsa = |seed: u8| {
+        let d = subtensor_hashed::mldsa::Descriptor {
+            version: 2,
+            algorithm: 4,
+            initial_commitment: [seed; 64],
+        };
+        (
+            RegistrationDescriptor::MlDsa65(d),
+            AccountId::new(subtensor_hashed::mldsa::account_id(&d)),
+        )
+    };
+
+    new_test_ext().execute_with(|| {
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+        let controller = Sr25519Keyring::Alice.to_account_id();
+        let outsider = Sr25519Keyring::Dave.to_account_id();
+        fund(&controller);
+        fund(&outsider);
+
+        // 1. Atomic [HashedAccounts::register(dest), swap_coldkey(dest)] succeeds for blank dest.
+        let (reg1, hashed_dest) = mldsa(77);
+        assert_ok!(Utility::batch_all(
+            RuntimeOrigin::signed(controller.clone()),
+            vec![
+                RuntimeCall::HashedAccounts(pallet_hashed_accounts::Call::register {
+                    descriptor: reg1,
+                }),
+                RuntimeCall::SubtensorModule(pallet_subtensor::Call::swap_coldkey {
+                    destination_coldkey: hashed_dest.clone(),
+                }),
+            ],
+        ));
+        assert!(SubtensorModule::get_coldkey_balance(&hashed_dest) > TaoBalance::ZERO);
+        deny(&outsider, &hashed_dest);
+
+        // 2 & 3. Immediate (delay=0) and delayed (delay>0) blank pure proxies accept initial swap
+        // from their controller and reject outsiders; once funded, delayed controller cannot repeat.
+        for (who, delay) in [(Sr25519Keyring::Bob, 0u32), (Sr25519Keyring::Eve, 4u32)] {
+            let ctrl = who.to_account_id();
+            fund(&ctrl);
+            let pure = Proxy::pure_account(&ctrl, &ProxyType::Any, 0, None).unwrap();
+            assert_ok!(Proxy::create_pure(
+                RuntimeOrigin::signed(ctrl.clone()),
+                ProxyType::Any,
+                delay,
+                0,
+            ));
+            deny(&outsider, &pure);
+            assert_ok!(SubtensorModule::swap_coldkey(
+                RuntimeOrigin::signed(ctrl.clone()),
+                pure.clone(),
+            ));
+            assert!(SubtensorModule::get_coldkey_balance(&pure) > TaoBalance::ZERO);
+            if delay > 0 {
+                fund(&ctrl);
+                deny(&ctrl, &pure);
+            }
+        }
+
+        // 4. Multi-proxy blank account rejects delayed Any delegate when another proxy exists.
+        let delayed_other = Sr25519Keyring::Charlie.to_account_id();
+        fund(&delayed_other);
+        let multi = AccountId::new([0xAB; 32]);
+        pallet_subtensor_proxy::Proxies::<Runtime>::insert(
+            &multi,
+            (
+                frame_support::BoundedVec::try_from(vec![
+                    pallet_subtensor_proxy::ProxyDefinition {
+                        delegate: Sr25519Keyring::Ferdie.to_account_id(),
+                        proxy_type: ProxyType::Any,
+                        delay: 0,
+                    },
+                    pallet_subtensor_proxy::ProxyDefinition {
+                        delegate: delayed_other.clone(),
+                        proxy_type: ProxyType::Any,
+                        delay: 4,
+                    },
+                ])
+                .unwrap(),
+                TaoBalance::ZERO,
+            ),
+        );
+        deny(&delayed_other, &multi);
+
+        // 5. Blank registered hashed account accepts cross-block swap only from its sponsor
+        // (outsiders are blocked before first use), rejects once used (funded or nonce > 1),
+        // and zero-balance PQ multisig rejects swaps.
+        let (reg2, pre_reg) = mldsa(78);
+        fund(&controller);
+        assert_ok!(pallet_hashed_accounts::Pallet::<Runtime>::register(
+            RuntimeOrigin::signed(controller.clone()),
+            reg2,
+        ));
+        System::set_block_number(System::block_number() + 1);
+        // Outsider cannot hijack the freshly registered destination before the sponsor swaps.
+        deny(&outsider, &pre_reg);
+        assert_ok!(SubtensorModule::swap_coldkey(
+            RuntimeOrigin::signed(controller.clone()),
+            pre_reg.clone(),
+        ));
+        deny(&outsider, &pre_reg);
+
+        let (reg3, used_reg) = mldsa(79);
+        fund(&controller);
+        assert_ok!(pallet_hashed_accounts::Pallet::<Runtime>::register(
+            RuntimeOrigin::signed(controller.clone()),
+            reg3,
+        ));
+        frame_system::Pallet::<Runtime>::inc_account_nonce(&used_reg);
+        deny(&controller, &used_reg);
+        deny(&outsider, &used_reg);
+
+        let pq_multisig = AccountId::new([0xCD; 32]);
+        frame_system::Pallet::<Runtime>::inc_providers(&pq_multisig);
+        frame_system::Pallet::<Runtime>::inc_account_nonce(&pq_multisig);
+        pallet_hashed_accounts::DerivedAuthorities::<Runtime>::insert(
+            &pq_multisig,
+            pallet_hashed_accounts::DerivedAuthorityRecord {
+                descriptor: pallet_hashed_accounts::DerivedDescriptor::Multisig {
+                    threshold: 2,
+                    signatories: frame_support::BoundedVec::try_from(vec![
+                        AccountId::new([1u8; 32]),
+                        AccountId::new([2u8; 32]),
+                    ])
+                    .unwrap(),
+                },
+                pq_dependencies: frame_support::BoundedVec::default(),
+                depth: 1,
+                nodes: 1,
+            },
+        );
+        deny(&outsider, &pq_multisig);
+
+        // 6. Reaped EVM account with surviving AccountNonces, pre-migration System nonce, or
+        // bound EVM alias contract code requires consent; unrelated 20-byte prefix does not.
+        let reaped_eoa = AccountId::new([0xE1; 32]);
+        pallet_evm::AccountNonces::<Runtime>::insert(&reaped_eoa, 1u32);
+        deny(&outsider, &reaped_eoa);
+
+        let premig_eoa = AccountId::new([0xE3; 32]);
+        frame_system::Pallet::<Runtime>::inc_account_nonce(&premig_eoa);
+        deny(&outsider, &premig_eoa);
+
+        let reaped_contract = AccountId::new([0xE2; 32]);
+        let alias = pallet_hashed_accounts::Pallet::<Runtime>::evm_alias(&reaped_contract);
+        pallet_hashed_accounts::EvmAliases::<Runtime>::insert(alias, &reaped_contract);
+        pallet_evm::AccountCodes::<Runtime>::insert(sp_core::H160::from(alias), vec![0x60, 0x00]);
+        deny(&outsider, &reaped_contract);
+    });
+}

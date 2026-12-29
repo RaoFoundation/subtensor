@@ -1228,3 +1228,52 @@ fn all_subnets_swap_hotkey_keeps_old_hotkey_for_dissolving_subnet_stake_and_lock
         assert!(hotkeys.contains(&new_validator()));
     });
 }
+
+#[test]
+fn all_subnets_swap_hotkey_keeps_owner_when_retained_lock_and_stake_remain() {
+    new_test_ext().execute_with(|| {
+        let netuid1 = subnet_with_hank();
+        let netuid2 = another_subnet(3);
+        let validator_ck = Owner::<Test>::get(validator());
+        fund(&validator_ck, 1_000 * RAO);
+        give_stake(hank(), validator(), netuid1, LONG_COLLATERAL);
+        give_stake(hank(), validator(), netuid2, 2 * LONG_COLLATERAL);
+
+        // Opt hank into rejecting StakingHotkeys growth and open an unlocked BuyLong on netuid2
+        // so hank lands in `retained` during an all-subnets swap.
+        assert_ok!(SubtensorModule::set_reject_staking_hotkey_growth(
+            RuntimeOrigin::signed(hank()),
+            true
+        ));
+        Kind::Buying.open(hank(), netuid2, validator());
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(hank()),
+            netuid1,
+            true
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &hank(),
+            netuid1,
+            &validator(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(validator_ck),
+            validator(),
+            new_validator(),
+            None,
+            false,
+        ));
+        // Old hotkey must remain owned by validator_ck so nobody can re-associate it and
+        // retained delegators can continue managing their stake and locks.
+        assert_eq!(Owner::<Test>::get(validator()), validator_ck);
+        assert!(pallet_subtensor::OwnedHotkeys::<Test>::get(validator_ck).contains(&validator()));
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(hank()),
+            validator(),
+        ));
+        assert_eq!(Owner::<Test>::get(validator()), validator_ck);
+        assert_invariants();
+    });
+}

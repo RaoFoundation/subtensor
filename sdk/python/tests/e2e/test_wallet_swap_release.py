@@ -218,9 +218,14 @@ async def test_coldkey_swap_direction(source, destination):
         held = await run.stake(old, hot)
         alpha = await run.stake(old, hot, 1)
         assert alpha > 0
-        old_before, new_before = await run.balance(old), await run.balance(new)
         # Registered rotating coldkeys cannot weaken their authority floor.
         allowed = not requires_registration(old) or destination not in (0, 1)
+        if allowed:
+            await run.submit(
+                bt.calls.SubtensorModule.allow_coldkey_swap_from(source_coldkey=old.ss58_address),
+                new,
+            )
+        old_before, new_before = await run.balance(old), await run.balance(new)
         executed = await run.submit(
             bt.calls.SubtensorModule.swap_coldkey(destination_coldkey=new.ss58_address),
             old,

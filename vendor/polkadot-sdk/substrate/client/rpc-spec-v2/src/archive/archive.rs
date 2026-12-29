@@ -307,8 +307,7 @@ where
 			};
 
 			let (tx, rx) = tokio::sync::mpsc::channel(STORAGE_QUERY_BUF);
-			let storage_fut =
-				storage_client.handle_trie_queries(hash, items, previous_hash, tx.clone());
+			let storage_fut = storage_client.handle_trie_queries(hash, items, previous_hash, tx);
 
 			// We don't care about the return value of this join:
 			// - process_events might encounter an error (if the client disconnected)
