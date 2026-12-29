@@ -720,9 +720,32 @@ pub(crate) fn write_warp_sync_authority_set<H: Encode, B: AuxStore>(
 	target_hash: H,
 	set_id: SetId,
 	authorities: &AuthorityList,
+	trust_config: &[u8],
 ) -> ClientResult<()> {
-	let encoded = (target_hash, set_id, authorities).encode();
+	let encoded = (target_hash, set_id, authorities, trust_config).encode();
 	backend.insert_aux(&[(WARP_SYNC_AUTHORITY_SET_KEY, encoded.as_slice())], &[])
+}
+
+/// Whether the persisted warp authority set was verified under `trust_config`. No record, a
+/// record without a stored configuration, or an unreadable record does not match.
+pub(crate) fn warp_sync_trust_config_matches<H: Decode, B: AuxStore>(
+	backend: &B,
+	trust_config: &[u8],
+) -> ClientResult<bool> {
+	let Some(raw) = backend.get_aux(WARP_SYNC_AUTHORITY_SET_KEY)? else {
+		return Ok(false);
+	};
+	Ok(matches!(
+		decode_warp_sync_authority_set::<H>(&raw),
+		Ok((_, _, _, stored)) if stored == trust_config
+	))
+}
+
+/// Decode a persisted warp authority set and the configuration it was verified under.
+fn decode_warp_sync_authority_set<H: Decode>(
+	raw: &[u8],
+) -> Result<(H, SetId, AuthorityList, Vec<u8>), codec::Error> {
+	<(H, SetId, AuthorityList, Vec<u8>)>::decode_all(&mut &raw[..])
 }
 
 /// Load the persisted warp-verified GRANDPA authority set if it matches `target_hash`.
@@ -733,8 +756,8 @@ pub(crate) fn load_warp_sync_authority_set<H: Decode + PartialEq, B: AuxStore>(
 	let Some(raw) = backend.get_aux(WARP_SYNC_AUTHORITY_SET_KEY)? else {
 		return Ok(None);
 	};
-	let (persisted_hash, set_id, authorities) =
-		<(H, SetId, AuthorityList)>::decode_all(&mut &raw[..]).map_err(|e| {
+	let (persisted_hash, set_id, authorities, _trust_config) =
+		decode_warp_sync_authority_set::<H>(&raw).map_err(|e| {
 			ClientError::Backend(format!(
 				"Failed to decode persisted warp sync authority set: {e}"
 			))

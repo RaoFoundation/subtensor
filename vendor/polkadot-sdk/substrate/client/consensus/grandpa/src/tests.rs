@@ -1569,6 +1569,126 @@ async fn resumed_warp_sync_import_survives_restart_with_persisted_authority_set(
 	assert_eq!(persistent_data.authority_set.inner().current(), (1, next_voters.as_slice()));
 }
 
+// A restart resumes an interrupted warp state download only if the checkpoint and authority
+// configuration is the one the recorded download was verified under.
+#[tokio::test]
+async fn resumed_warp_download_is_abandoned_when_the_checkpoint_configuration_changed() {
+	use crate::warp_proof::{HardForks, NetworkProvider, WarpSyncFragment};
+	use sc_client_api::partial_state::PartialStateImport;
+	use sc_network_sync::{
+		mock::MockBlockDownloader,
+		strategy::{
+			chain_sync::GapSyncBodyPolicy,
+			polkadot::{PolkadotSyncingStrategy, PolkadotSyncingStrategyConfig},
+			warp::{EncodedProof, VerificationResult, WarpSyncConfig, WarpSyncProvider},
+		},
+	};
+
+	let initial_voters = make_ids(&[Ed25519Keyring::Alice]);
+	let next_voters = make_ids(&[Ed25519Keyring::Bob]);
+	let mut source = GrandpaTestNet::new(TestApi::new(initial_voters.clone()), 0, 1);
+	let source_client = source.peer(0).client().as_client();
+	source.peer(0).generate_blocks(1, BlockOrigin::Own, |mut b| {
+		add_scheduled_change(
+			&mut b,
+			ScheduledChange { next_authorities: next_voters.clone(), delay: 0 },
+		);
+		b.build().unwrap().block
+	});
+	let transition_hash = source_client.info().best_hash;
+	let transition_header = source_client.header(transition_hash).unwrap().unwrap();
+	let target_hash = source.peer(0).push_blocks(1, false)[0];
+	let target_header = source_client.header(target_hash).unwrap().unwrap();
+	let encoded_proof = EncodedProof(
+		(
+			vec![
+				WarpSyncFragment::<Block> {
+					header: transition_header.clone(),
+					justification: crate::warp_proof::tests::sign_for_set(
+						&transition_header,
+						0,
+						Ed25519Keyring::Alice,
+					),
+				},
+				WarpSyncFragment::<Block> {
+					header: target_header.clone(),
+					justification: crate::warp_proof::tests::sign_for_set(
+						&target_header,
+						1,
+						Ed25519Keyring::Bob,
+					),
+				},
+			],
+			true,
+		)
+			.encode(),
+	);
+
+	// First run: the warp proof completes without a checkpoint and the state download is staged.
+	let mut target = GrandpaTestNet::new(TestApi::new(initial_voters.clone()), 0, 0);
+	target.add_full_peer_with_config(FullPeerConfig {
+		sync_mode: sc_network::config::SyncMode::Warp,
+		notifications_protocols: vec![grandpa_protocol_name::NAME.into()],
+		..Default::default()
+	});
+	let target_peer = target.peer(0).client().clone();
+	let target_client = target_peer.as_client();
+	let target_backend = target_peer.as_backend();
+	let (_, _, link) = target.make_block_import(target_peer.clone());
+	let authority_set = link.lock().as_ref().unwrap().shared_authority_set().clone();
+	let provider = |checkpoint: Option<(Hash, BlockNumber)>| {
+		let mut provider = NetworkProvider::new(
+			target_backend.clone(),
+			authority_set.clone(),
+			HardForks::new_hard_forked_authorities(vec![]),
+		)
+		.with_verified_state_import();
+		if let Some(block) = checkpoint {
+			provider = provider.with_required_checkpoint(block);
+		}
+		Arc::new(provider) as Arc<dyn WarpSyncProvider<Block>>
+	};
+	let mut verifier = provider(None).create_verifier();
+	let VerificationResult::Complete(verified_header, _) =
+		verifier.verify(&encoded_proof).expect("warp proof verifies")
+	else {
+		panic!("expected Complete warp verification");
+	};
+	assert_eq!(verified_header.hash(), target_hash);
+	stage_partial_state_from_source(&source_client, &target_client, target_hash, &target_header)
+		.await;
+
+	let restart = |provider: Arc<dyn WarpSyncProvider<Block>>| {
+		PolkadotSyncingStrategy::new(
+			PolkadotSyncingStrategyConfig {
+				mode: sc_network::config::SyncMode::Warp,
+				max_parallel_downloads: 1,
+				max_blocks_per_request: 64,
+				min_peers_to_start_warp_sync: None,
+				metrics_registry: None,
+				state_request_protocol_name: "/state/2".into(),
+				block_downloader: Arc::new(MockBlockDownloader::new()),
+				gap_sync_body_policy: Arc::new(|| Ok(GapSyncBodyPolicy::HeadersOnly)),
+			},
+			target_client.clone(),
+			Some(WarpSyncConfig::WithProvider(provider)),
+			None,
+		)
+		.unwrap();
+	};
+
+	// Restart with the same configuration: the recorded download is resumed.
+	restart(provider(None));
+	assert!(target_client.resumable_partial_state().unwrap().is_some(), "same configuration resumes");
+
+	// Restart with a newly configured checkpoint: the recorded download is abandoned.
+	restart(provider(Some((transition_hash, *transition_header.number()))));
+	assert!(
+		target_client.resumable_partial_state().unwrap().is_none(),
+		"a newly configured checkpoint abandons the recorded download",
+	);
+}
+
 // An unresolved handoff must not be discarded during snapshot import, even with verified voters.
 // A later verified target with no pending handoff must still initialize the voter (#7).
 // PROTECTED_REGRESSION: changes require explicit human approval.

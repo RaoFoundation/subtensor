@@ -543,6 +543,21 @@ where
 		self.retain_verified_set = true;
 		self
 	}
+
+	/// SCALE encoding of the checkpoint and authority configuration proofs are verified under.
+	fn trust_config_fingerprint(&self) -> Vec<u8> {
+		let variant = match &self.hard_forks {
+			HardForks::AuthoritySetHardForks { hard_forks } => {
+				let forks = hard_forks
+					.iter()
+					.map(|((hash, number), set)| ((*number, *hash), set))
+					.collect::<std::collections::BTreeMap<_, _>>();
+				(0u8, Some(forks), None::<SetId>)
+			},
+			HardForks::ReinitializeSetId { new_set_id } => (1u8, None, Some(*new_set_id)),
+		};
+		(variant, self.required_checkpoint, self.initial_set_id).encode()
+	}
 }
 
 /// Verifier state for GRANDPA warp sync.
@@ -565,6 +580,8 @@ where
 	required_checkpoint: Option<(Block::Hash, NumberFor<Block>)>,
 	checkpoint_verified: bool,
 	eras_synced: u64,
+	/// Fingerprint of the checkpoint and authority configuration this verifier uses.
+	trust_config: Vec<u8>,
 }
 
 impl<Block: BlockT, Backend: ClientBackend<Block>> GrandpaVerifier<Block, Backend>
@@ -620,6 +637,7 @@ where
 				last_header.hash(),
 				next_set_id,
 				&next_authorities,
+				&self.trust_config,
 			)
 			.map_err(Box::new)?;
 			self.authority_set.set_warp_sync_authority_set(
@@ -724,7 +742,18 @@ where
 			required_checkpoint: self.required_checkpoint,
 			checkpoint_verified: false,
 			eras_synced: 0,
+			trust_config: self.trust_config_fingerprint(),
 		})
+	}
+
+	fn resumed_download_matches_trust_config(&self) -> bool {
+		// Only a provider that persists the verified set records its configuration.
+		!self.retain_verified_set ||
+			crate::aux_schema::warp_sync_trust_config_matches::<Block::Hash, _>(
+				&*self.backend,
+				&self.trust_config_fingerprint(),
+			)
+			.unwrap_or(false)
 	}
 }
 

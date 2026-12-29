@@ -512,4 +512,51 @@ mod tests {
                 .any(|a| matches!(a, SyncingAction::StartRequest { .. }))
         );
     }
+
+    #[test]
+    fn resumed_download_matches_only_the_checkpoint_configuration_it_was_verified_under() {
+        let alice = sp_core::ed25519::Pair::from_seed(&[1; 32]);
+        let bob = sp_core::ed25519::Pair::from_seed(&[2; 32]);
+        let alice_auths: AuthorityList = vec![(AuthorityId::from(alice.public().0), 1)];
+        let bob_auths: AuthorityList = vec![(AuthorityId::from(bob.public().0), 1)];
+        let Some(authority_set) = AuthoritySet::genesis(alice_auths) else {
+            panic!("valid genesis authority set");
+        };
+        let authority_set: SharedAuthoritySet<H256, NumberFor<Block>> = authority_set.into();
+        let backend = Arc::new(sc_client_api::in_mem::Backend::<Block>::new());
+        let rotation = make_header(5, Some(bob_auths));
+        let target = make_header(6, None);
+        let proof = encode_warp_proof(
+            &[
+                sign_legacy_fragment(&rotation, 3, &alice),
+                sign_legacy_fragment(&target, 4, &bob),
+            ],
+            true,
+        );
+        let provider = |checkpoint| {
+            network_provider(
+                FINNEY_GENESIS,
+                ChainType::Live,
+                backend.clone(),
+                authority_set.clone(),
+                checkpoint,
+            )
+        };
+
+        // Completed without a checkpoint.
+        let mut verifier = provider(None).create_verifier();
+        assert!(matches!(
+            verifier.verify(&proof),
+            Ok(VerificationResult::Complete(..))
+        ));
+
+        assert!(provider(None).resumed_download_matches_trust_config());
+        let checkpoint = AuthoritySetHardFork {
+            set_id: 3,
+            block: (rotation.hash(), rotation.number),
+            authorities: vec![(AuthorityId::from(alice.public().0), 1)],
+            last_finalized: None,
+        };
+        assert!(!provider(Some(checkpoint)).resumed_download_matches_trust_config());
+    }
 }

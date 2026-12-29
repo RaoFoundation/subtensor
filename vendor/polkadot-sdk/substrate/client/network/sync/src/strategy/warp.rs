@@ -88,6 +88,11 @@ pub trait WarpSyncProvider<Block: BlockT>: Send + Sync {
 	) -> Result<EncodedProof, Box<dyn std::error::Error + Send + Sync>>;
 	/// Create a verifier for warp sync proofs.
 	fn create_verifier(&self) -> Box<dyn Verifier<Block>>;
+	/// Whether a state sync recorded by an earlier warp proof may be resumed under the
+	/// checkpoint and authority configuration this provider verifies with now.
+	fn resumed_download_matches_trust_config(&self) -> bool {
+		true
+	}
 }
 
 mod rep {

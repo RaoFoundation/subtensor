@@ -384,7 +384,26 @@ where
 			// An interrupted state sync is resumed as recorded. No warp proof is downloaded again,
 			// so no authority set change above its target is imported header-only, and the target
 			// never moves. If the target turns out too old, the warp sync starts over.
-			if let Some(resumable) = client.resumable_partial_state()? {
+			// Abandon a recorded download verified under another checkpoint configuration.
+			let resumable = match client.resumable_partial_state()? {
+				Some(resumable)
+					if matches!(
+						&warp_sync_config,
+						Some(WarpSyncConfig::WithProvider(provider))
+							if !provider.resumed_download_matches_trust_config()
+					) =>
+				{
+					info!(
+						target: LOG_TARGET,
+						"The recorded state sync of #{} was verified under a different warp sync checkpoint or authority configuration. Starting the warp sync over.",
+						resumable.target.header.number(),
+					);
+					client.abandon_partial_state()?;
+					None
+				},
+				resumable => resumable,
+			};
+			if let Some(resumable) = resumable {
 				let state = StateStrategy::new_with_provider(
 					Box::new(StateSync::resume(client.clone(), resumable)),
 					std::iter::empty(),

@@ -54,6 +54,7 @@ const KNOWN_KEYS: &[&[u8]] = &[
     b"grandpa_pq_warp_floor_v1",
     b"grandpa_pq_activation_set_id_v1",
     b"grandpa_pq_missing_justifications_v1",
+    b"grandpa_warp_sync_authority_set",
     b"babe_epoch_changes_version",
     b"babe_epoch_changes",
     b"slot_header_start",
@@ -378,4 +379,14 @@ fn purge_rocks_db(path: &Path, dry_run: bool) -> Result<()> {
         megabytes()?
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warp_sync_authority_set_is_a_known_single_key() {
+        assert!(KNOWN_KEYS.contains(&b"grandpa_warp_sync_authority_set".as_slice()));
+    }
 }
