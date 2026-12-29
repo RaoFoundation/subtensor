@@ -2,7 +2,7 @@
 
 ``client.subnets.metagraph(netuid)`` returns a :class:`Metagraph` — every
 neuron with its stake, rank/trust/consensus, axon endpoint and identity, plus
-the subnet-level pool and epoch fields, in one runtime-API call. Unlike the
+the subnet-level pool and epoch fields at the same block. Unlike the
 ``bittensor`` SDK's Metagraph this also carries each hotkey's **commitment**
 (the Commitments pallet), including timelocked ones: their plaintext value once
 visible, the block they were published at, and whether the sealed payload has
@@ -26,6 +26,7 @@ from . import timelock
 from ._generated.runtime_apis import SubnetInfoRuntimeApi
 from ._generated.storage import Commitments as st_commitments
 from ._generated.storage import SubtensorModule as st_subtensor
+from ._transport.errors import RuntimeApiNotFound
 from .balance import Balance
 from .hyperparams import ratio_fraction
 from .settings import BLOCKTIME, GLOBAL_MAX_SUBNET_COUNT
@@ -188,7 +189,7 @@ class Metagraph:
     network_registered_at: int
     num_uids: int
     max_uids: int
-    price: Optional[float]  # τ per alpha, spot (tao_in / alpha_in)
+    price: Optional[float]  # τ per alpha, spot price from the swap runtime
     moving_price: Optional[float]
     identity: Optional[dict]
     neurons: list[MetagraphNeuron]
@@ -236,13 +237,21 @@ class Metagraph:
         )
 
 
+async def spot_price(view, netuid: int) -> Optional[float]:
+    """Read the weighted pool price on the same snapshot as the metagraph."""
+    try:
+        price = await view.read("alpha_price", netuid=netuid)
+    except RuntimeApiNotFound:
+        return None
+    return price["tao_per_alpha"]
+
+
 async def fetch(
     view, netuid: int, *, commitments: bool = True, revealed_encoding: CommitmentEncoding = "raw"
 ) -> Optional[Metagraph]:
     """Build a :class:`Metagraph`; None when the subnet does not exist.
 
-    One runtime-API call for the graph plus (when ``commitments``) two storage
-    map reads for the Commitments pallet, all pinned to the same block.
+    Read the graph, spot price and optional commitments at the same block.
     ``view`` is a client or snapshot (see ``reads.base``).
     """
     view = await view.at()
@@ -255,7 +264,7 @@ async def fetch(
         graph, commitment_map = await graph_task, {}
     if not isinstance(graph, dict):
         return None
-    return _build(netuid, graph, commitment_map)
+    return _build(netuid, graph, commitment_map, await spot_price(view, netuid))
 
 
 async def fetch_commitments(
@@ -305,7 +314,12 @@ async def _none() -> None:
 # --- Decoding ----------------------------------------------------------------
 
 
-def _build(netuid: int, graph: dict, commitment_map: dict[str, NeuronCommitment]) -> Metagraph:
+def _build(
+    netuid: int,
+    graph: dict,
+    commitment_map: dict[str, NeuronCommitment],
+    price: Optional[float],
+) -> Metagraph:
     hotkeys = [str(hk) for hk in graph.get("hotkeys") or []]
     # The metagraph response carries the subnet's own token symbol; tag the
     # alpha-denominated balances with it so they render correctly on their own.
@@ -385,8 +399,6 @@ def _build(netuid: int, graph: dict, commitment_map: dict[str, NeuronCommitment]
         for uid, hotkey in enumerate(hotkeys)
     ]
 
-    tao_in = int(graph.get("tao_in") or 0)
-    alpha_in = int(graph.get("alpha_in") or 0)
     moving_bits = (graph.get("moving_price") or {}).get("bits")
     identity = graph.get("identity")
 
@@ -404,7 +416,7 @@ def _build(netuid: int, graph: dict, commitment_map: dict[str, NeuronCommitment]
         network_registered_at=int(graph["network_registered_at"]),
         num_uids=int(graph.get("num_uids") or len(neurons)),
         max_uids=int(graph.get("max_uids") or 0),
-        price=(tao_in / alpha_in) if alpha_in else None,
+        price=price,
         moving_price=(int(moving_bits) / _I96F32_ONE) if moving_bits is not None else None,
         identity=identity if isinstance(identity, dict) else None,
         neurons=neurons,

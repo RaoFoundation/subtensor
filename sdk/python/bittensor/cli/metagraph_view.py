@@ -25,11 +25,11 @@ from .helpers import local_address_names
 _I96F32_ONE = 2**32
 
 
-def show_metagraph(app_ctx: AppContext, netuid: int, graph: Any) -> None:
+def show_metagraph(app_ctx: AppContext, netuid: int, graph: Any, price: Optional[float]) -> None:
     if not isinstance(graph, dict):
         app_ctx.output.error(f"subnet {netuid} does not exist")
         raise typer.Exit(1)
-    sections = _sections(graph, netuid)
+    sections = _sections(graph, netuid, price)
     neurons = _neurons(app_ctx, graph, netuid)
     num_uids = int(graph.get("num_uids") or len(neurons))
     max_uids = int(graph.get("max_uids") or 0)
@@ -52,7 +52,9 @@ def show_metagraph(app_ctx: AppContext, netuid: int, graph: Any) -> None:
 Row = tuple[str, str, Optional[str]]
 
 
-def _sections(graph: dict, netuid: int) -> list[tuple[Optional[str], list[Row]]]:
+def _sections(
+    graph: dict, netuid: int, price: Optional[float]
+) -> list[tuple[Optional[str], list[Row]]]:
     def tao(key: str) -> str:
         return str(Balance(int(graph[key])))
 
@@ -87,11 +89,9 @@ def _sections(graph: dict, netuid: int) -> list[tuple[Optional[str], list[Row]]]
         else []
     )
 
-    tao_in = int(graph["tao_in"])
-    alpha_in = int(graph["alpha_in"])
     pool: list[Row] = []
-    if alpha_in:
-        pool.append(("price", f"{tao_in / alpha_in:.6f}", "τ per alpha (spot)"))
+    if price is not None:
+        pool.append(("price", f"{price:.6f}", "τ per alpha (spot)"))
     bits = (graph.get("moving_price") or {}).get("bits")
     if bits is not None:
         pool.append(("moving_price", f"{int(bits) / _I96F32_ONE:.6f}", None))
