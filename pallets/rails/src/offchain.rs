@@ -26,6 +26,11 @@
 //! An operator can move a cursor further back, to reach an order older than that, with
 //! the node's `offchain_localStorageSet` RPC: kind `PERSISTENT`, key
 //! `rails/cursor/<bridge>/<key address>`, value the SCALE `u64` of the first block to read.
+//! The cursor moves by what the hub's best block holds: past an order that the hub settled
+//! or that has the key's vote there. Until that block is final, `rails/reads/<bridge>/<key
+//! address>` keeps where the run on it started ([`reads_key`]). If the hub discards the
+//! block, the key reads from there again, and votes again where the new blocks lack its
+//! vote.
 //! The delivery cursor, `rails/delivered/<bridge>/<key address>`, holds the SCALE `u64` of
 //! the nonce that the next run asks about first. It only orders the checks: a run that
 //! reaches the last waiting message goes on from the first, so no message is passed over
@@ -71,6 +76,11 @@ const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 /// turn, and a backlog of messages cannot take the time of the other bridges.
 const MAX_DELIVERY_CHECKS: usize = 32;
 
+/// The most runs of a key at a portal, on blocks of the hub that are not final yet, that
+/// [`reads_key`] keeps apart. Past it the two oldest become one: if the hub then discards
+/// the later of them, the key reads from where the earlier started.
+const MAX_READS: usize = 32;
+
 /// How long one call to an RPC endpoint may take: sending, the headers and the body.
 const CALL_TIMEOUT: Duration = Duration::from_millis(10_000);
 
@@ -110,6 +120,16 @@ const BACKFILL: u64 = 43_200;
 pub fn cursor_key(bridge: BridgeId, validator: &H160) -> Vec<u8> {
     format!("rails/cursor/{bridge}/{validator:?}").into_bytes()
 }
+
+/// Where the node keeps the runs that moved the cursor of [`cursor_key`] on blocks of the
+/// hub that are not final yet: a list of [`Read`]s, the oldest first.
+pub fn reads_key(bridge: BridgeId, validator: &H160) -> Vec<u8> {
+    format!("rails/reads/{bridge}/{validator:?}").into_bytes()
+}
+
+/// A run at a portal: the number and the hash of the hub's block that it ran on, and the
+/// block of the portal's chain that it read from.
+type Read<T> = (u32, <T as frame_system::Config>::Hash, u64);
 
 /// Where the node keeps the first nonce of the bridge's messages whose delivery the bridge
 /// key `validator` asks about next.
@@ -175,6 +195,7 @@ fn share(until: Timestamp, parts: usize) -> Timestamp {
 fn forget_cursors<T: Config>(key: &LocalKey) {
     for bridge in pallet_tusd::Bridges::<T>::iter_keys() {
         StorageValueRef::persistent(&cursor_key(bridge, &key.address)).clear();
+        StorageValueRef::persistent(&reads_key(bridge, &key.address)).clear();
         StorageValueRef::persistent(&delivery_cursor_key(bridge, &key.address)).clear();
     }
 }
@@ -373,16 +394,46 @@ fn watch_portals<T: Config>(key: &LocalKey, block: u64, until: Timestamp) {
     }
 }
 
+/// Splits `reads` by whether the block that the worker runs on descends from theirs.
+/// Returns those whose block is on this chain and not final yet, and the first block of the
+/// portal's chain that a run on a discarded block read from, if there was one.
+///
+/// If a later run's block is on this chain, so is an earlier one's, also where the chain
+/// keeps its hash no more.
+fn reads_on_this_chain<T: Config>(mut reads: Vec<Read<T>>) -> (Vec<Read<T>>, Option<u64>) {
+    let kept = reads
+        .iter()
+        .rposition(|(number, hash, _)| {
+            let at: BlockNumberFor<T> = (*number).into();
+            frame_system::Pallet::<T>::block_hash(at) == *hash
+        })
+        .map_or(0, |last| last.saturating_add(1));
+    let discarded = reads.split_off(kept).into_iter().map(|(.., from)| from);
+    let again = discarded.min();
+    if let Some(final_block) = finalized::<T>() {
+        reads.retain(|(number, ..)| *number > final_block);
+    }
+    (reads, again)
+}
+
 fn attest_orders<T: Config>(key: &LocalKey, bridge: BridgeId, rpc: &Rpc, portal: H160, safe: u64) {
     let next = NextOrder::<T>::get(bridge);
     let limit = Pallet::<T>::attestable_below(bridge);
     let cursor = cursor_key(bridge, &key.address);
     let cursor_ref = StorageValueRef::persistent(&cursor);
+    let reads = reads_key(bridge, &key.address);
+    let reads_ref = StorageValueRef::persistent(&reads);
+    let (mut reads, again) =
+        reads_on_this_chain::<T>(reads_ref.get().ok().flatten().unwrap_or_default());
     let from = cursor_ref
         .get::<u64>()
         .ok()
         .flatten()
         .unwrap_or_else(|| safe.saturating_sub(BACKFILL));
+    // The hub discarded blocks that the cursor moved by, and the votes in them. The
+    // transaction pool sends such a vote again only while it holds it and the new block
+    // takes it.
+    let from = again.map_or(from, |again| from.min(again));
     if from > safe {
         return;
     }
@@ -431,6 +482,17 @@ fn attest_orders<T: Config>(key: &LocalKey, bridge: BridgeId, rpc: &Rpc, portal:
             },
         );
     }
+    // The host puts the hash of the block that the worker runs on in the state it sees.
+    let at = frame_system::Pallet::<T>::block_hash(frame_system::Pallet::<T>::block_number());
+    reads.push((Pallet::<T>::now(), at, from));
+    if reads.len() > MAX_READS {
+        let (.., oldest) = reads.remove(0);
+        if let Some((.., from)) = reads.first_mut() {
+            *from = oldest.min(*from);
+        }
+    }
+    // Before the cursor: a node that stops between the two reads the range again.
+    reads_ref.set(&reads);
     cursor_ref.set(&resume);
 }
 
@@ -1143,6 +1205,165 @@ mod tests {
                         .get::<u64>()
                         .unwrap();
                 assert_eq!(cursor, Some(ORDER_BLOCK));
+            });
+        }
+
+        /// The hub's best block is now `number` with the hash that `fork` names, and the
+        /// worker runs on it.
+        fn run_on(chain: &FakeChain, number: u64, fork: u8) {
+            // The lock of the last run expired.
+            chain.0.lock().unwrap().clock += LOCK_TIMEOUT.millis();
+            // The chain knows no block above its head.
+            for above in number..number + 100 {
+                frame_system::BlockHash::<Test>::remove(above);
+            }
+            frame_system::BlockHash::<Test>::insert(number, H256::repeat_byte(fork));
+            frame_system::Pallet::<Test>::set_block_number(number);
+            run::<Test>(number);
+        }
+
+        /// GRANDPA finalized the hub's block `number`, with the hash that `fork` names.
+        fn finalize(number: u32, fork: u8) {
+            StorageValueRef::persistent(FINALIZED_KEY).set(&(number, H256::repeat_byte(fork)));
+        }
+
+        /// A fake chain whose portal on the second bridge emitted the hub's next order, that
+        /// bridge and the order's nonce.
+        fn with_order(chain: &FakeChain) -> (BridgeId, u64) {
+            let (_, bridge) = in_order();
+            let nonce = NextOrder::<Test>::get(bridge);
+            chain.0.lock().unwrap().order =
+                Some((portal_address(bridge), nonce, b"an order".to_vec()));
+            (bridge, nonce)
+        }
+
+        fn vote(bridge: BridgeId, nonce: u64) {
+            OrderVoters::<Test>::insert(
+                bridge,
+                nonce,
+                sp_runtime::BoundedVec::truncate_from(vec![crate::mock::validator(0)]),
+            );
+        }
+
+        /// The transaction pool sends a vote of a discarded block again only while it holds
+        /// it: not after a restart of the node, nor if the new block refused it.
+        #[test]
+        fn a_vote_in_a_discarded_block_is_sent_again() {
+            let chain = chain();
+            let (mut ext, pool) = node(&chain);
+            ext.execute_with(|| {
+                let (bridge, nonce) = with_order(&chain);
+                run_on(&chain, 20, 1);
+                assert_eq!(attested_orders(&pool()), vec![(bridge, nonce)]);
+                // Block 21 holds the vote, and the worker reads on.
+                vote(bridge, nonce);
+                run_on(&chain, 21, 2);
+                run_on(&chain, 22, 3);
+                assert_eq!(attested_orders(&pool()).len(), 1);
+
+                // Blocks 21 and 22 give way to others, which do not hold it.
+                OrderVoters::<Test>::remove(bridge, nonce);
+                run_on(&chain, 21, 4);
+                assert_eq!(attested_orders(&pool()), vec![(bridge, nonce); 2]);
+            });
+        }
+
+        /// While no block is discarded, no range is read twice and no vote is sent again,
+        /// however far finality lags. What the worker keeps of its runs is bounded, and a
+        /// final block leaves nothing to keep. A vote in a block that was discarded after
+        /// a long lag is sent again all the same.
+        #[test]
+        fn a_lag_of_finality_reads_nothing_twice() {
+            let chain = chain();
+            let (mut ext, pool) = node(&chain);
+            ext.execute_with(|| {
+                let (bridge, nonce) = with_order(&chain);
+                let kept = || {
+                    StorageValueRef::persistent(&reads_key(bridge, &crate::mock::validator(0)))
+                        .get::<Vec<Read<Test>>>()
+                        .unwrap()
+                        .unwrap()
+                };
+                run_on(&chain, 20, 1);
+                assert_eq!(attested_orders(&pool()).len(), 1);
+                finalize(20, 1);
+                vote(bridge, nonce);
+                // Longer than the portal's chain has ranges to read.
+                chain.0.lock().unwrap().ranges.clear();
+                for number in 21..80u64 {
+                    run_on(&chain, number, number as u8);
+                    assert!(kept().len() <= MAX_READS);
+                }
+                assert_eq!(attested_orders(&pool()).len(), 1);
+                let ranges = chain.0.lock().unwrap().ranges.clone();
+                let unique: std::collections::BTreeSet<_> = ranges.iter().copied().collect();
+                // The two portals start at different blocks: no range repeats but where
+                // both read the same.
+                assert!(ranges.len() <= 2 * unique.len());
+                // It read all that the confirmations allow.
+                assert!(ranges.last().unwrap().1 > HEAD - MAX_RANGE);
+
+                // All of it is discarded.
+                OrderVoters::<Test>::remove(bridge, nonce);
+                run_on(&chain, 21, 200);
+                assert_eq!(attested_orders(&pool()), vec![(bridge, nonce); 2]);
+
+                // Block 21 holds the vote for good. The worker keeps what followed it.
+                vote(bridge, nonce);
+                run_on(&chain, 22, 201);
+                finalize(21, 200);
+                run_on(&chain, 23, 202);
+                assert_eq!(
+                    kept()
+                        .iter()
+                        .map(|(number, ..)| *number)
+                        .collect::<Vec<_>>(),
+                    vec![22, 23]
+                );
+                assert_eq!(attested_orders(&pool()).len(), 2);
+            });
+        }
+
+        /// An operator moves the cursor back while the hub's blocks are not final. If they
+        /// are discarded, the worker reads from there again.
+        #[test]
+        fn a_cursor_that_the_operator_moved_back_holds_when_blocks_are_discarded() {
+            let chain = chain();
+            let (mut ext, pool) = node(&chain);
+            ext.execute_with(|| {
+                let (bridge, nonce) = with_order(&chain);
+                let cursor = cursor_key(bridge, &crate::mock::validator(0));
+                let cursor = StorageValueRef::persistent(&cursor);
+                cursor.set(&1_000u64);
+                run_on(&chain, 20, 1);
+                assert!(attested_orders(&pool()).is_empty());
+
+                cursor.set(&0u64);
+                vote(bridge, nonce);
+                run_on(&chain, 21, 2);
+                assert_eq!(cursor.get::<u64>().unwrap(), Some(MAX_RANGE));
+
+                OrderVoters::<Test>::remove(bridge, nonce);
+                run_on(&chain, 20, 3);
+                assert_eq!(attested_orders(&pool()), vec![(bridge, nonce)]);
+            });
+        }
+
+        /// The hub settled the order without this key's vote, in a block that is discarded:
+        /// the order waits for votes again.
+        #[test]
+        fn an_order_settled_in_a_discarded_block_is_read_again() {
+            let chain = chain();
+            let (mut ext, pool) = node(&chain);
+            ext.execute_with(|| {
+                let (bridge, nonce) = with_order(&chain);
+                NextOrder::<Test>::insert(bridge, nonce + 1);
+                run_on(&chain, 20, 1);
+                assert!(attested_orders(&pool()).is_empty());
+
+                NextOrder::<Test>::insert(bridge, nonce);
+                run_on(&chain, 20, 2);
+                assert_eq!(attested_orders(&pool()), vec![(bridge, nonce)]);
             });
         }
     }
