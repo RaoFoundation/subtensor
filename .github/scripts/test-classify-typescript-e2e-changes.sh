@@ -208,8 +208,8 @@ if [[ "$two_second_users" != "$(printf '%s\n' \
   echo "$two_second_users" >&2
   exit 1
 fi
-grep -Fq "shield_suffix: \${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'shield-12s') && '-2s' || '' }}" "$workflow"
-grep -Fq 'types: [labeled, unlabeled, synchronize, opened, reopened]' "$workflow"
+grep -Fq "shield_suffix: \${{ github.event_name == 'pull_request' && steps.labels.outputs.shield_12s == 'false' && '-2s' || '' }}" "$workflow"
+grep -Fq 'types: [opened, synchronize, reopened]' "$workflow"
 
 : > "$output"
 "$classifier" --all "$output"

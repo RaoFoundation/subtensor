@@ -1,0 +1,129 @@
+name: Spec Version Check
+
+# Runtime-affecting PRs must carry a spec_version newer than what mainnet is
+# running — otherwise the release train will build the merge and then no-op
+# at every deploy guard. Label a PR `no-spec-version-bump` when the change
+# deliberately ships without a runtime release.
+#
+# Lives in its own workflow so toggling labels never cancels or races with the
+# required checks in runtime-checks.yml or bittensor-ts-e2e.yml.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+# Short check: let queued runs finish instead of cancelling an opened/labeled
+# race.
+concurrency:
+  group: check-spec-version-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MAINNET_RPC: https://entrypoint-finney.opentensor.ai
+
+jobs:
+  spec-version:
+    name: spec_version newer than mainnet
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out trusted path classifier
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
+          sparse-checkout: |
+            .github/scripts/classify-runtime-changes.sh
+            .github/scripts/release-tests-on-main.sh
+          sparse-checkout-cone-mode: false
+          path: .trusted-spec-check
+          persist-credentials: false
+
+      - name: Check out runtime/src/lib.rs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: runtime/src/lib.rs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Compare against mainnet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          EVENT_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_USER: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            labels='[]'
+            if live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.labels[].name]' 2>/dev/null) &&
+               jq -e 'type == "array" and all(.[]; type == "string")' <<<"$live" >/dev/null; then
+              labels=$live
+            elif [[ "$EVENT_LABELS_JSON" != null ]] &&
+                 jq -e 'type == "array" and all(.[]; type == "string")' <<<"$EVENT_LABELS_JSON" >/dev/null; then
+              echo "::warning::Live PR label lookup failed; falling back to event payload labels."
+              labels=$EVENT_LABELS_JSON
+            fi
+
+            if jq -e 'index("no-spec-version-bump") != null' <<<"$labels" >/dev/null; then
+              echo "no-spec-version-bump label present; skipping spec_version check."
+              exit 0
+            fi
+
+            classifier=.trusted-spec-check/.github/scripts/classify-runtime-changes.sh
+            runtime=true
+            if [[ -f "$classifier" ]]; then
+              if pages=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate --slurp) &&
+                 [[ "$(jq '[.[][]] | length' <<<"$pages")" -eq "$CHANGED_FILES" ]] &&
+                 paths=$(jq -r '.[][] | .filename, (.previous_filename // empty)' <<<"$pages"); then
+                classification=$(mktemp)
+                trap 'rm -f "$classification"' EXIT
+                if printf '%s\n' "$paths" | bash "$classifier" "$classification" >/dev/null; then
+                  val=$(sed -n 's/^runtime=//p' "$classification")
+                  if [[ "$val" == false ]]; then
+                    runtime=false
+                  fi
+                fi
+              else
+                echo "::warning::PR file listing failed; running spec_version check."
+              fi
+            fi
+
+            if [[ "$runtime" == false ]]; then
+              echo "No runtime-affecting changes; spec_version bump not required."
+              exit 0
+            fi
+          fi
+
+          state=$(.trusted-spec-check/.github/scripts/release-tests-on-main.sh pending < runtime/src/lib.rs)
+          echo "$state"
+          spec=$(sed -n 's/^spec_version=//p' <<<"$state")
+          mainnet=$(sed -n 's/^mainnet=//p' <<<"$state")
+          case "$state" in
+            *pending=true) ;;
+            *pending=false)
+              if [[ "$GITHUB_EVENT_NAME" == pull_request &&
+                    "$PR_USER" == "raofoundation-releases[bot]" &&
+                    "$PR_HEAD_REPO" == "$GITHUB_REPOSITORY" &&
+                    "$PR_HEAD_REF" == "release-${spec}-deployed" &&
+                    "$spec" =~ ^[0-9]+$ && "$mainnet" =~ ^[0-9]+$ &&
+                    "$mainnet" -ge "$spec" ]]; then
+                echo "Release PR from $PR_USER for runtime $spec, which is already live on mainnet."
+                exit 0
+              fi
+              echo "spec_version must be bumped above mainnet's, or label the PR 'no-spec-version-bump'."
+              exit 1
+              ;;
+            *)
+              echo "::error::could not read mainnet's spec_version"
+              exit 1
+              ;;
+          esac
