@@ -202,7 +202,7 @@ class QueryMapResult:
         module: str,
         storage_function: str,
         params: list,
-        block_hash: Optional[str],
+        block_hash: str,
         records: list[tuple[Any, Any]],
         last_key: Optional[str],
         page_size: int,
@@ -492,7 +492,9 @@ class SubstrateConnection:
         max_results: Optional[int] = None,
         ignore_decoding_errors: bool = False,
     ) -> QueryMapResult:
-        """All (key, value) pairs of a storage map, paginated behind an async iterator."""
+        """All (key, value) pairs of a storage map at one block, as an async iterator."""
+        if block_hash is None:
+            block_hash = await self.get_chain_head()
         params = params or []
         if max_results is not None and max_results < page_size:
             page_size = max_results
@@ -525,17 +527,12 @@ class SubstrateConnection:
         storage_function: str,
         params: list,
         *,
-        block_hash: Optional[str],
+        block_hash: str,
         page_size: int,
         start_key: Optional[str],
         ignore_decoding_errors: bool,
     ) -> tuple[list[tuple[Any, Any]], Optional[str], bool]:
         """One page of a map query: (pairs, last_raw_key, exhausted)."""
-        if block_hash is None:
-            # Pin the head so keys and values are read at the same block; a
-            # key deleted between the two RPCs would otherwise come back as a
-            # None value.
-            block_hash = await self.get_chain_head()
         codec = await self._runtimes.codec_at(block_hash)
         entry = codec.storage_entry(module, storage_function)
         if len(entry.param_types) == 0:
