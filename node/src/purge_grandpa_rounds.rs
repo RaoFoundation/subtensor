@@ -184,18 +184,22 @@ fn purge_parity_db(path: &Path, dry_run: bool) -> Result<()> {
     db.commit([(AUX_COLUMN, VOTER_STATE_KEY, None::<Vec<u8>>)])?;
     drop(db);
 
+    // The index goes first: a stale entry must not point to a missing table.
     let lock = File::open(path.join("lock"))?;
     lock.try_lock()
         .map_err(|e| format!("the database is in use: {e}"))?;
     let mut deleted = 0u64;
     for name in aux_files(path)? {
-        let file = path.join(name);
+        let file = path.join(&name);
         deleted = deleted.saturating_add(file.metadata()?.len());
-        fs::remove_file(file)?;
-        // Keeps the order after a power loss: the index must not point to missing tables.
-        directory.sync_all()?;
+        if name.starts_with(INDEX_FILES) {
+            fs::remove_file(file)?;
+        }
     }
+    directory.sync_all()?;
     drop(lock);
+    parity_db::Db::reset_column(&mut options, AUX_COLUMN, None)?;
+    directory.sync_all()?;
 
     let db = parity_db::Db::open(&options)?;
     db.commit(
@@ -323,7 +327,7 @@ fn key_bits(key: &[u8], salt: &[u8; 32]) -> Result<u64> {
     Ok(first >> (u64::BITS - KEY_BITS))
 }
 
-/// The names of the aux column's files. Sorted, so index files come first.
+/// The names of the aux column's files, the older index first.
 fn aux_files(path: &Path) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(path)? {
