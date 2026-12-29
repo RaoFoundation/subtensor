@@ -72,9 +72,9 @@ type ModuleInit = Box<dyn FnOnce() -> ModuleResult + Send>;
 /// Module of a cached runtime compiled with support for execution timeouts (see
 /// [`WasmInstance::call_with_timeout`]).
 ///
-/// Initialized on first use, or ahead of time by [`Self::compile_in_background`]. For wasmtime
-/// this is a separate epoch-interruption compile; PolkaVM modules support timeouts as-is
-/// (uncapped), so their initialization is trivial.
+/// Initialized lazily on first use. For wasmtime this is a separate epoch-interruption
+/// compile; PolkaVM modules support timeouts as-is (uncapped), so their initialization is
+/// trivial.
 #[derive(Clone)]
 struct InterruptibleModule(Arc<LazyLock<ModuleResult, ModuleInit>>);
 
@@ -90,29 +90,6 @@ impl InterruptibleModule {
 		match LazyLock::force(&self.0) {
 			Ok(module) => Ok(&**module),
 			Err(e) => Err(Error::from(e.clone())),
-		}
-	}
-
-	/// Compile the module on a background thread, so that the first call with a timeout
-	/// (usually) doesn't have to wait for it. If the thread cannot be spawned, that first call
-	/// compiles it instead.
-	///
-	/// A panic during compilation aborts the process through Substrate's panic hook, exactly as
-	/// it would when compiling the main module.
-	fn compile_in_background(&self) {
-		let module = self.clone();
-		let spawned = std::thread::Builder::new().name("wasm-interruptible-compile".into()).spawn(
-			move || {
-				let _ = LazyLock::force(&module.0);
-			},
-		);
-
-		if let Err(err) = spawned {
-			tracing::warn!(
-				target: "wasm-runtime",
-				error = %err,
-				"Cannot spawn the interruptible runtime compilation thread, compiling on first use",
-			);
 		}
 	}
 }
@@ -673,9 +650,8 @@ where
 		}
 	}
 
-	// The runtime is usable, so compile its interruptible variant ahead of the first call with a
-	// timeout.
-	interruptible_module.compile_in_background();
+	// Compile the interruptible variant lazily on the first call with an execution timeout rather
+	// than doubling startup CPU and memory for nodes that never serve timed light-client calls.
 
 	let mut instances = Vec::with_capacity(max_instances);
 	instances.resize_with(max_instances, || Mutex::new(None));

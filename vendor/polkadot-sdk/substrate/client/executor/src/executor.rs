@@ -385,8 +385,7 @@ where
 	/// Execute the given closure `f` with a fresh instance of the latest runtime (based on
 	/// `runtime_code`) supporting execution timeouts, see [`WasmInstance::call_with_timeout`].
 	///
-	/// May block until the interruptible module is available — it may still be compiling in the
-	/// background.
+	/// May block until the interruptible module is available, compiling it lazily on first use.
 	///
 	/// The closure `f` is expected to catch any `panic!` during the call and return it as
 	/// `Err(_)` (see [`with_externalities_safe`]).
@@ -587,7 +586,7 @@ where
 	/// The error result of [`Error::ExecutionTimeout`] indicates the timeout has been reached.
 	///
 	/// Runs on a fresh, non-pooled instance of the runtime compiled with support for execution
-	/// timeouts. May block until that runtime finishes compiling in the background.
+	/// timeouts. May block on first use while that runtime compiles lazily.
 	fn call_with_execution_timeout(
 		&self,
 		ext: &mut dyn Externalities,
