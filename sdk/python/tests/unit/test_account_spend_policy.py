@@ -5,7 +5,7 @@ import pytest
 from bittensor.balance import Balance
 from bittensor.intents._money import UNBOUNDED
 from bittensor.intents.batch import Batch
-from bittensor.intents.coldkey import SwapColdkey, SwapColdkeyAnnounced
+from bittensor.intents.coldkey import SwapColdkey
 from bittensor.intents.plan import Policy
 from bittensor.intents.registration import RootRegister, SwapHotkey
 
@@ -19,7 +19,6 @@ from bittensor.intents.registration import RootRegister, SwapHotkey
         SwapHotkey(hotkey_ss58="hotkey", new_hotkey_ss58="other"),
         SwapHotkey(hotkey_ss58="hotkey", new_hotkey_ss58="other", netuid=1),
         SwapColdkey(new_coldkey_ss58="other"),
-        SwapColdkeyAnnounced(new_coldkey_ss58="other"),
     ],
 )
 def test_runtime_priced_account_operations_enforce_spend_caps(intent):

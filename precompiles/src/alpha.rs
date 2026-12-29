@@ -5,15 +5,12 @@ use fp_evm::{ExitError, PrecompileFailure};
 use frame_support::{
     BoundedVec,
     dispatch::{DispatchInfo, GetDispatchInfo, PostDispatchInfo},
-    traits::{ConstU32, IsSubType},
+    traits::ConstU32,
 };
 use frame_system::RawOrigin;
 use pallet_evm::{AddressMapping, BalanceConverter, PrecompileHandle, SubstrateBalance};
 use precompile_utils::{EvmResult, prelude::BoundedBytes};
-use sp_runtime::{
-    SaturatedConversion, Vec,
-    traits::{AsSystemOriginSigner, Dispatchable},
-};
+use sp_runtime::{SaturatedConversion, Vec, traits::Dispatchable};
 
 use crate::PrecompileHandleExt;
 use sp_core::U256;
@@ -30,20 +27,13 @@ where
         + pallet_evm::Config
         + pallet_admin_utils::Config
         + pallet_balances::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_admin_utils::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
     const INDEX: u64 = 2056;
@@ -58,20 +48,13 @@ where
         + pallet_evm::Config
         + pallet_admin_utils::Config
         + pallet_balances::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_admin_utils::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
     #[precompile::public("getAlphaPrice(uint16)")]

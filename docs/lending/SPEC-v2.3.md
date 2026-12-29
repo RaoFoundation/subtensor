@@ -319,10 +319,7 @@ A short's profit from a deregistration it helped cause is `P − min(owed_i, C +
 * TAO is burned as interest: the interest of a short, straight from its collateral (update 37). It is also burned at the chain's end of a short whose buy-back paid more than its proceeds: the excess `cost − P` leaves the pool's TAO reserve and total issuance (section 9, update 39). Defaults and end-block force settles burn the same class of excess: SubnetTAO restored above what the open removed (update 57).
 * **Swap fees** (update 19). The trades a holder makes pay the normal swap fee: the sale of `open_short` and the buy-back of `close_short`. The trades the chain makes for lending pay no swap fee: the buy-back of a default (including an end-block force settle), and the chain's full close at an expiry. The interest of a short is no trade (update 37). The deregistration settlement makes no trade.
 * Every TAO movement goes through the custody account of its position, which is a sub-account derived from a hash of (side, holder, subnet, opening block).
-* **Coldkey swap** (update 24). A swap is refused if the new coldkey has any open lending position, short or long, on any subnet.
-  * **At the request.** `announce_coldkey_swap_v2` names the new coldkey in clear. It is refused with `ColdkeySwapDestinationHasLendingPositions`, before the swap fee is taken. The older `announce_coldkey_swap` announces only a hash of the new coldkey, so the chain cannot check it at the request.
-  * **When the swap is carried out** (`swap_coldkey_announced`, and the root call `swap_coldkey`). If the new coldkey has any open position, the whole swap stops and reverts: nothing moves, lending or other.
-  * Otherwise all positions of the old coldkey move to the new coldkey, in the same transaction as the rest of the swap.
+* **Coldkey swap** (update 24). `swap_coldkey` refuses any destination that has an open lending position, short or long, on any subnet (`ColdkeySwapDestinationHasLendingPositions`), rolling the swap back so nothing moves (lending or other). Otherwise all positions of the old coldkey move to the new coldkey in the same transaction as the rest of the swap.
 
 ## 12. Parameters
 
@@ -384,7 +381,7 @@ Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProce
 
 No storage records a deregistration settlement: it is whole in one call.
 
-pallet-subtensor: no price storage and no settlement storage. The dissolution cleanup calls one lending hook, once, with the alpha it has counted for the subnet (section 10). A coldkey swap calls lending at its two points (section 11); its error is `ColdkeySwapDestinationHasLendingPositions`.
+pallet-subtensor: no price storage and no settlement storage. The dissolution cleanup calls one lending hook, once, with the alpha it has counted for the subnet (section 10). A coldkey swap checks and re-keys lending in one transaction (section 11); its error is `ColdkeySwapDestinationHasLendingPositions`.
 
 ## 14. Invariants
 

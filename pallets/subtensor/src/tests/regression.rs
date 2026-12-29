@@ -4,27 +4,22 @@
 use super::claim_root::{fund_pool, register_on_root};
 use super::mock::*;
 use crate::{
-    BasketRate, BasketShares, BurnIncreaseMult, ChainIdentityV2, CheckColdkeySwap,
-    ColdkeySwapAnnouncementDelay, ColdkeySwapAnnouncements, ColdkeySwapDestinationReservations,
-    ColdkeySwapDisputes, ColdkeySwapReservedDestination, ColdkeySwapV2PolicySnapshots,
-    DecayingLock, Error, FirstEmissionBlockNumber, IdentitiesV2, IsNetworkMember, Lock,
+    BasketRate, BasketShares, BurnIncreaseMult, ChainIdentityV2, DecayingLock, Error,
+    FirstEmissionBlockNumber, IdentitiesV2, IsNetworkMember, Lock, MAX_STAKING_HOTKEYS,
     MechanismCountCurrent, PendingBasketDeposits, PendingValidatorEmission, RootClaimableThreshold,
-    SubnetAlphaOut, SubnetEpochIndex, SubnetLimit, SubnetMechanism, SubnetOwnerHotkey,
-    SubtokenEnabled, TotalNetworks, WeightCommits, Weights,
+    StakingHotkeys, SubnetAlphaOut, SubnetEpochIndex, SubnetLimit, SubnetMechanism,
+    SubnetOwnerHotkey, SubtokenEnabled, TotalNetworks, WeightCommits, Weights,
     subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
 };
 use alloc::collections::BTreeMap;
 use frame_support::{
     assert_noop, assert_ok,
     dispatch::{DispatchClass, GetDispatchInfo},
-    traits::ExtendedDispatchable,
 };
-use pallet_subtensor_proxy::{Announcements, Call as ProxyCall, Proxies};
 use sp_core::U256;
-use sp_runtime::traits::Hash;
 use sp_std::collections::btree_set::BTreeSet;
 use substrate_fixed::types::{I96F32, U64F64, U96F32};
-use subtensor_runtime_common::{AlphaBalance, MechId, NetUid, ProxyType, TaoBalance, Token};
+use subtensor_runtime_common::{AlphaBalance, MechId, NetUid, TaoBalance, Token};
 
 // Legacy SDKs must not compose an immediate self-swap from the former Root call's named fields.
 // PROTECTED_REGRESSION: changes require explicit human approval.
@@ -96,151 +91,34 @@ fn coldkey_swap_moves_active_lock_without_payment_consent() {
     }
 }
 
-// A paid, pre-upgrade V2 swap must remain executable with the active lock it accepted.
+// Immediate coldkey swaps onto existing accounts must not force perpetual lock mode.
 // PROTECTED_REGRESSION: changes require explicit human approval.
 #[test]
-fn paid_v491_v2_coldkey_swap_can_move_its_existing_lock() {
+fn swap_coldkey_onto_existing_account_does_not_force_perpetual_lock() {
     new_test_ext(1).execute_with(|| {
-        let source = U256::from(4_201);
-        let destination = U256::from(4_202);
-        let hotkey = U256::from(4_203);
+        let source = U256::from(4_211);
+        let destination = U256::from(4_212);
+        let hotkey = U256::from(4_213);
         let netuid = add_dynamic_network(&hotkey, &source);
         let locked = AlphaBalance::from(2_000_000_u64);
         SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
             &hotkey, &source, netuid, locked,
         );
-        assert_ok!(SubtensorModule::do_lock_stake(
-            &source, netuid, &hotkey, locked
-        ));
-        let ed = ExistentialDeposit::get();
-        add_balance_to_coldkey_account(&source, ed);
-        add_balance_to_coldkey_account(&destination, ed);
-        assert!(SubtensorModule::account_rejects_locked_alpha(&destination));
-
-        // Restore the commitment and reservation that v491 stored after charging the fee.
-        let when = System::block_number();
-        let hash = <Test as frame_system::Config>::Hashing::hash_of(&(
-            b"coldkey-swap-v2-policy",
-            &destination,
-            false,
-        ));
-        ColdkeySwapAnnouncements::<Test>::insert(source, (when, hash));
-        ColdkeySwapV2PolicySnapshots::<Test>::insert(source, false);
-        ColdkeySwapDestinationReservations::<Test>::insert(destination, source);
-        ColdkeySwapReservedDestination::<Test>::insert(source, destination);
-
-        assert_ok!(SubtensorModule::swap_coldkey_announced(
+        assert_ok!(SubtensorModule::set_perpetual_lock(
             RuntimeOrigin::signed(source),
-            destination,
-        ));
-        assert_eq!(
-            SubtensorModule::get_current_locked(&destination, netuid),
-            locked
-        );
-        assert!(!ColdkeySwapAnnouncements::<Test>::contains_key(source));
-    });
-}
-
-// Already-paid v491 swaps must move their locks into destinations eligible under v491.
-// PROTECTED_REGRESSION: changes require explicit human approval.
-#[test]
-fn paid_v491_v2_coldkey_swap_preserves_legacy_lock_admission_and_live_lock_terms() {
-    for opts_into_locked_alpha in [false, true] {
-        new_test_ext(1).execute_with(|| {
-            let source = U256::from(4_201);
-            let destination = U256::from(4_202);
-            let hotkey = U256::from(4_203);
-            let netuid = add_dynamic_network(&hotkey, &source);
-            let locked = AlphaBalance::from(2_000_000_u64);
-            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
-                &hotkey, &source, netuid, locked,
-            );
-            assert_ok!(SubtensorModule::set_perpetual_lock(
-                RuntimeOrigin::signed(source),
-                netuid,
-                true,
-            ));
-            assert_ok!(SubtensorModule::do_lock_stake(
-                &source, netuid, &hotkey, locked
-            ));
-
-            if opts_into_locked_alpha {
-                assert_ok!(SubtensorModule::set_reject_locked_alpha(
-                    RuntimeOrigin::signed(destination),
-                    false,
-                ));
-            } else {
-                IdentitiesV2::<Test>::insert(destination, ChainIdentityV2::default());
-            }
-            let when = System::block_number();
-            let hash = <Test as frame_system::Config>::Hashing::hash_of(&(
-                b"coldkey-swap-v2-policy",
-                &destination,
-                false,
-            ));
-            ColdkeySwapAnnouncements::<Test>::insert(source, (when, hash));
-            ColdkeySwapV2PolicySnapshots::<Test>::insert(source, false);
-            ColdkeySwapDestinationReservations::<Test>::insert(destination, source);
-            ColdkeySwapReservedDestination::<Test>::insert(source, destination);
-            let ed = ExistentialDeposit::get();
-            add_balance_to_coldkey_account(&source, ed);
-            add_balance_to_coldkey_account(&destination, ed);
-
-            assert_ok!(SubtensorModule::swap_coldkey_announced(
-                RuntimeOrigin::signed(source),
-                destination,
-            ));
-            assert_eq!(
-                SubtensorModule::get_current_locked(&destination, netuid),
-                locked
-            );
-            assert_eq!(
-                SubtensorModule::is_perpetual_lock(&destination, netuid),
-                opts_into_locked_alpha
-            );
-            assert_eq!(
-                SubtensorModule::account_rejects_locked_alpha(&destination),
-                !opts_into_locked_alpha
-            );
-        });
-    }
-}
-
-// A paid v491 V2 swap to a previously blank destination keeps v491 lock admission.
-// PROTECTED_REGRESSION: changes require explicit human approval.
-#[test]
-fn paid_v491_v2_coldkey_swap_to_previously_blank_destination_moves_the_lock() {
-    new_test_ext(1).execute_with(|| {
-        let source = U256::from(4_201);
-        let destination = U256::from(4_202);
-        let hotkey = U256::from(4_203);
-        let netuid = add_dynamic_network(&hotkey, &source);
-        let locked = AlphaBalance::from(2_000_000_u64);
-        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
-            &hotkey, &source, netuid, locked,
-        );
-        assert_ok!(SubtensorModule::do_lock_stake(
-            &source, netuid, &hotkey, locked
-        ));
-        add_balance_to_coldkey_account(&source, ExistentialDeposit::get());
-
-        let when = System::block_number();
-        let hash = <Test as frame_system::Config>::Hashing::hash_of(&(
-            b"coldkey-swap-v2-policy",
-            &destination,
+            netuid,
             true,
         ));
-        ColdkeySwapAnnouncements::<Test>::insert(source, (when, hash));
-        ColdkeySwapV2PolicySnapshots::<Test>::insert(source, true);
-        ColdkeySwapDestinationReservations::<Test>::insert(destination, source);
-        ColdkeySwapReservedDestination::<Test>::insert(source, destination);
-        let identity = ChainIdentityV2 {
-            name: b"Destination".to_vec(),
-            ..Default::default()
-        };
-        IdentitiesV2::<Test>::insert(destination, identity.clone());
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &source, netuid, &hotkey, locked
+        ));
+        IdentitiesV2::<Test>::insert(destination, ChainIdentityV2::default());
+        add_balance_to_coldkey_account(
+            &source,
+            ExistentialDeposit::get() + SubtensorModule::get_key_swap_cost(),
+        );
 
-        assert_ok!(SubtensorModule::swap_coldkey_announced(
+        assert_ok!(SubtensorModule::swap_coldkey(
             RuntimeOrigin::signed(source),
             destination,
         ));
@@ -248,73 +126,10 @@ fn paid_v491_v2_coldkey_swap_to_previously_blank_destination_moves_the_lock() {
             SubtensorModule::get_current_locked(&destination, netuid),
             locked
         );
-        assert_eq!(IdentitiesV2::<Test>::get(destination), Some(identity));
-        assert!(!SubtensorModule::same_coldkey_lineage(
-            &source,
-            &destination
-        ));
+        assert!(!SubtensorModule::is_perpetual_lock(&destination, netuid));
+        assert!(DecayingLock::<Test>::get(destination, netuid).is_none());
+        assert!(SubtensorModule::account_rejects_locked_alpha(&destination));
     });
-}
-
-// A paid v491 hash announcement must still move eligible locks after upgrade.
-// PROTECTED_REGRESSION: changes require explicit human approval.
-#[test]
-#[allow(clippy::expect_used)]
-fn paid_v491_hash_coldkey_swap_keeps_its_original_lock_admission() {
-    for pre_upgrade in [true, false] {
-        new_test_ext(1).execute_with(|| {
-            let source = U256::from(4_201);
-            let destination = U256::from(4_202);
-            let hotkey = U256::from(4_203);
-            let netuid = add_dynamic_network(&hotkey, &source);
-            let locked = AlphaBalance::from(2_000_000_u64);
-            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
-                &hotkey, &source, netuid, locked,
-            );
-            assert_ok!(SubtensorModule::do_lock_stake(
-                &source, netuid, &hotkey, locked
-            ));
-            let identity = ChainIdentityV2 {
-                name: b"Destination".to_vec(),
-                ..Default::default()
-            };
-            IdentitiesV2::<Test>::insert(destination, identity.clone());
-
-            let hash = <Test as frame_system::Config>::Hashing::hash_of(&destination);
-            let ed = ExistentialDeposit::get();
-            if pre_upgrade {
-                add_balance_to_coldkey_account(&source, ed);
-                ColdkeySwapAnnouncements::<Test>::insert(source, (System::block_number(), hash));
-            } else {
-                add_balance_to_coldkey_account(&source, ed);
-                ColdkeySwapAnnouncements::<Test>::insert(
-                    source,
-                    (
-                        System::block_number() + ColdkeySwapAnnouncementDelay::<Test>::get(),
-                        hash,
-                    ),
-                );
-            }
-            let (when, _) = ColdkeySwapAnnouncements::<Test>::get(source).expect("announced");
-            System::set_block_number(when);
-            let locked_at_execution = SubtensorModule::get_current_locked(&source, netuid);
-            assert!(locked_at_execution > AlphaBalance::ZERO);
-            assert_ok!(SubtensorModule::swap_coldkey_announced(
-                RuntimeOrigin::signed(source),
-                destination,
-            ));
-            assert_eq!(
-                SubtensorModule::get_current_locked(&destination, netuid),
-                locked_at_execution
-            );
-            assert_eq!(
-                SubtensorModule::get_current_locked(&source, netuid),
-                AlphaBalance::ZERO
-            );
-            assert!(SubtensorModule::account_rejects_locked_alpha(&destination));
-            assert_eq!(IdentitiesV2::<Test>::get(destination), Some(identity));
-        });
-    }
 }
 
 // PROTECTED_REGRESSION: a full hotkey swap must not block the destination hotkey from registering on unrelated subnets; changes require explicit human approval.
@@ -1382,132 +1197,6 @@ fn lease_termination_after_conviction_takeover_preserves_lock_buckets() {
     });
 }
 
-// PROTECTED_REGRESSION: a coldkey swap must not prevent a delayed proxy controller from cancelling a takeover announcement; changes require explicit human approval.
-#[test]
-#[allow(clippy::unwrap_used)]
-fn proxy_controller_can_cancel_only_its_own_announcements_during_coldkey_swap() {
-    new_test_ext(1).execute_with(|| {
-        let pure = U256::from(4_901);
-        let controller = U256::from(4_902);
-        let other_controller = U256::from(4_903);
-        let attacker = U256::from(4_904);
-        for account in [pure, controller, other_controller] {
-            add_balance_to_coldkey_account(&account, TaoBalance::new(1_000_000_000));
-        }
-        assert_ok!(Proxy::add_proxy(
-            RuntimeOrigin::signed(pure),
-            controller,
-            ProxyType::Any,
-            3,
-        ));
-        assert_ok!(Proxy::add_proxy(
-            RuntimeOrigin::signed(pure),
-            other_controller,
-            ProxyType::Any,
-            3,
-        ));
-
-        let takeover_call = RuntimeCall::Proxy(ProxyCall::add_proxy {
-            delegate: attacker,
-            proxy_type: ProxyType::Any,
-            delay: 0,
-        });
-        let first_hash = <Test as frame_system::Config>::Hashing::hash_of(&takeover_call);
-        let second_hash = <Test as frame_system::Config>::Hashing::hash_of(&RuntimeCall::System(
-            frame_system::Call::remark { remark: vec![2] },
-        ));
-        for hash in [first_hash, second_hash] {
-            assert_ok!(Proxy::announce(
-                RuntimeOrigin::signed(controller),
-                pure,
-                hash,
-            ));
-        }
-        assert_ok!(Proxy::announce(
-            RuntimeOrigin::signed(other_controller),
-            pure,
-            first_hash,
-        ));
-
-        ColdkeySwapAnnouncements::<Test>::insert(
-            controller,
-            (
-                System::block_number(),
-                <Test as frame_system::Config>::Hashing::hash_of(&U256::from(4_905)),
-            ),
-        );
-        let remove = |call_hash| {
-            RuntimeCall::Proxy(ProxyCall::remove_announcement {
-                real: pure,
-                call_hash,
-            })
-        };
-        assert_ok!(<CheckColdkeySwap<Test> as ExtendedDispatchable<
-            RuntimeCall,
-        >>::dispatch_with_extension(
-            RuntimeOrigin::signed(controller),
-            remove(first_hash),
-        ));
-        assert_eq!(Announcements::<Test>::get(controller).0.len(), 1);
-        assert_eq!(Announcements::<Test>::get(other_controller).0.len(), 1);
-
-        System::set_block_number(System::block_number() + 3);
-        let execute_takeover = RuntimeCall::Proxy(ProxyCall::proxy_announced {
-            delegate: controller,
-            real: pure,
-            force_proxy_type: Some(ProxyType::Any),
-            call: Box::new(takeover_call),
-        });
-        assert!(
-            <CheckColdkeySwap<Test> as ExtendedDispatchable<RuntimeCall>>::dispatch_with_extension(
-                RuntimeOrigin::signed(attacker),
-                execute_takeover,
-            )
-            .is_err()
-        );
-        assert!(
-            !Proxies::<Test>::get(pure)
-                .0
-                .iter()
-                .any(|definition| definition.delegate == attacker)
-        );
-
-        // A dispute keeps every other controller action frozen, but must not freeze cancellation.
-        ColdkeySwapDisputes::<Test>::insert(controller, System::block_number());
-        let announce = RuntimeCall::Proxy(ProxyCall::announce {
-            real: pure,
-            call_hash: first_hash,
-        });
-        assert_eq!(
-            <CheckColdkeySwap<Test> as ExtendedDispatchable<RuntimeCall>>::dispatch_with_extension(
-                RuntimeOrigin::signed(controller),
-                announce,
-            )
-            .unwrap_err()
-            .error,
-            Error::<Test>::ColdkeySwapDisputed.into(),
-        );
-        assert_ok!(<CheckColdkeySwap<Test> as ExtendedDispatchable<
-            RuntimeCall,
-        >>::dispatch_with_extension(
-            RuntimeOrigin::signed(controller),
-            remove(second_hash),
-        ));
-        assert!(Announcements::<Test>::get(controller).0.is_empty());
-
-        // remove_announcement has no delegate argument: entering the pallet as `controller`
-        // cannot touch an announcement stored under a different delegate.
-        assert!(
-            <CheckColdkeySwap<Test> as ExtendedDispatchable<RuntimeCall>>::dispatch_with_extension(
-                RuntimeOrigin::signed(controller),
-                remove(first_hash),
-            )
-            .is_err()
-        );
-        assert_eq!(Announcements::<Test>::get(other_controller).0.len(), 1);
-    });
-}
-
 // PROTECTED_REGRESSION: a coldkey swap after the owner hotkey changes must not count a lock to that hotkey twice and hand the subnet to its coldkey (finney SN24, block 9503363); changes require explicit human approval.
 #[test]
 fn coldkey_swap_after_owner_hotkey_change_keeps_the_subnet() {
@@ -1840,13 +1529,11 @@ fn test_swap_weight_commits_allows_fresh_commit_and_reveal() {
 }
 
 // Audit finding L1 of lending. A long takes its collateral out of the holder's stake on a
-// hotkey and returns it when it ends. If a hotkey swap retired that hotkey and a
-// coldkey-swap announcement then reserved its address, the address cannot become a hotkey
+// hotkey and returns it when it ends. If a hotkey swap retired that hotkey and the
+// holder's list of staking hotkeys cannot take it back, the address cannot become a hotkey
 // account again. Alpha returned there could not be unstaked or moved
 // (`HotKeyAccountNotExists`). The return must go to the owner hotkey of the subnet, where
 // the holder can unstake it, and must fail with nothing moved if no hotkey can take it.
-// Announcement written to storage after PR #3397 closed `announce_coldkey_swap_v2`:
-// approved by Jacob 2026-12-09 19:25 UTC.
 // PROTECTED_REGRESSION: changes require explicit human approval.
 #[test]
 fn lending_collateral_returned_after_its_hotkey_was_retired_and_reserved_can_be_unstaked() {
@@ -1857,7 +1544,6 @@ fn lending_collateral_returned_after_its_hotkey_was_retired_and_reserved_can_be_
         let validator_hotkey = U256::from(5_304);
         let new_validator_hotkey = U256::from(5_305);
         let hank = U256::from(5_306);
-        let announcer = U256::from(5_307);
         let netuid = add_dynamic_network(&owner_hotkey, &owner_coldkey);
         fund_pool(netuid);
         assert_eq!(SubnetOwnerHotkey::<Test>::try_get(netuid), Ok(owner_hotkey));
@@ -1886,8 +1572,7 @@ fn lending_collateral_returned_after_its_hotkey_was_retired_and_reserved_can_be_
         ));
         assert_eq!(stake_on(&validator_hotkey), AlphaBalance::ZERO);
 
-        // The validator retires the hotkey by a swap, and a coldkey-swap announcement
-        // reserves its address: it cannot become Hank's hotkey.
+        // The validator retires the hotkey by a swap.
         assert_ok!(SubtensorModule::perform_hotkey_swap_on_all_subnets(
             &validator_hotkey,
             &new_validator_hotkey,
@@ -1896,22 +1581,16 @@ fn lending_collateral_returned_after_its_hotkey_was_retired_and_reserved_can_be_
             false,
         ));
         assert!(!SubtensorModule::hotkey_account_exists(&validator_hotkey));
-        // The announcement was made before PR #3397 closed `announce_coldkey_swap_v2`: its
-        // commitment, V2 policy snapshot and destination reservation, as that call stored them.
-        let when = System::block_number() + ColdkeySwapAnnouncementDelay::<Test>::get();
-        ColdkeySwapAnnouncements::<Test>::insert(
-            announcer,
-            (
-                when,
-                SubtensorModule::coldkey_swap_v2_announcement_hash(&validator_hotkey, true),
-            ),
-        );
-        ColdkeySwapV2PolicySnapshots::<Test>::insert(announcer, true);
-        ColdkeySwapDestinationReservations::<Test>::insert(validator_hotkey, announcer);
-        ColdkeySwapReservedDestination::<Test>::insert(announcer, validator_hotkey);
+        // Hank's list of staking hotkeys is full, with the owner hotkey on it: the retired
+        // hotkey cannot become Hank's again.
+        let mut full: Vec<U256> = (0..MAX_STAKING_HOTKEYS.saturating_sub(1))
+            .map(|i| U256::from(90_000_u32.saturating_add(i)))
+            .collect();
+        full.push(owner_hotkey);
+        StakingHotkeys::<Test>::insert(hank, full);
         assert_noop!(
             SubtensorModule::create_account_if_non_existent(&hank, &validator_hotkey),
-            Error::<Test>::ColdkeySwapDestinationReserved
+            Error::<Test>::TooManyStakingHotkeys
         );
 
         // The long ends. The collateral goes to the owner hotkey of the subnet, under
@@ -1986,28 +1665,18 @@ fn coldkey_swap_fits_a_block_at_the_largest_subnet_count() {
             );
             declared
         };
-        assert_fits(crate::Call::announce_coldkey_swap_v2 {
-            new_coldkey: destination,
-        });
-        assert_fits(crate::Call::swap_coldkey {
+        let declared = assert_fits(crate::Call::swap_coldkey {
             destination_coldkey: destination,
         });
-        let declared = assert_fits(crate::Call::swap_coldkey_announced {
-            new_coldkey: destination,
-        });
 
-        add_balance_to_coldkey_account(&source, ExistentialDeposit::get());
-        assert_ok!(SubtensorModule::seed_coldkey_swap_v2_announcement(
+        add_balance_to_coldkey_account(
             &source,
-            &destination,
-        ));
-        let (when, _) = ColdkeySwapAnnouncements::<Test>::get(source).expect("announced");
-        System::set_block_number(when);
-        let actual =
-            SubtensorModule::swap_coldkey_announced(RuntimeOrigin::signed(source), destination)
-                .expect("swap succeeds")
-                .actual_weight
-                .expect("actual weight reported");
+            ExistentialDeposit::get() + SubtensorModule::get_key_swap_cost(),
+        );
+        let actual = SubtensorModule::swap_coldkey(RuntimeOrigin::signed(source), destination)
+            .expect("swap succeeds")
+            .actual_weight
+            .expect("actual weight reported");
         assert!(actual.all_lte(declared));
         assert_eq!(
             SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(

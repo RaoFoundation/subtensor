@@ -36,10 +36,6 @@
     "seconds": 1
   },
   {
-    "test": "intent_clear_coldkey_swap_announcement",
-    "seconds": 1
-  },
-  {
     "test": "intent_commit_weights",
     "seconds": 1
   },
@@ -57,10 +53,6 @@
   },
   {
     "test": "intent_decrease_take",
-    "seconds": 1
-  },
-  {
-    "test": "intent_dispute_coldkey_swap",
     "seconds": 1
   },
   {
@@ -225,10 +217,6 @@
   },
   {
     "test": "intent_swap_coldkey",
-    "seconds": 1
-  },
-  {
-    "test": "intent_swap_coldkey_announced",
     "seconds": 1
   },
   {

@@ -1969,10 +1969,16 @@ mod pq_migration_policy_tests {
             );
             assert!(PqMigrationAccountState::has_state(&account));
             pallet_subtensor::OwnedHotkeys::<Runtime>::remove(&account);
-            pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::insert(
+            let _ = <crate::Balances as frame_support::traits::Currency<_>>::make_free_balance_be(
                 &account,
-                (0_u32, sp_core::H256::repeat_byte(39)),
+                crate::TaoBalance::new(1_000_000_000),
             );
+            assert_ok!(crate::Proxy::add_proxy_delegate(
+                &account,
+                AccountId::new([39; 32]),
+                crate::ProxyType::Any,
+                0,
+            ));
             assert!(PqBindingGuard::ensure_ec_bind(&account).is_err());
             assert_ok!(PqBindingGuard::ensure_can_bind(&account));
         });
@@ -2004,11 +2010,6 @@ fn check_pq_authority_ready_inner(
                 )
         }),
         DispatchError::Other("MlDsaRequiresPqDelegates")
-    );
-    ensure!(
-        !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(account)
-            && !pallet_subtensor::ColdkeySwapDisputes::<Runtime>::contains_key(account),
-        DispatchError::Other("MlDsaPendingColdkeySwap")
     );
     ensure!(
         pallet_multisig::Multisigs::<Runtime>::iter_key_prefix(account)
@@ -2274,8 +2275,6 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
         );
         crate::evm_origin::prepare_hashed_alias(account)?;
         crate::Proxy::remove_all_proxy_delegates(account);
-        pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::remove(account);
-        pallet_subtensor::ColdkeySwapDisputes::<Runtime>::remove(account);
         Ok(())
     }
 
@@ -2542,8 +2541,6 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
         );
         crate::evm_origin::prepare_hashed_alias(account)?;
         crate::Proxy::remove_all_proxy_delegates(account);
-        pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::remove(account);
-        pallet_subtensor::ColdkeySwapDisputes::<Runtime>::remove(account);
         Ok(())
     }
 

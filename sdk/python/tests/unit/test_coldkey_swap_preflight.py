@@ -5,7 +5,6 @@ import pytest
 
 from bittensor._transport.errors import StorageFunctionNotFound
 from bittensor.intents import SwapColdkey
-from bittensor.reads.accounts import coldkey_swap_announcement
 from bittensor.sp_core import ss58_encode
 
 SOURCE = ss58_encode(bytes([1] * 32))
@@ -79,16 +78,6 @@ async def test_swap_preflight_checks_proxy_grant_when_proxied(grants, expect_blo
         assert preview.blocks == []
     else:
         assert preview.blocks == [f"a proxied coldkey swap needs an {expect_block}"]
-
-
-@pytest.mark.asyncio
-async def test_swap_status_after_storage_retirement_and_on_rpc_failure():
-    view = SimpleNamespace(query=AsyncMock(side_effect=StorageFunctionNotFound("retired")))
-    view.at = AsyncMock(return_value=view)
-    assert await coldkey_swap_announcement(view, SOURCE) is None
-    view.query.side_effect = OSError("RPC unavailable")
-    with pytest.raises(OSError, match="RPC unavailable"):
-        await coldkey_swap_announcement(view, SOURCE)
 
 
 @pytest.mark.asyncio

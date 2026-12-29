@@ -3,4 +3,4 @@ source: runtime/tests/fee_baseline.rs
 description: lending_set_is_longing_enabled
 expression: fee
 ---
-68532
+53679

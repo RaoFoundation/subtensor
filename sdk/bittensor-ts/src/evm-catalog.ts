@@ -4315,8 +4315,11 @@ export const PRECOMPILE_CATALOG = {
       "swapColdkey": "coldkey (moves everything it owns to the new coldkey)"
     },
     "deprecatedFunctions": {
-      "announceColdkeySwap": "always fails on chain; use swapColdkey",
-      "announceColdkeySwapV2": "always fails on chain; use swapColdkey"
+      "announceColdkeySwap": "always reverts on chain; use swapColdkey",
+      "announceColdkeySwapV2": "always reverts on chain; use swapColdkey",
+      "executeAnnouncedColdkeySwap": "always reverts on chain; use swapColdkey",
+      "disputeColdkeySwap": "always reverts on chain; use swapColdkey",
+      "clearColdkeySwapAnnouncement": "always reverts on chain; use swapColdkey"
     }
   },
   "staking-v2": {
@@ -6396,7 +6399,10 @@ export const PRECOMPILE_CATALOG = {
       "decreaseAllowance": "approving coldkey",
       "transferStakeFrom": "approved spender"
     },
-    "deprecatedFunctions": {}
+    "deprecatedFunctions": {
+      "getColdkeySwapStatus": "always returns empty status on chain; coldkey swaps are immediate",
+      "getColdkeySwapDelays": "always returns (0, 0) on chain; coldkey swaps are immediate"
+    }
   },
   "uid-lookup": {
     "name": "uid-lookup",

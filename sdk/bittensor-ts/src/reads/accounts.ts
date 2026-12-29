@@ -1,4 +1,4 @@
-import { type ReadView, type ChainRecord, missingMetadataFeature, st, num, bal, toHex, blockOf } from './base'
+import { type ReadView, type ChainRecord, st, num, bal, toHex, blockOf } from './base'
 export const accountReads = {
   balance: async (view: ReadView, p: { coldkey_ss58: string }) => bal(view, (await view.query(['System', 'Account'], [p.coldkey_ss58]))?.data?.free),
   balances: async (view: ReadView, p: { coldkey_ss58s: string[] }) => {
@@ -13,28 +13,6 @@ export const accountReads = {
   proxy_announcements: async (view: ReadView, p: { delegate_ss58: string }) => {
     const [rows, deposit] = await view.query(['Proxy', 'Announcements'], [p.delegate_ss58]) ?? [[], 0n]
     return { announcements: (rows as ChainRecord[]).map(row => ({ real: String(row.real), call_hash: String(row.call_hash), height: num(row.height) })), deposit: bal(view, deposit) }
-  },
-  coldkey_swap_announcement: async (view: ReadView, p: { coldkey_ss58: string }) => {
-    view = await view.at()
-    const queryOptional = async (name: string) => {
-      const item = st(name)
-      if (view.hasStorage && await view.hasStorage(item) === false) return null
-      try {
-        return await view.query(item, [p.coldkey_ss58])
-      } catch (error) {
-        if (missingMetadataFeature(error)) return null
-        throw error
-      }
-    }
-    const [value, dispute, policy] = await Promise.all([
-      queryOptional('ColdkeySwapAnnouncements'),
-      queryOptional('ColdkeySwapDisputes'),
-      queryOptional('ColdkeySwapV2PolicySnapshots'),
-    ])
-    if (policy != null && typeof policy !== 'boolean') throw new TypeError('invalid coldkey swap policy snapshot')
-    const recovery = dispute != null && num(dispute) === 0
-    if (!value && !recovery) return null
-    return { execute_block: value ? num(value[0]) : null, new_coldkey_hash: value ? String(value[1]) : null, import_source_policies: policy ?? null, disputed: Boolean(dispute), dispute_block: dispute ? num(dispute) : null, recovery_locked: recovery }
   },
   multisig: async (view: ReadView, p: { account_ss58: string; call_hash: string }) => {
     const hash = p.call_hash.startsWith('0x') ? p.call_hash : `0x${p.call_hash}`

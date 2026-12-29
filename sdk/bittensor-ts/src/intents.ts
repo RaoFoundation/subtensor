@@ -502,8 +502,6 @@ async function prepare(intent: Intent, reader: IntentReader, context: IntentCont
       plan.preview = lending.preview
       break
     }
-    case 'swap_coldkey_announced': plan.call = simpleCall(op, a); plan.warnings = ['irreversible: all balance, stake, and subnet ownership move to the announced destination']; break
-    case 'clear_coldkey_swap_announcement': case 'dispute_coldkey_swap': case 'release_own_coldkey_swap_destination_reservation': plan.call = simpleCall(op, a); break
     case 'trim_subnet': plan.call = simpleCall(op, a); break
     case 'trim_null_subnet_batch': plan.call = simpleCall(op, a); plan.warnings = ['a successful batch may only clean pending commits; read NullPruningTarget and SubnetworkN before continuing']; break
     case 'set_mechanism_count': plan.call = simpleCall(op, a); break

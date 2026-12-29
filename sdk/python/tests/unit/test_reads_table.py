@@ -49,7 +49,6 @@ def seeded_substrate() -> FakeSubstrate:
         ("DelegateInfoRuntimeApi", "get_delegates", []),
         ("DelegateInfoRuntimeApi", "get_delegate", None),
         ("DelegateInfoRuntimeApi", "get_delegated", []),
-        ("ColdkeySwapRuntimeApi", "get_scheduled_coldkey_swap", None),
         ("SwapRuntimeApi", "sim_swap_tao_for_alpha", EMPTY_SWAP_SIM),
         ("SwapRuntimeApi", "sim_swap_alpha_for_tao", EMPTY_SWAP_SIM),
         ("SwapRuntimeApi", "current_alpha_price", 10**9),

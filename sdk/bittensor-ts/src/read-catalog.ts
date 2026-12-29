@@ -237,15 +237,6 @@ export const READ_CATALOG = [
     "summary": "Lock state for a coldkey on a subnet, or None if no lock exists."
   },
   {
-    "name": "coldkey_swap_announcement",
-    "category": "Accounts & keys",
-    "params": {
-      "coldkey_ss58": "string"
-    },
-    "defaults": {},
-    "summary": "A coldkey's swap state (execute block, new-key hash, dispute, recovery lock), or None."
-  },
-  {
     "name": "collateral_policy",
     "category": "Mining & collateral",
     "params": {
@@ -1267,7 +1258,6 @@ export interface ReadParams {
   childkey_threshold_suspended: { hotkey_ss58: ReadAddress }
   children: { hotkey_ss58: ReadAddress; netuid: number }
   coldkey_lock: { coldkey_ss58: ReadAddress; netuid: number }
-  coldkey_swap_announcement: { coldkey_ss58: ReadAddress }
   collateral_policy: { netuid: number }
   commit_burn: { netuid: number; mechid?: number; channel?: number }
   commit_reveal_enabled: { netuid: number }

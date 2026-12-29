@@ -10,7 +10,6 @@ const BLOCK_PRODUCTION_POLL_MS = 1_000;
 const RUN_ID = process.env.PROXY_FILTER_RUN_ID ?? `run${Date.now()}p${process.pid}`;
 const FUND_SOURCE_URI = process.env.PROXY_FILTER_FUND_SOURCE_URI ?? "//Alice";
 const FUND_AMOUNT = BigInt(process.env.PROXY_FILTER_FUND_AMOUNT ?? "5000000000000");
-const ZERO_HASH = `0x${"00".repeat(32)}`;
 
 const PROXY_TYPES = ["NonFungible", "SwapHotkey", "NonTransfer", "Owner", "Validate", "Weights"];
 
@@ -20,6 +19,7 @@ const real = keyring.addFromUri(`//ProxyFilterSecurity//${RUN_ID}//real`);
 const delegate = keyring.addFromUri(`//ProxyFilterSecurity//${RUN_ID}//delegate`);
 const dummyHotkey = keyring.addFromUri(`//ProxyFilterSecurity//${RUN_ID}//dummy-hotkey`);
 const replacementHotkey = keyring.addFromUri(`//ProxyFilterSecurity//${RUN_ID}//replacement-hotkey`);
+const ZERO_HASH = `0x${"00".repeat(32)}`;
 const logger = createTempLogger("test-proxy-filter-security-regressions.log");
 logger.captureConsole();
 
@@ -69,6 +69,18 @@ async function main() {
       "NonFungible denies announceColdkeySwap",
       "NonFungible",
       api.tx.subtensorModule.announceColdkeySwap(ZERO_HASH)
+    );
+
+    await expectProxyTypeDenied(
+      "NonTransfer denies swapColdkey",
+      "NonTransfer",
+      api.tx.subtensorModule.swapColdkey(replacementHotkey.address)
+    );
+
+    await expectProxyTypeDenied(
+      "NonFungible denies swapColdkey",
+      "NonFungible",
+      api.tx.subtensorModule.swapColdkey(replacementHotkey.address)
     );
 
     await expectProxyTypeDenied(
@@ -139,6 +151,7 @@ async function assertMetadataAvailable() {
     ["Proxy.proxy", api.tx.proxy?.proxy],
     ["SubtensorModule.swapHotkeyV2", api.tx.subtensorModule?.swapHotkeyV2],
     ["SubtensorModule.announceColdkeySwap", api.tx.subtensorModule?.announceColdkeySwap],
+    ["SubtensorModule.swapColdkey", api.tx.subtensorModule?.swapColdkey],
     // sudo_set_subnet_owner_hotkey (call 64) was deprecated for
     // sudo_set_sn_owner_hotkey (call 67); the Owner-proxy denial property
     // is the same.

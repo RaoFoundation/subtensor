@@ -174,6 +174,10 @@ export function createProtectedProxyBackend(client: ProtectedProxyClient, option
       if (blockHash(await client.blockHash(receipt.blockNumber)) !== blockHash(receipt.blockHash)) return null
       return { ...receipt, status: 'finalized' }
     },
+    finalizedHead: async () => {
+      const hash = blockHash(await (client.finalizedHead ? client.finalizedHead() : client.rpc('chain_getFinalizedHead', [])))
+      return { hash, block: await client.blockNumber(hash) }
+    },
   }
   return backend
 }

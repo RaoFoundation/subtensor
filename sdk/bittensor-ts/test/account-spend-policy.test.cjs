@@ -14,7 +14,6 @@ const cases = [
   ['swap_hotkey', { hotkey_ss58: alice.ss58Address, new_hotkey_ss58: bob.ss58Address }],
   ['swap_hotkey', { hotkey_ss58: alice.ss58Address, new_hotkey_ss58: bob.ss58Address, netuid: 1 }],
   ['swap_coldkey', { new_coldkey_ss58: bob.ss58Address }],
-  ['swap_coldkey_announced', { new_coldkey_ss58: bob.ss58Address }],
 ]
 
 // PROTECTED_REGRESSION: burns and full coldkey migrations cannot bypass semantic or native TAO spend caps; changes require explicit human approval.

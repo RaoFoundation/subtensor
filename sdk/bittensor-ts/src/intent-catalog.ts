@@ -640,32 +640,6 @@ export const INTENT_CATALOG = [
     "money_fields": []
   },
   {
-    "name": "clear_coldkey_swap_announcement",
-    "summary": "Cancel a pending coldkey swap announcement (after the reannouncement delay).",
-    "description": "Cancel a pending coldkey swap announcement (after the reannouncement delay).\n\nWithdraws this coldkey's own pending swap announcement so the swap can no\nlonger be executed — use it if you announced to the wrong key or changed\nyour mind. Only clearable once the current block reaches the swap's\nexecute block plus the reannouncement delay — i.e. roughly the\nannouncement delay (~5 days) PLUS the reannouncement delay (~1 day) after\nannouncing — so it cannot be used to rapidly cycle announcements. Nothing\nmoves; use `swap_coldkey` for a new swap, since announcements are closed. If the\nannouncement was made by an attacker, `dispute_coldkey_swap` is the\nright call instead.",
-    "signer": "coldkey",
-    "origin": "signed",
-    "verify": null,
-    "wraps": [
-      [
-        "SubtensorModule",
-        "clear_coldkey_swap_announcement"
-      ]
-    ],
-    "docs_url": "https://www.bittensor.com/docs/tx/clear-coldkey-swap-announcement",
-    "input_schema": {
-      "type": "object",
-      "properties": {},
-      "required": [],
-      "additionalProperties": false
-    },
-    "mev_shield_default": false,
-    "mev_shield_required": false,
-    "all_amount_fields": [],
-    "defaults": {},
-    "money_fields": []
-  },
-  {
     "name": "close_buy_long",
     "summary": "Close your buying long on a subnet: the locked alpha repays the TAO, and you get the rest.",
     "description": "Close your buying long on a subnet: the locked alpha repays the TAO, and you get the rest.\n\nCloses the whole buying long; there is no partial close. The chain settles\nthe accrued interest by selling a part of the locked alpha, sells more of it\nto put the borrowed TAO back into the pool, puts back the alpha it took out\nof the pool at the open, and returns what is left of the locked alpha to\nyour stake on the hotkey it came from. Both sales pay no swap fee.\n\nThe close takes no TAO from the free balance. It fails with\n`CloseInsolvent` when the locked alpha does not sell for the borrowed TAO;\nsuch a buying long stays open until the price rises enough, or until it\ndefaults. The `quote_close_buy_long` read gives the amounts now. A plan's\n`preview` holds `interest_tao`, `interest_alpha_sold`, `repay_tao`,\n`repay_alpha_sold` and `collateral_returned_alpha` as exact decimal\nstrings.",
@@ -1295,32 +1269,6 @@ export const INTENT_CATALOG = [
     "defaults": {
       "hotkey_ss58": null
     },
-    "money_fields": []
-  },
-  {
-    "name": "dispute_coldkey_swap",
-    "summary": "Freeze this coldkey entirely until root resolves the dispute.",
-    "description": "Freeze this coldkey entirely until root resolves the dispute.\n\nThe recovery path for a compromised coldkey: if a swap was announced on\nyour coldkey that you did not initiate, disputing freezes the account\nentirely — the chain rejects ALL signed extrinsics from it, including\nexecuting the swap, clearing the announcement, or disputing again — until\nroot clears the state via `reset_coldkey_swap`. Sign it from the\naffected coldkey itself. It does not cancel the announcement or move\nanything — it locks the situation so an attacker cannot complete the\ntakeover while governance investigates; only root can unfreeze. Use\n`clear_coldkey_swap_announcement` instead to withdraw an announcement\nyou made yourself.",
-    "signer": "coldkey",
-    "origin": "signed",
-    "verify": null,
-    "wraps": [
-      [
-        "SubtensorModule",
-        "dispute_coldkey_swap"
-      ]
-    ],
-    "docs_url": "https://www.bittensor.com/docs/tx/dispute-coldkey-swap",
-    "input_schema": {
-      "type": "object",
-      "properties": {},
-      "required": [],
-      "additionalProperties": false
-    },
-    "mev_shield_default": false,
-    "mev_shield_required": false,
-    "all_amount_fields": [],
-    "defaults": {},
     "money_fields": []
   },
   {
@@ -3166,32 +3114,6 @@ export const INTENT_CATALOG = [
         "delegate_ss58",
         "call_hash"
       ],
-      "additionalProperties": false
-    },
-    "mev_shield_default": false,
-    "mev_shield_required": false,
-    "all_amount_fields": [],
-    "defaults": {},
-    "money_fields": []
-  },
-  {
-    "name": "release_own_coldkey_swap_destination_reservation",
-    "summary": "Free a coldkey-swap destination reservation that names this account.",
-    "description": "Free a coldkey-swap destination reservation that names this account.\n\nAnnounce exclusively reserves its destination so a third party cannot\nregister that address as a hotkey during the delay. If someone else\nannounced a swap into your coldkey (or you no longer want the hold), sign\nthis from the reserved destination to drop exclusivity. The announcer's\nannouncement may still exist; reservations also expire after\n`when + reannouncement delay`.",
-    "signer": "coldkey",
-    "origin": "signed",
-    "verify": null,
-    "wraps": [
-      [
-        "SubtensorModule",
-        "release_own_coldkey_swap_destination_reservation"
-      ]
-    ],
-    "docs_url": "https://www.bittensor.com/docs/tx/release-own-coldkey-swap-destination-reservation",
-    "input_schema": {
-      "type": "object",
-      "properties": {},
-      "required": [],
       "additionalProperties": false
     },
     "mev_shield_default": false,
@@ -5929,39 +5851,6 @@ export const INTENT_CATALOG = [
     "money_fields": []
   },
   {
-    "name": "swap_coldkey_announced",
-    "summary": "Execute a previously announced coldkey swap (after the delay has passed).",
-    "description": "Execute a previously announced coldkey swap (after the delay has passed).\n\nFinishes a swap announced before announcements closed: confirms the new\ncoldkey and moves everything the signing coldkey owns — balance, stake, and subnet ownership\n— to it (merging with any assets already on the destination). Irreversible\nonce included. The revealed key must hash to exactly what\nthe announcement committed to, and the call fails if the\nannouncement delay has not elapsed, no announcement exists, or the swap\nis frozen by a dispute. After it succeeds, the old coldkey is empty; all\nfuture operations sign with the new coldkey.",
-    "signer": "coldkey",
-    "origin": "signed",
-    "verify": null,
-    "wraps": [
-      [
-        "SubtensorModule",
-        "swap_coldkey_announced"
-      ]
-    ],
-    "docs_url": "https://www.bittensor.com/docs/tx/swap-coldkey-announced",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "new_coldkey_ss58": {
-          "type": "string",
-          "description": "Coldkey receiving everything; must match the previously announced hash exactly."
-        }
-      },
-      "required": [
-        "new_coldkey_ss58"
-      ],
-      "additionalProperties": false
-    },
-    "mev_shield_default": false,
-    "mev_shield_required": false,
-    "all_amount_fields": [],
-    "defaults": {},
-    "money_fields": []
-  },
-  {
     "name": "swap_hotkey",
     "summary": "Swap a hotkey for a new one (all subnets, or one netuid).",
     "description": "Swap a hotkey for a new one (all subnets, or one netuid).\n\nRe-keys the neuron identity: the old hotkey's registrations, stake, and\nhistory move to `new_hotkey_ss58`, either everywhere (`netuid` omitted)\nor on a single subnet. The all-subnets swap recycles 0.1 TAO from the\ncoldkey; the per-subnet swap recycles 0.001 TAO. Both respect a\n7,200-block (one day) per-(subnet, coldkey) cooldown — the all-subnets\nswap checks and records it on every subnet the old hotkey participates\nin. The old hotkey stops earning immediately, so update running\nminers/validators to sign with the new key at the same time. The new\nhotkey must not already be registered where the swap applies, so plan\nthe change rather than iterating. This wraps the legacy `swap_hotkey`\nextrinsic, deprecated on chain in favor of `swap_hotkey_v2`;\nbehavior is identical to `swap_hotkey_v2` with `keep_stake=false`\n(stake moves to the new hotkey). This rotates a leaked hotkey without\ntouching the coldkey; a compromised coldkey needs a coldkey swap\ninstead.",
@@ -6249,7 +6138,7 @@ export const INTENT_CATALOG = [
   {
     "name": "transfer_gamma",
     "summary": "Send gamma on a subnet to another coldkey.",
-    "description": "Send gamma on a subnet to another coldkey.\n\nSends exactly `amount_gamma` from your gamma balance, or your deposit at\n`origin_hotkey_ss58`, to the gamma balance of `dest_coldkey_ss58`, or\nits deposit at `destination_hotkey_ss58`, opening one with no daily spend\ncap if there is none: only at a hotkey no other coldkey owns, and while the\nreceiver holds fewer than 32 deposits across subnets and has no coldkey swap\nunderway. The amount is at least 0.1 gamma, leaving none or at least as\nmuch. A transfer that empties your deposit closes it.",
+    "description": "Send gamma on a subnet to another coldkey.\n\nSends exactly `amount_gamma` from your gamma balance, or your deposit at\n`origin_hotkey_ss58`, to the gamma balance of `dest_coldkey_ss58`, or\nits deposit at `destination_hotkey_ss58`, opening one with no daily spend\ncap if there is none: only at a hotkey no other coldkey owns, and while the\nreceiver holds fewer than 32 deposits across subnets. The amount is at\nleast 0.1 gamma, leaving none or at least as much. A transfer that empties\nyour deposit closes it.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,

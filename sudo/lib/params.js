@@ -29,8 +29,6 @@ const params = [
   ["net_tao_flow_enabled", "NetTaoFlowEnabled", "enabled"],
   ["max_mechanism_count", "MaxMechanismCount", "maxMechanismCount"],
   ["start_call_delay", "StartCallDelay", "delay"],
-  ["coldkey_swap_announcement_delay", "ColdkeySwapAnnouncementDelay", "duration"],
-  ["coldkey_swap_reannouncement_delay", "ColdkeySwapReannouncementDelay", "duration"],
   ["basket_min_trade_tao", "BasketMinTradeTao", "minTradeRao"],
   ["basket_concentration_cap", "BasketConcentrationCap", "cap"],
   ["basket_trading_enabled", "BasketTradingEnabled", "enabled"],

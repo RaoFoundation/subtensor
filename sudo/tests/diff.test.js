@@ -97,7 +97,7 @@ function fakeApi() {
 
 test("loads every declared parameter and rejects unknown tables", () => {
   const { toml, values } = fixture();
-  assert.equal(Object.keys(values).length, 51);
+  assert.equal(Object.keys(values).length, 49);
   assert.equal(loadParams(toml).values.subnet_limit, "6");
   assert.throws(() => loadParams(toml + "\n[not_a_global]\nvalue = 1\n"), /Unknown tables/);
 });
@@ -137,7 +137,7 @@ test("skips unchanged values and proposes only deliberate file edits", () => {
   const chain = { ...values, subnet_limit: "99", tx_rate_limit: "99" };
   const desired = { ...values, subnet_limit: "160" };
   const diff = compare(desired, chain, values);
-  assert.equal(diff.unchanged.length, 49);
+  assert.equal(diff.unchanged.length, 47);
   assert.deepEqual(diff.changed.map((entry) => entry.key), ["subnet_limit"]);
   assert.deepEqual(diff.drift.map((entry) => entry.key), ["tx_rate_limit"]);
 });

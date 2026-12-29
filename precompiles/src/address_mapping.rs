@@ -6,12 +6,11 @@ use crate::{PrecompileExt, extensions::PrecompileHandleExt};
 use sp_core::{ByteArray, H256};
 
 use frame_support::dispatch::{DispatchInfo, GetDispatchInfo, PostDispatchInfo};
-use frame_support::traits::IsSubType;
 use pallet_evm::PrecompileHandle;
 use pallet_subtensor_proxy as pallet_proxy;
 use precompile_utils::EvmResult;
 use precompile_utils::prelude::Address;
-use sp_runtime::traits::{AsSystemOriginSigner, Dispatchable};
+use sp_runtime::traits::Dispatchable;
 
 pub struct AddressMappingPrecompile<R>(PhantomData<R>);
 
@@ -22,17 +21,10 @@ where
         + pallet_crowdloan::Config
         + pallet_evm::Config
         + pallet_proxy::Config
-        + pallet_subtensor::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + ByteArray + Into<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
-    <R as frame_system::Config>::RuntimeCall: From<pallet_crowdloan::Call<R>>
-        + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>,
     <R as frame_system::Config>::RuntimeCall: From<pallet_crowdloan::Call<R>>
         + GetDispatchInfo
         + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
@@ -49,17 +41,10 @@ where
         + pallet_crowdloan::Config
         + pallet_evm::Config
         + pallet_proxy::Config
-        + pallet_subtensor::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + ByteArray + Into<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
-    <R as frame_system::Config>::RuntimeCall: From<pallet_crowdloan::Call<R>>
-        + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>,
     <R as frame_system::Config>::RuntimeCall: From<pallet_crowdloan::Call<R>>
         + GetDispatchInfo
         + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,

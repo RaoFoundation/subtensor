@@ -3,4 +3,4 @@ source: runtime/tests/fee_baseline.rs
 description: system_authorize_upgrade
 expression: fee
 ---
-70981
+55981

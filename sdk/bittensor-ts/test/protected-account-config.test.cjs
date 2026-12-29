@@ -58,7 +58,8 @@ test('authority helpers distinguish live controller grants from separate allow k
   assert.equal(config.rotationComplete(identity, [newGrant, grants[2]], rotation), false)
   assert.equal(config.rotationComplete(identity, [newGrant, grants[3]], rotation), true)
   assert.equal(config.protectedSetupPending({ setup: { status: 'pending' } }), true)
-  assert.equal(config.protectedSetupPending({ setup: { status: 'ready' }, coldkey_swap: { status: 'announced' } }), false)
+  assert.equal(config.protectedSetupPending({ setup: { status: 'ready' }, coldkey_swap: { status: 'announced' } }), true)
+  assert.equal(config.protectedSetupPending({ setup: { status: 'ready' }, coldkey_swap: { status: 'executed' } }), false)
 })
 
 test('nested pending grants and management payloads cannot disappear behind labels', () => {
@@ -163,10 +164,12 @@ test('migration reservation permits one submitter and preserves concurrent setup
   assert.equal(saved.coldkey_swap.status, 'submitting')
   assert.equal(saved.setup.status, 'waiting_for_migration')
   assert.deepEqual(saved.pending_allows, ['Staking'])
-  for (const status of ['submitting', 'uncertain', 'awaiting_approval', 'announced', 'executed']) {
+  for (const status of ['submitting', 'uncertain', 'awaiting_approval', 'executed']) {
     await left.patch('main', chainA, { coldkey_swap: { status } })
     assert.equal((await right.reserveMigration('main', chainA, 'id:2')).created, false, status)
   }
+  await left.patch('main', chainA, { coldkey_swap: { status: 'announced' } })
+  assert.equal((await right.reserveMigration('main', chainA, 'id:2')).created, true)
   await left.patch('main', chainA, { coldkey_swap: { status: 'failed' } })
   assert.equal((await right.reserveMigration('main', chainA, 'id:2')).created, true)
   await assert.rejects(left.reserveMigration('main', chainA, 'id:3'), /differs/)

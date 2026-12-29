@@ -420,7 +420,7 @@ pub(crate) fn evaluate(operation: &str, input: Value) -> Result<Value, PolicyErr
         }
         "transaction.receiving_direct" => Ok(json!(matches!(
             input["op"].as_str(),
-            Some("swap_coldkey_announced" | "pow_register" | "execute_proxy_announced")
+            Some("pow_register" | "execute_proxy_announced")
         ))),
         "transaction.receiving_registration" => {
             let target = receiving_target(input["op"].as_str().unwrap_or(""));
@@ -1061,11 +1061,7 @@ pub(crate) fn unbounded_account_spend(operation: &str) -> bool {
         operation
             .strip_prefix("SubtensorModule.")
             .unwrap_or(operation),
-        "root_register"
-            | "swap_hotkey"
-            | "swap_hotkey_v2"
-            | "swap_coldkey"
-            | "swap_coldkey_announced"
+        "root_register" | "swap_hotkey" | "swap_hotkey_v2" | "swap_coldkey"
     )
 }
 
@@ -1155,8 +1151,7 @@ fn intent_metadata(input: &Value) -> Result<Value, PolicyError> {
             | "set_short_params"
             | "set_long_params"
             | "set_lending_params"
-    ) || op.contains("coldkey_swap")
-        || op.contains("crowdloan")
+    ) || op.contains("crowdloan")
         || op.contains("proxy");
     let affects_all = matches!(
         op,
@@ -1164,7 +1159,6 @@ fn intent_metadata(input: &Value) -> Result<Value, PolicyError> {
             | "unstake_all_alpha"
             | "root_register"
             | "swap_coldkey"
-            | "swap_coldkey_announced"
             | "finalize_crowdloan"
             | "claim_root"
             | "claim_root_with_hotkey"
@@ -1390,14 +1384,6 @@ fn simple_call(input: &Value) -> Result<Value, PolicyError> {
         "set_short_yield_per_root_proportion" | "set_long_yield_per_root_proportion" => {
             ("Lending", op, &[("multiplier", "multiplier")])
         }
-        "swap_coldkey_announced" => (
-            "SubtensorModule",
-            op,
-            &[("new_coldkey", "new_coldkey_ss58")],
-        ),
-        "clear_coldkey_swap_announcement"
-        | "dispute_coldkey_swap"
-        | "release_own_coldkey_swap_destination_reservation" => ("SubtensorModule", op, &[]),
         "trim_subnet" => (
             "AdminUtils",
             "sudo_trim_to_max_allowed_uids",
@@ -1509,7 +1495,7 @@ fn simple_call(input: &Value) -> Result<Value, PolicyError> {
 fn receiving_target(op: &str) -> Option<&'static str> {
     match op {
         "transfer" | "transfer_all" => Some("dest_ss58"),
-        "swap_coldkey" | "swap_coldkey_announced" => Some("new_coldkey_ss58"),
+        "swap_coldkey" => Some("new_coldkey_ss58"),
         "swap_hotkey" => Some("new_hotkey_ss58"),
         "burned_register" | "pow_register" | "root_register" | "register_subnet"
         | "associate_hotkey" => Some("hotkey_ss58"),

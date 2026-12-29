@@ -7,10 +7,6 @@ export interface AccountsReadNamespace {
   balance(params: ReadParams['balance'], block?: ReadBlock): Promise<ReadResult<'balance'>>
   balances(coldkey_ss58s: ReadAddress[], block?: ReadBlock): Promise<ReadResult<'balances'>>
   balances(params: ReadParams['balances'], block?: ReadBlock): Promise<ReadResult<'balances'>>
-  coldkey_swap_announcement(coldkey_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'coldkey_swap_announcement'>>
-  coldkey_swap_announcement(params: ReadParams['coldkey_swap_announcement'], block?: ReadBlock): Promise<ReadResult<'coldkey_swap_announcement'>>
-  coldkeySwapAnnouncement(coldkey_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'coldkey_swap_announcement'>>
-  coldkeySwapAnnouncement(params: ReadParams['coldkey_swap_announcement'], block?: ReadBlock): Promise<ReadResult<'coldkey_swap_announcement'>>
   existential_deposit(block?: ReadBlock): Promise<ReadResult<'existential_deposit'>>
   existentialDeposit(block?: ReadBlock): Promise<ReadResult<'existential_deposit'>>
   multisig(account_ss58: ReadAddress, call_hash: string, block?: ReadBlock): Promise<ReadResult<'multisig'>>

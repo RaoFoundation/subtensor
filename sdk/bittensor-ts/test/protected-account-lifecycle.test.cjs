@@ -17,7 +17,7 @@ const transfer = () => buildIntent('transfer', { dest_ss58: other, amount_tao: '
 const stake = extra => buildIntent('remove_stake', { hotkey_ss58: other, netuid: 1, amount_alpha: '1', slippage_protection: false, ...extra })
 
 async function fixture({ ready = true, setup = false } = {}) {
-  const store = new MemoryJsonStore(), state = { block: 100, grants: [], rows: [], submits: [], actions: [], events: [], swap: undefined, policy: undefined, dispute: undefined, writes: 0, created: false, free: 400n }
+  const store = new MemoryJsonStore(), state = { block: 100, finalizedBlock: 100, grants: [], rows: [], submits: [], actions: [], events: [], eventsByBlock: null, writes: 0, created: false, free: 400n }
   const write = store.write.bind(store)
   store.write = async (...args) => { state.writes++; return write(...args) }
   const backend = {
@@ -27,7 +27,8 @@ async function fixture({ ready = true, setup = false } = {}) {
     },
     ss58Encode: value => '0x' + Buffer.from(value).toString('hex'),
     hash: value => crypto.createHash('sha256').update(value).digest(),
-    events: async () => state.events,
+    finalizedHead: async () => ({ hash: blockHash, block: state.finalizedBlock }),
+    events: async ref => state.eventsByBlock ? (state.eventsByBlock(ref) ?? []) : state.events,
     receipt: async () => state.recoveredReceipt,
     snapshot: async () => ({
       genesisHash: chain, hash: blockHash, block: state.block, blockTime: 12, specVersion: 491,
@@ -37,9 +38,6 @@ async function fixture({ ready = true, setup = false } = {}) {
         if (item === 'Account') return { data: { free: state.free, reserved: 0n, frozen: 0n } }
         if (item === 'Announcements') return [[], 0n]
         if (item === 'DerivedAuthorities') return undefined
-        if (item === 'ColdkeySwapAnnouncements') return state.swap
-        if (item === 'ColdkeySwapV2PolicySnapshots') return state.policy
-        if (item === 'ColdkeySwapDisputes') return state.dispute
         throw new Error(`unexpected query ${pallet}.${item}`)
       },
       constant: async (_pallet, item) => ({ AnnouncementDepositBase: 100n, AnnouncementDepositFactor: 10n, ExistentialDeposit: 1n })[item],
@@ -53,7 +51,6 @@ async function fixture({ ready = true, setup = false } = {}) {
         state.grants = [grant(controller, 'Any', Number(intent.args.delay))]
         return success({ events: state.events })
       }
-      if (intent.op === 'swap_coldkey_announced') { state.swap = undefined; return success() }
       return success()
     },
   }
@@ -111,19 +108,6 @@ test('setup planning is read-only; successful setup saves provenance and queues 
   assert.deepEqual(result.record.pending_allows, ['Staking'])
   assert.equal(result.record.coldkey_swap.status, 'executed')
   assert.equal(await f.records.getSetup('alice', chain), undefined)
-  await assert.rejects(f.session.executeMigration(), /already executed/)
-})
-
-test('legacy announced coldkey migration remains executable once its delay matures', async () => {
-  const f = await fixture({ setup: true })
-  f.state.swap = [120, '0x' + f.backend.hash(f.backend.accountId(f.pure)).toString('hex')]
-  const resumed = await f.session.resumeSetup({ controllerAddress: controller })
-  assert.equal(resumed.status, 'ready')
-  assert.equal(resumed.record.coldkey_swap.execute_block, 120)
-  await assert.rejects(f.session.executeMigration(), /not ready/)
-  f.state.block = 120
-  assert.equal((await f.session.executeMigration()).success, true)
-  assert.equal((await f.saved()).coldkey_swap.status, 'executed')
 })
 
 test('uncertain creation is durably reserved and never creates a second pure on resume', async () => {
@@ -163,7 +147,6 @@ test('separate stores atomically reserve migration before broadcasting and prese
     assert.equal(intent.op, 'swap_coldkey')
     started()
     await gate
-    f.state.swap = [120, '0x' + f.backend.hash(f.backend.accountId(f.pure)).toString('hex')]
     return success()
   }
   const first = f.session.resumeSetup({ controllerAddress: controller }), other = second.resumeSetup({ controllerAddress: controller })
@@ -237,7 +220,8 @@ test('known unsent creation releases its reservation while ambiguous errors reta
 
 test('interrupted post-creation RPC resumes the saved pure instead of recreating it', async () => {
   const f = await fixture({ ready: false })
-  f.state.queryHook = async (_pallet, item) => { if (item === 'ColdkeySwapAnnouncements') throw new Error('RPC unavailable') }
+  let proxyReads = 0
+  f.state.queryHook = async (_pallet, item) => { if (item === 'Proxies' && ++proxyReads === 2) throw new Error('RPC unavailable') }
   await assert.rejects(f.session.setup({ controllerAddress: controller, delay: 10 }), /RPC unavailable/)
   assert.equal((await f.saved()).protected_ss58, f.pure)
   f.state.queryHook = undefined
@@ -254,16 +238,6 @@ test('setup refuses false provenance, shorter Any siblings and foreign proxy aut
   }
   const f = await fixture({ ready: false })
   await assert.rejects(f.session.setup({ controllerAddress: controller, delay: 10, reuse: { ...f.proof, address: foreign } }), /creation coordinates/)
-})
-
-test('resumed migration accepts authenticated false V2 policy and refuses disputes including block zero', async () => {
-  const f = await fixture({ setup: true })
-  f.state.policy = false
-  f.state.swap = [120, '0x' + f.backend.hash(Buffer.concat([Buffer.from('coldkey-swap-v2-policy'), f.backend.accountId(f.pure), Buffer.from([0])])).toString('hex')]
-  assert.equal((await f.session.resumeSetup({ controllerAddress: controller })).status, 'ready')
-  assert.equal(f.state.submits.length, 0)
-  f.state.dispute = 0
-  await assert.rejects(f.session.migrationStatus(), /recovery locked/)
 })
 
 test('migration lost response resolves by receipt hash and retries only proven failure', async () => {
@@ -450,12 +424,9 @@ test('funding and refill plans are read-only and capped refill forces an atomic 
   assert.equal((await f.session.planRefill(stake())).refill.reason, 'already_pending')
 })
 
-test('external funding is explicit, refuses in-flight migration and checks exact amount before transfer', async () => {
+test('external funding is explicit and checks exact amount before transfer', async () => {
   const f = await fixture()
   f.state.free = 140n
-  f.state.swap = [120, '0x' + f.backend.hash(f.backend.accountId(f.pure)).toString('hex')]
-  await assert.rejects(f.session.fund(other), /complete the coldkey migration/)
-  f.state.swap = undefined
   await assert.rejects(f.session.fund(other, { expectedFundingRao: 560n }), /changed since approval/)
   assert.equal(f.state.submits.length, 0)
   const result = await f.session.fund(other, { expectedFundingRao: 561n, maxFundingRao: 600n })
@@ -464,4 +435,64 @@ test('external funding is explicit, refuses in-flight migration and checks exact
   assert.equal(f.state.submits[0].intent.args.dest_ss58, controller)
   f.state.free = 1n
   await assert.rejects(f.session.submit(transfer(), { refill: { maxRefillRao: 1000n } }), /fund it from a separate account/)
+})
+
+test('pre-upgrade announced records resume into immediate swap or settle from finalized ColdkeySwapped', async () => {
+  for (const setupStatus of ['pending', 'ready']) {
+    const f = await fixture({ ready: true })
+    await f.records.patch('alice', chain, { setup: { status: setupStatus, allow_types: [] }, coldkey_swap: { status: 'announced', new_coldkey_ss58: f.pure } })
+    await assert.rejects(f.session.route(transfer()), /setup is incomplete/)
+    const result = await f.session.resumeSetup({ controllerAddress: controller })
+    assert.equal(result.status, 'ready')
+    assert.deepEqual(f.state.actions, ['swap_coldkey'])
+    assert.equal(result.record.coldkey_swap.status, 'executed')
+    assert.equal(result.record.setup.status, 'ready')
+  }
+
+  const settled = await fixture({ ready: true })
+  await settled.records.patch('alice', chain, { setup: { status: 'ready', allow_types: [] }, coldkey_swap: { status: 'announced', new_coldkey_ss58: settled.pure } })
+  settled.state.events.push({ module_id: 'SubtensorModule', event_id: 'ColdkeySwapped', extrinsic_idx: 3, attributes: { old_coldkey: controller, new_coldkey: settled.pure } })
+  const res = await settled.session.resumeSetup({ controllerAddress: controller })
+  assert.equal(res.status, 'ready')
+  assert.deepEqual(settled.state.actions, [])
+  assert.equal(res.record.coldkey_swap.status, 'executed')
+  assert.equal(res.record.setup.status, 'ready')
+
+  const failedEvent = await fixture({ ready: true })
+  await failedEvent.records.patch('alice', chain, { setup: { status: 'ready', allow_types: [] }, coldkey_swap: { status: 'announced', new_coldkey_ss58: failedEvent.pure } })
+  failedEvent.state.events.push(
+    { module_id: 'SubtensorModule', event_id: 'ColdkeySwapped', extrinsic_idx: 4, attributes: { old_coldkey: controller, new_coldkey: failedEvent.pure } },
+    { module_id: 'System', event_id: 'ExtrinsicFailed', extrinsic_idx: 4, attributes: {} },
+  )
+  const retry = await failedEvent.session.resumeSetup({ controllerAddress: controller })
+  assert.equal(retry.status, 'ready')
+  assert.deepEqual(failedEvent.state.actions, ['swap_coldkey'])
+
+  const unfinalized = await fixture({ ready: true })
+  unfinalized.state.block = 102
+  unfinalized.state.finalizedBlock = 100
+  unfinalized.state.eventsByBlock = ref => ref === 101 || ref === 102
+    ? [{ module_id: 'SubtensorModule', event_id: 'ColdkeySwapped', extrinsic_idx: 3, attributes: { old_coldkey: controller, new_coldkey: unfinalized.pure } }]
+    : unfinalized.state.events
+  await unfinalized.records.patch('alice', chain, { setup: { status: 'ready', allow_types: [] }, coldkey_swap: { status: 'announced', new_coldkey_ss58: unfinalized.pure } })
+  const unfinalizedRes = await unfinalized.session.resumeSetup({ controllerAddress: controller })
+  assert.equal(unfinalizedRes.status, 'ready')
+  assert.deepEqual(unfinalized.state.actions, ['swap_coldkey'])
+
+  const truncated = await fixture({ ready: true })
+  truncated.state.block = 1500
+  truncated.state.finalizedBlock = 1500
+  await truncated.records.patch('alice', chain, { setup: { status: 'ready', allow_types: [] }, coldkey_swap: { status: 'announced', new_coldkey_ss58: truncated.pure } })
+  const truncatedRes = await truncated.session.resumeSetup({ controllerAddress: controller })
+  assert.equal(truncatedRes.status, 'uncertain')
+  assert.deepEqual(truncated.state.actions, [])
+
+  const splitWrite = await fixture({ ready: true })
+  await splitWrite.records.patch('alice', chain, { setup: { status: 'pending', allow_types: [] }, coldkey_swap: { status: 'executed', new_coldkey_ss58: splitWrite.pure } })
+  await assert.rejects(splitWrite.session.route(transfer()), /setup is incomplete/)
+  const repaired = await splitWrite.session.resumeSetup({ controllerAddress: controller })
+  assert.equal(repaired.status, 'ready')
+  assert.equal(repaired.record.setup.status, 'ready')
+  assert.equal((await splitWrite.saved()).setup.status, 'ready')
+  assert.deepEqual(splitWrite.state.actions, [])
 })

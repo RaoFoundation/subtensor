@@ -3,4 +3,4 @@ source: runtime/tests/fee_baseline.rs
 description: lending_close_long
 expression: fee
 ---
-1025177
+1010177

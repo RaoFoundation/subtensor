@@ -38,19 +38,6 @@ class Balances(_ReadNamespace):
     async def balances(self, coldkey_ss58s: list[str], *, block: Optional[int] = None) -> dict[str, Balance]:
         """Free TAO balance for several coldkey addresses in one batched request."""
 
-    async def coldkey_swap_announcement(self, coldkey_ss58: str, *, block: Optional[int] = None) -> Optional[dict]:
-        """A coldkey's swap state (execute block, new-key hash, dispute, recovery lock), or None.
-
-        This is the `swap-check` status: `ColdkeySwapAnnouncements` stores the block
-        at which the swap becomes executable and the BlakeTwo256 hash committed to.
-        `import_source_policies` is the V2 policy snapshot committed with the
-        destination: True or False for V2, None for a legacy announcement. The hash,
-        snapshot and dispute state are read at the same block.
-        `recovery_locked` is true after root `reset_coldkey_swap_keep_locked` (stored
-        dispute block 0): new announcements are closed, so the coldkey stays locked until
-        root fully resets it.
-        """
-
     async def multisig(self, account_ss58: str, call_hash: str, *, block: Optional[int] = None) -> Optional[dict]:
         """A pending multisig operation (opening timepoint, approvals, depositor), or None."""
 

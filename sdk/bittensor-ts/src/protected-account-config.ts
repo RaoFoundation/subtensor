@@ -21,7 +21,7 @@ export interface ProtectedAccountRecord {
   allow_key_ss58?: string | null
   allow_key_address?: string | null
   setup?: { status: string; allow_types?: string[]; [key: string]: any }
-  coldkey_swap?: { status: string; execute_block?: number | null; new_coldkey_ss58?: string; [key: string]: any }
+  coldkey_swap?: { status: string; new_coldkey_ss58?: string; [key: string]: any }
   pending_delay_blocks?: number
   pending_delay_index?: number
   pending_rotate?: { index?: number; to_wallet?: string; to_ss58?: string; migrated_allows?: string[]; [key: string]: any }

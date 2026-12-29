@@ -58,8 +58,7 @@ contacting the chain. Receiving addresses
 retain their descriptor through semantic transfers. Initial registration requires
 an explicit `maxRegistrationDepositRao` allowance or an
 `onRegistrationSponsorship` callback, separate from the payment and fees.
-Existing registrations are guarded atomically; direct coldkey-swap operations
-require finalized registration. Registration uses Shield by default when a key
+Existing registrations are guarded atomically. Registration uses Shield by default when a key
 is available.
 
 Protected sessions select rotating authority from finalized storage, reject
@@ -177,10 +176,9 @@ const progress = await account.setup(setup)
 ```
 
 Setup verifies pure-account creation provenance and live proxy grants, queues
-requested permissions, and announces the coldkey migration. `status: 'ready'`
-means that configuration and migration announcement are ready; it does not mean
-the assets have moved. Inspect `migrationStatus()` and call `executeMigration()`
-once the chain's waiting period expires. **Migration moves available TAO, stake,
+requested permissions, and swaps the coldkey immediately into the protected
+account. `status: 'ready'` means that configuration and coldkey migration have
+completed. **Migration moves available TAO, stake,
 and ownership to the protected account.** The controller needs its own funds for
 fees and announcement deposits. Setup will not blindly recreate a pure account
 after an uncertain submission. `creationReceipt` allows recovery using a known
@@ -500,8 +498,8 @@ rejects any different identity returned after unlocking.
 
 ## Semantic workflows
 
-`listReads()` describes all 133 registered reads. `listIntentTools()` describes
-all 127 semantic operations, their inputs, defaults, signer roles, and safety
+`listReads()` describes all 132 registered reads. `listIntentTools()` describes
+all 123 semantic operations, their inputs, defaults, signer roles, and safety
 requirements. Calls, storage, constants, and runtime API descriptors are generated
 from the Python metadata catalog; precompile ABIs come from canonical Solidity.
 `buildIntent()` and `intentBuilders` provide operation-specific argument types,

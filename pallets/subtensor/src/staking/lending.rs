@@ -840,9 +840,8 @@ impl<T: Config> Pallet<T> {
     /// again, when the chain's hotkey rules allow.
     ///
     /// If they do not allow it, the stake must not land on `hotkey`: stake on an address
-    /// that is no hotkey account cannot be unstaked or moved. The address can be reserved
-    /// as the destination of a coldkey swap, the holder can be at its limit of staking
-    /// hotkeys, or the hotkey owner policy can refuse it. The stake then goes to the
+    /// that is no hotkey account cannot be unstaked or moved. The holder can be at its limit
+    /// of staking hotkeys, or the hotkey owner policy can refuse it. The stake then goes to the
     /// subnet's owner hotkey, for the same coldkey ([`Self::lending_owner_hotkey`]). The
     /// stake does not follow the hotkey swap of the validator.
     ///
@@ -1141,18 +1140,6 @@ impl<T: Config> Pallet<T> {
     }
 }
 
-/// Runtime-specific signed-transaction overhead used to size the coldkey-swap declaration.
-/// Mocks implement this with `()`; runtime swap execution uses the lending callback below.
-pub trait ColdkeySwapWeightBudget<AccountId> {
-    fn transaction_extension_weight(announced: bool) -> Weight;
-}
-
-impl<AccountId> ColdkeySwapWeightBudget<AccountId> for () {
-    fn transaction_extension_weight(_announced: bool) -> Weight {
-        Weight::zero()
-    }
-}
-
 /// Why lending stops a coldkey swap that is being carried out: the new coldkey holds an
 /// open lending position.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1162,8 +1149,7 @@ pub struct DestinationHoldsLendingPositions;
 pub trait LendingInterface<AccountId> {
     /// Whether a coldkey swap from `old` to `new` may be admitted: `false` if `new` holds
     /// any open lending position. A swap of a coldkey to itself moves nothing and is
-    /// admitted. Read-only. The swap refuses such a destination when it is requested with
-    /// its destination in clear, and again when it is carried out.
+    /// admitted. Read-only.
     fn coldkey_swap_destination_ok(old: &AccountId, new: &AccountId) -> bool;
     /// The weight of [`Self::coldkey_swap_destination_ok`].
     fn coldkey_swap_admission_weight() -> Weight;
@@ -1317,7 +1303,7 @@ pub trait LendingInterface<AccountId> {
         new_perpetual: bool,
     ) -> Option<(AccountId, crate::staking::lock::LockState)>;
     /// Signed-transaction overhead reserved by the coldkey-swap lending declaration.
-    fn coldkey_swap_transaction_extension_weight(_announced: bool) -> Weight {
+    fn coldkey_swap_transaction_extension_weight() -> Weight {
         Weight::zero()
     }
     /// Root-tunable coldkey swap cost override, if provided by the runtime.

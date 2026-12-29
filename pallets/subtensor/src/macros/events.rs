@@ -180,14 +180,16 @@ mod events {
         MaxDelegateTakeSet(PerU16),
         /// minimum delegate take is set by sudo/admin transaction
         MinDelegateTakeSet(PerU16),
-        /// A coldkey swap announcement has been made.
+        /// A coldkey swap announcement has been made (deprecated: coldkey swaps are immediate).
+        #[deprecated(note = "Coldkey swaps are immediate")]
         ColdkeySwapAnnounced {
             /// The account ID of the coldkey that made the announcement.
             who: T::AccountId,
             /// The hash of the new coldkey.
             new_coldkey_hash: T::Hash,
         },
-        /// A coldkey swap has been reset.
+        /// A coldkey swap has been reset (deprecated: coldkey swaps are immediate).
+        #[deprecated(note = "Coldkey swaps are immediate")]
         ColdkeySwapReset {
             /// The account ID of the coldkey for which the swap has been reset.
             who: T::AccountId,
@@ -199,7 +201,8 @@ mod events {
             /// The account ID of new coldkey.
             new_coldkey: T::AccountId,
         },
-        /// A coldkey swap has been disputed.
+        /// A coldkey swap has been disputed (deprecated: coldkey swaps are immediate).
+        #[deprecated(note = "Coldkey swaps are immediate")]
         ColdkeySwapDisputed {
             /// The account ID of the coldkey that was disputed.
             coldkey: T::AccountId,
@@ -243,9 +246,13 @@ mod events {
             /// extrinsic execution block number
             execution_block: BlockNumberFor<T>,
         },
-        /// The coldkey swap announcement delay has been set.
+        /// The coldkey swap announcement delay has been set (deprecated: coldkey swaps are
+        /// immediate).
+        #[deprecated(note = "Coldkey swaps are immediate")]
         ColdkeySwapAnnouncementDelaySet(BlockNumberFor<T>),
-        /// The coldkey swap reannouncement delay has been set.
+        /// The coldkey swap reannouncement delay has been set (deprecated: coldkey swaps are
+        /// immediate).
+        #[deprecated(note = "Coldkey swaps are immediate")]
         ColdkeySwapReannouncementDelaySet(BlockNumberFor<T>),
         /// The duration of dissolve network has been set
         DissolveNetworkScheduleDurationSet(BlockNumberFor<T>),
@@ -588,7 +595,8 @@ mod events {
             netuid: NetUid,
         },
 
-        /// A coldkey swap announcement has been cleared.
+        /// A coldkey swap announcement has been cleared (deprecated: coldkey swaps are immediate).
+        #[deprecated(note = "Coldkey swaps are immediate")]
         ColdkeySwapCleared {
             /// The account ID of the coldkey that cleared the announcement.
             who: T::AccountId,

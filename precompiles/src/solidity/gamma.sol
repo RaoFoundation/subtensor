@@ -86,8 +86,7 @@ interface IGamma {
     /// `originHotkey`, to another coldkey's balance, or its deposit at `destinationHotkey`: at
     /// least 0.1 gamma, leaving none, which closes the origin deposit, or at least as much. A
     /// deposit that does not exist opens with no daily spend cap, only while the receiver holds
-    /// fewer than 32 across subnets, has no coldkey swap announced or disputed, and is not the
-    /// reserved destination of one.
+    /// fewer than 32 across subnets.
     function transferGamma(
         bytes32 destinationColdkey,
         bool hasOriginHotkey,

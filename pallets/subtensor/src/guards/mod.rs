@@ -1,4 +1,3 @@
-mod check_coldkey_swap;
 mod check_delegate_take;
 mod check_evm_key_association;
 mod check_rate_limits;
@@ -9,7 +8,6 @@ use crate::{Call, Config};
 use frame_support::traits::IsSubType;
 use sp_runtime::traits::Dispatchable;
 
-pub use check_coldkey_swap::*;
 pub use check_delegate_take::*;
 pub use check_evm_key_association::*;
 pub use check_rate_limits::*;

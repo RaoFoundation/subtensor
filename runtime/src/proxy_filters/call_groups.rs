@@ -550,6 +550,9 @@ call_filter_group!(
         RuntimeCall::SubtensorModule(SubtensorCall::dispute_coldkey_swap),
         RuntimeCall::SubtensorModule(SubtensorCall::reset_coldkey_swap),
         RuntimeCall::SubtensorModule(SubtensorCall::reset_coldkey_swap_keep_locked),
+        RuntimeCall::SubtensorModule(
+            SubtensorCall::release_own_coldkey_swap_destination_reservation
+        ),
         // Permanent PQ identity binding changes the account's signing authority,
         // so it belongs to the same account-takeover surface as coldkey swaps.
         RuntimeCall::PqKeys(PqKeysCall::bind_with_ec_signature),
@@ -568,11 +571,6 @@ call_filter_group!(
         RuntimeCall::PqKeys(PqKeysCall::set_ec_frozen),
         RuntimeCall::PqKeys(PqKeysCall::governance_recover),
         RuntimeCall::PqKeys(PqKeysCall::bind_sudo_pq_key),
-        // Destination-authorized release of an announce reservation — same
-        // coldkey-swap surface as the rest of this group.
-        RuntimeCall::SubtensorModule(
-            SubtensorCall::release_own_coldkey_swap_destination_reservation
-        ),
     ]
 );
 

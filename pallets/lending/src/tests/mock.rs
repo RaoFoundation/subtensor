@@ -172,8 +172,6 @@ parameter_types! {
     pub const InitialAlphaLow: u16 = 45875; // Represents 0.7 as per the production default
     pub const InitialLiquidAlphaOn: bool = false; // Default value for LiquidAlphaOn
     pub const InitialYuma3On: bool = false; // Default value for Yuma3On
-    pub const InitialColdkeySwapAnnouncementDelay: u64 = 50;
-    pub const InitialColdkeySwapReannouncementDelay: u64 = 10;
     pub const InitialDissolveNetworkScheduleDuration: u64 = 5 * 24 * 60 * 60 / 12; // 5 days
     pub const InitialTaoWeight: u64 = u64::MAX/10; // 10% global weight.
     pub const InitialEmaPriceHalvingPeriod: u64 = 201_600_u64; // 4 weeks
@@ -188,8 +186,26 @@ parameter_types! {
     pub const MaxEpochsPerBlock: u8 = 32;
 }
 
+parameter_types! {
+    pub static RefusedHotkeys: Vec<U256> = Vec::new();
+}
+
+/// Lets any coldkey own any hotkey, as the runtime does, except the hotkeys a test refuses.
+pub struct TestHotkeyOwnerPolicy;
+impl pallet_subtensor::HotkeyOwnerPolicy<U256> for TestHotkeyOwnerPolicy {
+    fn allows_owner(_coldkey: &U256, hotkey: &U256) -> bool {
+        !RefusedHotkeys::get().contains(hotkey)
+    }
+    fn allows_coldkey_swap(_old: &U256, _new: &U256) -> bool {
+        true
+    }
+    fn weight() -> Weight {
+        Weight::zero()
+    }
+}
+
 impl pallet_subtensor::Config for Test {
-    type HotkeyOwnerPolicy = ();
+    type HotkeyOwnerPolicy = TestHotkeyOwnerPolicy;
     type RuntimeCall = RuntimeCall;
     type Currency = Balances;
     type InitialIssuance = InitialIssuance;
@@ -254,8 +270,6 @@ impl pallet_subtensor::Config for Test {
     type Preimages = ();
     type AlphaAssets = AlphaAssets;
     type Lending = Lending;
-    type InitialColdkeySwapAnnouncementDelay = InitialColdkeySwapAnnouncementDelay;
-    type InitialColdkeySwapReannouncementDelay = InitialColdkeySwapReannouncementDelay;
     type InitialDissolveNetworkScheduleDuration = InitialDissolveNetworkScheduleDuration;
     type InitialTaoWeight = InitialTaoWeight;
     type InitialEmaPriceHalvingPeriod = InitialEmaPriceHalvingPeriod;
