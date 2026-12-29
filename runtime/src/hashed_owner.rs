@@ -128,12 +128,8 @@ impl pallet_subtensor::HotkeyOwnerPolicy<AccountId> for HashedHotkeyOwnerPolicy 
 
     fn has_external_account_state(account: &AccountId) -> bool {
         use sp_runtime::traits::Zero;
-        // tUSD and the shares of the tUSD/TAO pool live outside the accounts of the system
-        // pallet, and a coldkey swap merges them (`RuntimeLending::on_coldkey_swap`).
         if !pallet_evm::AccountNonces::<Runtime>::get(account).is_zero()
             || pallet_subtensor_proxy::Announcements::<Runtime>::contains_key(account)
-            || pallet_tusd::Balances::<Runtime>::contains_key(account)
-            || pallet_liquidity_book::Positions::<Runtime>::contains_prefix(account)
         {
             return true;
         }

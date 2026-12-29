@@ -1510,44 +1510,6 @@ fn no_coldkey_is_swapped_into_an_account_of_the_pool() {
     });
 }
 
-/// A coldkey swap into an account that exists needs that account's consent. tUSD and pool
-/// shares are kept outside the accounts of the system pallet, and the swap merges them: an
-/// account that holds nothing else exists all the same.
-#[test]
-fn a_coldkey_swap_into_a_holder_of_tusd_or_of_pool_shares_needs_its_consent() {
-    rails_ext().execute_with(|| {
-        let cost = SubtensorModule::get_key_swap_cost();
-        let source = account(0xE1);
-        let tusd = TusdBalance::from(5 * UNIT);
-        let bin = pallet_liquidity_book::ActiveId::<Runtime>::get();
-        let holder_of_tusd = account(0xE2);
-        assert_ok!(Tusd::mint(BASE, &holder_of_tusd, tusd));
-        let holder_of_shares = account(0xE3);
-        pallet_liquidity_book::Positions::<Runtime>::insert(&holder_of_shares, bin, 1u128);
-
-        assert_ok!(Balances::force_set_balance(
-            RuntimeOrigin::root(),
-            source.clone().into(),
-            cost + cost + TaoBalance::from(EXISTENTIAL_DEPOSIT)
-        ));
-        for holder in [&holder_of_tusd, &holder_of_shares] {
-            assert!(!System::account_exists(holder));
-            assert_noop!(
-                SubtensorModule::do_swap_coldkey(&source, holder),
-                pallet_subtensor::Error::<Runtime>::ColdkeySwapDestinationNotAllowed
-            );
-        }
-
-        assert_ok!(SubtensorModule::allow_coldkey_swap_from(
-            RuntimeOrigin::signed(holder_of_tusd.clone()),
-            Some(source.clone())
-        ));
-        assert_ok!(Tusd::mint(BASE, &source, tusd));
-        assert_ok!(SubtensorModule::do_swap_coldkey(&source, &holder_of_tusd));
-        assert_eq!(Tusd::balance(&holder_of_tusd), tusd + tusd);
-    });
-}
-
 /// While root holds the chain in safe mode, the call filter refuses the rails, so the
 /// pool refuses their attestations too: a block does not fill with attestations that
 /// fail at dispatch and are charged their whole weight. They are valid again when safe
