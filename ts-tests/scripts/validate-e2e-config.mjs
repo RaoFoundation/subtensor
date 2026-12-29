@@ -269,14 +269,15 @@ if (!isDeepStrictEqual(environments.get("dev")?.runScripts, ["generate-types.sh"
     throw new Error("dev must retain live-node descriptor generation and build the spec its nodes boot");
 }
 
-for (const name of [
+const singleNodeEnvironments = [
     "zombienet_staking",
     ...stakingShardNames,
     "zombienet_coldkey_swap",
     "zombienet_evm",
     ...evmShardNames,
     "zombienet_subnets",
-]) {
+];
+for (const name of singleNodeEnvironments) {
     const configPath = environments.get(name)?.foundation?.zombieSpec?.configPath;
     if (configPath !== singleNodeConfig) {
         throw new Error(`${name} must use ${singleNodeConfig}; found ${configPath ?? "no config"}`);
@@ -331,5 +332,5 @@ for (const name of ["zombienet_shield", ...shieldShardNames]) {
 }
 
 console.log(
-    `Validated ${shieldFiles.length} Shield files across ${shieldShardNames.length} production-runtime shards, ${evmFiles.length} EVM files across ${evmShardNames.length} shards, ${stakingFiles.length} staking files across ${stakingShardNames.length} shards, ${shieldShardNames.length + 1} multi-node Shield environments, and eight single-node state environments.`
+    `Validated ${shieldFiles.length} Shield files across ${shieldShardNames.length} production-runtime shards, ${evmFiles.length} EVM files across ${evmShardNames.length} shards, ${stakingFiles.length} staking files across ${stakingShardNames.length} shards, ${shieldShardNames.length + 1} multi-node Shield environments, and ${singleNodeEnvironments.length} single-node state environments.`
 );
