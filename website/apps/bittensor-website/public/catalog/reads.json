@@ -3295,13 +3295,13 @@
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
-        "kind": "constant",
+        "kind": "storage",
         "container": "SubtensorModule",
-        "name": "InitialStartCallDelay",
-        "path": "runtime/src/lib.rs",
-        "line": 1530,
-        "url": "/code/runtime/src/lib.rs#L1530",
-        "raw_url": "/code/raw/runtime/src/lib.rs"
+        "name": "StartCallDelay",
+        "path": "pallets/subtensor/src/lib.rs",
+        "line": 2881,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2881",
+        "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
   },

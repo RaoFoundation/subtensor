@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
-from .._generated import constants
 from .._generated import runtime_apis as api
 from .._generated import storage as st
 from .._transport.errors import RuntimeApiNotFound, StorageFunctionNotFound
@@ -22,6 +21,7 @@ from ..emission_weights import (
     rate_limit_status,
     share_to_float,
 )
+from ..hyperparams import U64_MAX
 from .base import read, utf8_text
 
 
@@ -572,13 +572,13 @@ async def subnet_start_schedule(view, netuid: int) -> dict:
     """
     view = await view.at()
     registered_at = await view.query(st.SubtensorModule.NetworkRegisteredAt, [netuid])
-    delay = int(await view.constant(constants.SubtensorModule.InitialStartCallDelay))
+    delay = int(await view.query(st.SubtensorModule.StartCallDelay) or 0)
     registered_block = int(registered_at or 0)
     return {
         "netuid": netuid,
         "registered_at": registered_block,
         "start_call_delay": delay,
-        "earliest_start_block": registered_block + delay,
+        "earliest_start_block": min(registered_block + delay, U64_MAX),
         "current_block": view.block,
     }
 
