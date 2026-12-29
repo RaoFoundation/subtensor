@@ -418,7 +418,8 @@ impl<T: Config> Pallet<T> {
     /// `bridge` must pay out. Returns the amount delivered, at least `min_out`.
     ///
     /// A payment on the spoke is counted against the limits of the way out, as `carried`:
-    /// what the order or the exit brought, in dollars. A destination on Bittensor, and
+    /// what the order or the exit brought, in dollars. A payment of the stablecoin counts
+    /// at no less than the tUSD that is burned for it. A destination on Bittensor, and
     /// credits, send the spoke nothing.
     fn deliver(
         bridge: BridgeId,
@@ -460,7 +461,13 @@ impl<T: Config> Pallet<T> {
                 if round_trip {
                     Self::count_netted(carried, Direction::Outbound)?;
                 } else {
-                    Self::count(carried, Direction::Outbound)?;
+                    // The pool sold the TAO at a price of its own, which can be above both
+                    // prices that valued it: the way out counts what leaves, if it is more.
+                    let paid_out = Carried {
+                        dollars: carried.dollars.max(tusd.to_u64()),
+                        ..*carried
+                    };
+                    Self::count(&paid_out, Direction::Outbound)?;
                 }
                 let mut paid = credit(SpokeAsset::Stable, *to, payout, 0);
                 if let Message::Credit { coin: named, .. } = &mut paid {

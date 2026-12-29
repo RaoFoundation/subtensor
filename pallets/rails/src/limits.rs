@@ -17,6 +17,11 @@
 //!
 //! A deposit is an order that pays with the stablecoin.
 //!
+//! What an order or an exit brings is valued before the hub sells it. If the pool then
+//! pays more tUSD for it than that and the hub pays the stablecoin on the spoke, the way
+//! out counts the tUSD that is burned for the payout: no more of the stablecoin leaves
+//! than the limits of the way out admit.
+//!
 //! A round trip through tUSD nets: a deposit of the stablecoin for tUSD on Bittensor, and
 //! an exit of tUSD to the stablecoin, first take back what legs of round trips in the
 //! other direction counted in the chain's window of that direction, and count only the

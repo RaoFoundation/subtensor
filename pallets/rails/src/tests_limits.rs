@@ -306,6 +306,145 @@ fn tao_counts_at_the_higher_of_the_pools_price_over_time_and_the_oracles() {
 
 // ---------------------------------------------------------------- the hourly rates
 
+/// Someone buys TAO in the pool in one block, until a TAO costs a fifth more there than
+/// both the pool's price over time and the oracle's.
+fn push_price_a_fifth_up(buyer: AccountId) {
+    fund_tusd(buyer.clone(), 4_000_000 * UNIT);
+    while Pool::spot_price().unwrap() < ORACLE_PRICE * 6 / 5 {
+        assert_ok!(Pool::swap_tusd_for_tao(
+            RuntimeOrigin::signed(buyer.clone()),
+            (40_000 * UNIT).into(),
+            0.into()
+        ));
+    }
+    assert!(Pool::twap_price().unwrap() < ORACLE_PRICE * 101 / 100);
+}
+
+/// ALICE exits `tao` to the stablecoin.
+fn exit_tao(tao: u64) -> sp_runtime::DispatchResult {
+    Rails::bridge_out(
+        RuntimeOrigin::signed(ALICE),
+        BASE,
+        NativeAsset::Tao,
+        tao,
+        to_wallet(),
+        0,
+    )
+}
+
+#[test]
+fn a_sale_for_the_stablecoin_counts_no_less_than_it_pays_out() {
+    new_test_ext().execute_with(|| {
+        // The portal holds the stablecoin that the exits below take out.
+        settled(SpokeAsset::Stable, 10_000 * UNIT, to_alice());
+        fund_tao(ALICE, 100 * UNIT);
+        push_price_a_fifth_up(BOB);
+        // Two TAO are 800 dollars at both prices that value them, and sell for more.
+        let valued = Rails::dollars_of_tao((2 * UNIT).into()).unwrap();
+        let quoted =
+            Rails::quote_bridge_out(&ALICE, BASE, NativeAsset::Tao, 2 * UNIT, to_wallet()).unwrap();
+        assert!(quoted > valued * 23 / 20, "{quoted} against {valued}");
+
+        // The limit of one message lies between the two: the exit fails, as its quote
+        // does, and nothing moves.
+        set_limits(limits(1_000_000, 900, 1_000_000, 1_000_000));
+        assert_noop!(exit_tao(2 * UNIT), Error::<Test>::AboveMessageLimit);
+        assert_eq!(
+            Rails::quote_bridge_out(&ALICE, BASE, NativeAsset::Tao, 2 * UNIT, to_wallet()),
+            Err(Error::<Test>::AboveMessageLimit.into())
+        );
+
+        // The chain's window holds no more than its rate of the stablecoin.
+        set_limits(limits(1_000_000, 2_000, 900, 1_000_000));
+        assert_noop!(exit_tao(2 * UNIT), Error::<Test>::RateLimited);
+
+        // An exit that fits uses what it pays out, to less than one unit of the
+        // stablecoin.
+        set_limits(limits(1_000_000, 2_000, 1_000, 1_000_000));
+        flush();
+        assert_ok!(exit_tao(2 * UNIT));
+        let paid = paid_out(flush());
+        let used = 1_000 * UNIT - room(None, Direction::Outbound);
+        assert!(used >= paid && used < paid + 1_000, "{used} for {paid}");
+        assert_hub_empty();
+        assert_invariants();
+    });
+}
+
+#[test]
+fn an_order_for_the_stablecoin_counts_its_payout_on_the_way_out_alone() {
+    new_test_ext().execute_with(|| {
+        open_market(CHUTES, "chutes.ai");
+        let alpha = settled(SpokeAsset::Stable, 1_600 * UNIT, chutes_token());
+        let shares = settled(
+            SpokeAsset::Stable,
+            1_600 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        flush();
+        // The windows give back what the purchases used, at the slowest rate set below.
+        pass_blocks(4 * LimitPeriod::get());
+        push_price_a_fifth_up(BOB);
+
+        // The sale is worth 800 dollars on the way in and pays out more. The limit of one
+        // message, the chain's window and the subnet's each refuse it, and the order is
+        // refunded: it uses no window.
+        for (limits, error) in [
+            (
+                limits(1_000_000, 900, 1_000_000, 1_000_000),
+                Error::<Test>::AboveMessageLimit,
+            ),
+            (
+                limits(1_000_000, 2_000, 900, 1_000_000),
+                Error::<Test>::RateLimited,
+            ),
+            (
+                limits(1_000_000, 2_000, 1_000_000, 900),
+                Error::<Test>::RateLimited,
+            ),
+        ] {
+            set_limits(limits);
+            let rooms = || {
+                [None, Some(CHUTES)].map(|subnet| {
+                    [Direction::Inbound, Direction::Outbound].map(|way| room(subnet, way))
+                })
+            };
+            let before = rooms();
+            let hourly = [limits.chain_hourly, limits.netuid_hourly].map(u64::from);
+            assert_eq!(before, hourly.map(|rate| [rate, rate]));
+            assert_eq!(
+                refunded(SpokeAsset::Alpha(netuid(CHUTES)), alpha / 2, to_wallet()),
+                error.into()
+            );
+            assert_eq!(rooms(), before);
+            flush();
+        }
+
+        // On the way in the order counts at its valuation, on the way out at its payout.
+        set_limits(limits(1_000_000, 2_000, 2_000, 2_000));
+        let paid = settled(SpokeAsset::Alpha(netuid(CHUTES)), alpha / 2, to_wallet());
+        for subnet in [None, Some(CHUTES)] {
+            let brought = 2_000 * UNIT - room(subnet, Direction::Inbound);
+            assert!(brought < 810 * UNIT, "{brought}");
+            let used = 2_000 * UNIT - room(subnet, Direction::Outbound);
+            assert!(used >= paid && used < paid + 1_000, "{used} for {paid}");
+        }
+        flush();
+
+        // Canonical TAO sells under the same rule.
+        set_limits(limits(1_000_000, 900, 1_000_000, 1_000_000));
+        assert_eq!(
+            refunded(SpokeAsset::Tao, shares / 2, to_wallet()),
+            Error::<Test>::AboveMessageLimit.into()
+        );
+        // tUSD on Bittensor is no payout on the spoke: it counts on the way in alone.
+        flush();
+        settled(SpokeAsset::Tao, shares / 2, to_alice());
+        assert_hub_empty();
+        assert_invariants();
+    });
+}
+
 #[test]
 fn a_window_admits_its_rate_and_gives_it_back_over_an_hour() {
     new_test_ext().execute_with(|| {

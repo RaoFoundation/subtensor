@@ -737,8 +737,10 @@ check protects the payer from a refund, and is not what bounds a loss.
 - **How the hub counts.** In dollars with 9 decimals: the stablecoin and tUSD at their
   face, and TAO at the higher of the pool's time-weighted price and the oracle's
   price. An order counts on the way in. If the hub pays on the spoke for it, it also
-  counts on the way out. A payment from Bittensor counts on the way out. A refund
-  counts as nothing: it returns what an order brought.
+  counts on the way out. A payment from Bittensor counts on the way out. The pool can
+  sell TAO above both prices. So a sale of TAO, an alpha token or a basket's token for
+  the stablecoin counts on the way out at the tUSD that is burned for the payout, if
+  that is more. A refund counts as nothing: it returns what an order brought.
 - **A round trip through tUSD nets.** A deposit of the stablecoin for tUSD on
   Bittensor and an exit of tUSD to the stablecoin are the two legs of a round trip.
   Each leg first takes back what legs of the other kind counted in the chain's window

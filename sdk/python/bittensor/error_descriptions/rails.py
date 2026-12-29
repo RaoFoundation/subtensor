@@ -158,7 +158,8 @@ DESCRIPTIONS: dict[str, str] = {
         "The message carries more dollars than the chain's limit for one message "
         "(`per_message` in `Rails.BridgeLimits`). The hub counts the stablecoin and tUSD at "
         "their face, and TAO at the higher of the pool's price over time and the oracle's "
-        "price. Split the amount; `btcli bridge limits` shows the limit."
+        "price. A sale for the stablecoin counts on the way out at no less than it pays. "
+        "Split the amount; `btcli bridge limits` shows the limit."
     ),
     "InvalidFee": (
         "A tUSD fee above the whole amount: `Rails.set_tusd_fee` takes at most 10,000 basis "

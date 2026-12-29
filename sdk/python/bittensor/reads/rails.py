@@ -534,7 +534,8 @@ async def bridge_limits(
 
     Amounts are exact decimal strings in dollars. The hub counts the
     stablecoin and tUSD at their face, and TAO at the higher of the pool's
-    price over time and the oracle's price.
+    price over time and the oracle's price. A sale for the stablecoin counts
+    on the way out at no less than it pays.
     """
     view = await view.at()
     record = await view.query(st.Tusd.Bridges, [bridge])
