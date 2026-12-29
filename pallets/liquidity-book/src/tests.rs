@@ -13,7 +13,7 @@ use subtensor_runtime_common::{
 };
 
 use crate::{
-    ActiveId, BinDeposit, BinIds, Bins, Enabled, Error, OracleGuard, Pallet, Positions,
+    ActiveId, BinDeposit, BinIds, Bins, Enabled, Error, Pallet, Positions,
     math::{self, P},
     mock::*,
 };
@@ -341,30 +341,6 @@ fn the_protocol_puts_its_tusd_into_the_bins_below_the_price() {
 }
 
 #[test]
-fn with_the_guard_set_swaps_stop_far_from_the_oracle() {
-    new_test_ext().execute_with(|| {
-        open(5, 10 * UNIT);
-        fund(BOB);
-        assert_ok!(Pool::set_oracle_guard(
-            RuntimeOrigin::root(),
-            Some(Permill::from_percent(1))
-        ));
-        OraclePrice::set(Some(420 * UNIT));
-        assert_noop!(
-            Pool::do_swap_tusd_for_tao(&BOB, (40 * UNIT).into(), TaoBalance::from(0)),
-            Error::<Test>::PriceOffOracle
-        );
-        OraclePrice::set(Some(400 * UNIT));
-        assert_ok!(Pool::do_swap_tusd_for_tao(
-            &BOB,
-            (40 * UNIT).into(),
-            TaoBalance::from(0)
-        ));
-        assert!(OracleGuard::<Test>::get().is_some());
-    });
-}
-
-#[test]
 fn the_pool_keeps_a_time_weighted_price() {
     new_test_ext().execute_with(|| {
         open(5, 10 * UNIT);
@@ -388,7 +364,14 @@ fn only_the_admin_sets_the_pool_and_the_guardian_may_only_pause() {
         assert_ok!(Pool::set_enabled(RuntimeOrigin::signed(GUARDIAN), false));
         assert!(!Enabled::<Test>::get());
         assert_noop!(
-            Pool::set_oracle_guard(RuntimeOrigin::signed(ALICE), None),
+            Pool::set_swap_caps(
+                RuntimeOrigin::signed(ALICE),
+                crate::SwapCaps {
+                    per_swap: Permill::one(),
+                    per_window: Permill::one(),
+                    window: 300,
+                }
+            ),
             DispatchError::BadOrigin
         );
     });
@@ -1088,126 +1071,67 @@ fn repeated_dips_do_not_reopen_the_window() {
     assert!(total <= 2 * limit, "{total}");
 }
 
-/// With the guard set, a swap that takes a pool off the oracle back to within the guard
-/// passes. Only swaps move the active bin: refusing it would leave the pool halted until
-/// the oracle moved back or root cleared the guard.
+/// As in Liquidity Book, only trades set the price: a swap runs wherever the oracle's price
+/// stands, or with no oracle at all, and the pool's price follows the trades. The swap caps
+/// still hold.
 #[test]
-fn with_the_guard_set_a_swap_that_brings_the_price_back_passes() {
+fn swaps_run_whatever_the_oracle_says() {
     new_test_ext().execute_with(|| {
-        // Active bin ~399.42 tUSD, 10 TAO in each of the 5 bins above.
-        open(5, 10 * UNIT);
+        let active = open(5, 10 * UNIT);
         fund(BOB);
-        open_caps();
-        assert_ok!(Pool::set_oracle_guard(
+        // The default caps: 2% per swap, 20% per window of 300 blocks.
+        assert_ok!(Pool::set_swap_caps(
             RuntimeOrigin::root(),
-            Some(Permill::from_percent(1))
+            crate::SwapCaps {
+                per_swap: Permill::from_percent(2),
+                per_window: Permill::from_percent(20),
+                window: 300,
+            }
         ));
-        // The oracle moves to 404: the pool (399.42) is 1.13% off, beyond the 1% guard.
-        OraclePrice::set(Some(404 * UNIT));
-        // 6,000 tUSD empties bin +1 and ends in bin +2 at ~401.02, 0.74% from 404.
+        let reserves = Pallet::<Test>::reserves_for_caps();
+        let cap = Permill::from_percent(2)
+            .mul_floor(Pallet::<Test>::value_in(crate::Side::TusdIn, reserves));
+        // The oracle far above the pool (~399.42): a purchase of TAO runs and moves the price
+        // toward it, a sale of TAO runs and moves the price away from it.
+        OraclePrice::set(Some(600 * UNIT));
         assert_ok!(Pool::do_swap_tusd_for_tao(
             &BOB,
-            (6_000 * UNIT).into(),
+            cap.into(),
             TaoBalance::from(0)
         ));
-        let spot = Pool::spot_price().unwrap();
-        assert!(spot.abs_diff(404 * UNIT) <= Permill::from_percent(1).mul_floor(404 * UNIT));
-        OraclePrice::set(Some(400 * UNIT));
-        assert_ok!(Pallet::<Test>::do_try_state());
-    });
-}
-
-fn open_caps() {
-    assert_ok!(Pool::set_swap_caps(
-        RuntimeOrigin::root(),
-        crate::SwapCaps {
-            per_swap: Permill::one(),
-            per_window: Permill::one(),
-            window: 300,
-        }
-    ));
-}
-
-/// Off the oracle, a swap passes only if it ends within the guard: one that moves the price
-/// closer but leaves it outside, or one away from the oracle, is refused, and so is every
-/// swap while the oracle is unavailable.
-#[test]
-fn off_the_oracle_only_swaps_that_end_within_the_guard_pass() {
-    new_test_ext().execute_with(|| {
-        open(5, 10 * UNIT);
-        fund(BOB);
-        open_caps();
-        // 0.2% of 404 is ~0.81: the pool (399.42) and bin +2 (~401.02) are both outside.
-        assert_ok!(Pool::set_oracle_guard(
-            RuntimeOrigin::root(),
-            Some(Permill::from_parts(2_000))
+        assert_eq!(ActiveId::<Test>::get(), active + 1);
+        assert_ok!(Pool::do_swap_tao_for_tusd(
+            &BOB,
+            (UNIT / 2).into(),
+            TusdBalance::from(0)
         ));
-        OraclePrice::set(Some(404 * UNIT));
-        // Selling TAO takes the price further down, away from the oracle.
-        assert_noop!(
-            Pool::do_swap_tao_for_tusd(&BOB, (20 * UNIT).into(), TusdBalance::from(0)),
-            Error::<Test>::PriceOffOracle
-        );
-        // Closer, but still outside the guard.
-        assert_noop!(
-            Pool::do_swap_tusd_for_tao(&BOB, (6_000 * UNIT).into(), TaoBalance::from(0)),
-            Error::<Test>::PriceOffOracle
-        );
-        // 18,000 tUSD empties bins +1 to +4 and ends in bin +5 (~403.4), within the guard.
+        // The oracle far below.
+        OraclePrice::set(Some(100 * UNIT));
         assert_ok!(Pool::do_swap_tusd_for_tao(
             &BOB,
-            (18_000 * UNIT).into(),
+            (40 * UNIT).into(),
             TaoBalance::from(0)
         ));
-        let spot = Pool::spot_price().unwrap();
-        assert!(spot.abs_diff(404 * UNIT) <= Permill::from_parts(2_000).mul_floor(404 * UNIT));
-        // Without an oracle the guard refuses every swap.
+        // No oracle at all.
         OraclePrice::set(None);
-        assert_noop!(
-            Pool::do_swap_tusd_for_tao(&BOB, (40 * UNIT).into(), TaoBalance::from(0)),
-            Error::<Test>::OracleUnavailable
-        );
-        OraclePrice::set(Some(400 * UNIT));
-        assert_ok!(Pallet::<Test>::do_try_state());
-    });
-}
-
-/// Off the oracle, a swap that crosses it and ends beyond the guard on the other side is
-/// refused, even if it ends closer than it started.
-#[test]
-fn off_the_oracle_a_swap_may_not_cross_it_beyond_the_guard() {
-    new_test_ext().execute_with(|| {
-        open(5, 10 * UNIT);
-        fund(BOB);
-        open_caps();
-        let start = Pool::spot_price().unwrap();
-        // The oracle sits just below bin +2 (~401.02): the pool starts ~1.2 below it, and
-        // a swap ending in bin +2 would end ~0.4 above it, beyond a guard of ~0.16.
-        let oracle = 400_600_000_000;
-        OraclePrice::set(Some(oracle));
-        assert_ok!(Pool::set_oracle_guard(
-            RuntimeOrigin::root(),
-            Some(Permill::from_parts(400))
-        ));
-        let width = Permill::from_parts(400).mul_floor(oracle);
-        assert!(oracle - start > width);
-        assert_noop!(
-            Pool::do_swap_tusd_for_tao(&BOB, (6_000 * UNIT).into(), TaoBalance::from(0)),
-            Error::<Test>::PriceOffOracle
-        );
-        // The same swap passes with a guard wide enough for where it ends.
-        assert_ok!(Pool::set_oracle_guard(
-            RuntimeOrigin::root(),
-            Some(Permill::from_parts(1_100))
+        assert_ok!(Pool::do_swap_tao_for_tusd(
+            &BOB,
+            (UNIT / 2).into(),
+            TusdBalance::from(0)
         ));
         assert_ok!(Pool::do_swap_tusd_for_tao(
             &BOB,
-            (6_000 * UNIT).into(),
+            (40 * UNIT).into(),
             TaoBalance::from(0)
         ));
-        let end = Pool::spot_price().unwrap();
-        assert!(end > oracle && end - oracle < oracle - start);
-        assert!(end - oracle > width);
+        // The caps are as before.
+        let reserves = Pallet::<Test>::reserves_for_caps();
+        let cap = Permill::from_percent(2)
+            .mul_floor(Pallet::<Test>::value_in(crate::Side::TusdIn, reserves));
+        assert_noop!(
+            Pool::do_swap_tusd_for_tao(&BOB, (cap + 1).into(), TaoBalance::from(0)),
+            Error::<Test>::SwapTooLarge
+        );
         OraclePrice::set(Some(400 * UNIT));
         assert_ok!(Pallet::<Test>::do_try_state());
     });

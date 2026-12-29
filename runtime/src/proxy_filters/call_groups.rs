@@ -998,7 +998,6 @@ call_filter_group!(
         RuntimeCall::LiquidityBook(LiquidityBookCall::swap_tao_for_tusd),
         RuntimeCall::LiquidityBook(LiquidityBookCall::set_enabled),
         RuntimeCall::LiquidityBook(LiquidityBookCall::set_fee_parameters),
-        RuntimeCall::LiquidityBook(LiquidityBookCall::set_oracle_guard),
         RuntimeCall::LiquidityBook(LiquidityBookCall::set_swap_caps),
         RuntimeCall::LiquidityBook(LiquidityBookCall::remove_protocol_liquidity),
     ]

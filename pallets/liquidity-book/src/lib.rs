@@ -18,9 +18,9 @@
 //!   of the oracle's price. Nobody opens it at a price of their choosing.
 //! - **Limits**: one swap pays in at most a part of the value of the reserve it buys from,
 //!   and all swaps in one direction a larger part in a window ([`SwapCaps`]).
-//! - **Optional oracle guard.** If the admin sets [`OracleGuard`], a swap must leave the
-//!   pool's price no further from the oracle's than that. While the price is further, only
-//!   a swap that brings it back within the guard runs.
+//! - **No oracle in swaps.** As in Liquidity Book, only trades set the price: arbitrage
+//!   brings it to the market's. A swap is never refused for where the price stands against
+//!   the oracle, nor for the oracle being unavailable. The oracle opens the pool only.
 //! - **Time-weighted price** of the active bin, as the canonical pool kept it.
 //! - **Protocol liquidity.** The hub puts tUSD of the protocol (the interest of the vaults on
 //!   the spokes) into the bins below the price ([`Pallet::add_protocol_tusd`]). It belongs
@@ -374,13 +374,13 @@ pub mod pallet {
         /// TAO.
         type Currency: Mutate<Self::AccountId, Balance = TaoBalance>;
 
-        /// Sets the fee, the caps, the guard, and enables the pool.
+        /// Sets the fee and the caps, and enables the pool.
         type AdminOrigin: EnsureOrigin<Self::RuntimeOrigin>;
 
         /// May disable the pool, and nothing else.
         type PauseOrigin: EnsureOrigin<Self::RuntimeOrigin>;
 
-        /// The TAO price that opens the pool, and that the guard compares with.
+        /// The TAO price that opens the pool. Swaps do not read it.
         type PriceOracle: TaoUsdOracle;
 
         /// The account of the reserves, and of the protocol's liquidity.
@@ -482,11 +482,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type Accumulator<T> = StorageValue<_, PriceAccumulator, ValueQuery>;
 
-    /// ITEM --> Permill | If set, a swap must leave the price no further than this from the
-    /// oracle's.
-    #[pallet::storage]
-    pub type OracleGuard<T> = StorageValue<_, Permill, OptionQuery>;
-
     /// ITEM --> (block, tao, tusd) | The reserves that a swap reached in that block before
     /// the first deposit, withdrawal or swap of the block changed them. The swap caps follow
     /// the lower of these and the reserves now: a deposit and a swap in one block cannot
@@ -506,6 +501,8 @@ pub mod pallet {
         SwapCapsSet {
             caps: SwapCaps,
         },
+        /// No longer emitted: swaps do not check the oracle. Kept so that the indices of the
+        /// events after it stay.
         OracleGuardSet {
             guard: Option<Permill>,
         },
@@ -551,7 +548,8 @@ pub mod pallet {
         SwapRateLimited,
         InsufficientShares,
         OracleUnavailable,
-        /// The pool's price is further from the oracle's than the guard allows.
+        /// No longer returned: swaps do not check the oracle. Kept so that the indices of the
+        /// errors after it stay.
         PriceOffOracle,
         /// A deposit puts tUSD above the price or TAO below it.
         WrongSide,
@@ -689,15 +687,8 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Sets, or removes, how far the price may be from the oracle's for swaps to run.
-        #[pallet::call_index(7)]
-        #[pallet::weight(<T as Config>::WeightInfo::set_swap_caps())]
-        pub fn set_oracle_guard(origin: OriginFor<T>, guard: Option<Permill>) -> DispatchResult {
-            <T as Config>::AdminOrigin::ensure_origin(origin)?;
-            OracleGuard::<T>::set(guard);
-            Self::deposit_event(Event::OracleGuardSet { guard });
-            Ok(())
-        }
+        // Call index 7 was `set_oracle_guard`, removed: swaps do not check the oracle. The
+        // index is not reused.
 
         /// Redeems every share that the protocol holds in `bins` and pays what they redeem
         /// to `to`. The protocol's liquidity has no key: without this call its bins would
@@ -1313,11 +1304,6 @@ impl<T: Config> Pallet<T> {
         );
         let (quote, changed, active, volatility) = Self::simulate(side, amount_in)?;
         ensure!(quote.amount_out >= min_out, Error::<T>::SlippageExceeded);
-        // The price that the swap leaves must be near the oracle: one swap may not take the
-        // price far from it, nor across it beyond the guard. Where the price was before does
-        // not matter: only swaps move it, so a pool off the oracle comes back by a swap
-        // that ends near it.
-        Self::ensure_price_near_oracle(math::to_public(Self::price_of(active)?))?;
 
         let delivered = with_storage_layer(|| {
             Self::consume_flow(side, reserves, caps, amount_in)?;
@@ -1418,19 +1404,6 @@ impl<T: Config> Pallet<T> {
         value
             .and_then(|value| u64::try_from(value).ok())
             .unwrap_or(u64::MAX)
-    }
-
-    /// Whether `price`, scaled by [`PRICE_SCALE`], is within the guard of the oracle.
-    fn ensure_price_near_oracle(price: u64) -> DispatchResult {
-        let Some(guard) = OracleGuard::<T>::get() else {
-            return Ok(());
-        };
-        let oracle = T::PriceOracle::tao_usd_price().ok_or(Error::<T>::OracleUnavailable)?;
-        ensure!(
-            price.abs_diff(oracle) <= guard.mul_floor(oracle),
-            Error::<T>::PriceOffOracle
-        );
-        Ok(())
     }
 
     /// Counts `amount_in` against the window of `side`, whose limit follows the value of

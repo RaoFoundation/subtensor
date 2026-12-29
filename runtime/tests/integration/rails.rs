@@ -745,10 +745,6 @@ fn the_guardian_pauses_every_rail_and_cannot_resume_one() {
             Rails::add_bridge_authority(signed(), H160::repeat_byte(0x99)),
             DispatchError::BadOrigin
         );
-        assert_noop!(
-            LiquidityBook::set_oracle_guard(signed(), Some(Permill::from_parts(500))),
-            DispatchError::BadOrigin
-        );
         // Liquidity providers can still leave a paused pool.
         let bins: Vec<(u32, u128)> = pallet_liquidity_book::BinIds::<Runtime>::get()
             .iter()

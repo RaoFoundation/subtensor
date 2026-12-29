@@ -195,9 +195,12 @@ new chain clone, so nothing migrates.
   in at most 20% of it in a window of 300 blocks that refills linearly. Liquidity on the
   side a swap pays into, and the swap's own input, raise neither limit. Root can change
   them.
-- **The oracle guard.** Optional: with `set_oracle_guard(Some(x))`, a swap must leave the
-  pool's price within `x` of the oracle's, wherever it started. While the price is further,
-  only a swap that brings it back within `x` runs: deposits and withdrawals do not move it.
+- **No oracle in swaps.** As in Liquidity Book, only trades set the pool's price, and
+  arbitrage brings it to the market's. No swap is refused for where the price stands
+  against the oracle, or because the oracle is unavailable: a pool that needed the oracle
+  to trade would halt with it. The limits above still hold. The oracle opens the pool
+  (the first deposit), and the hub's dollar valuations read it (below). The former
+  `set_oracle_guard` call (index 7) is removed; its index is not reused.
 - **Time-weighted price.** The pool keeps a price accumulator of the active bin's price.
   `twap_price` is the average over at least 300 blocks (about one hour). It does not
   exist until the pool has that much history.
@@ -1148,7 +1151,6 @@ payer paid about as much gas to send the order.
 | When totals are sent (hub) | 361 blocks with a change, or a change of 1% | root (`set_totals_policy`) |
 | Liquidity Book fee (hub) | base 0.3%, variable as LFJ's, at most 10% | root (`set_fee_parameters`) |
 | Fee of a round trip through tUSD, each leg (hub, per chain) | 10 basis points, at most 10,000 | root (`set_tusd_fee`) |
-| Oracle guard of the pool (hub) | none | root (`set_oracle_guard`) |
 
 | Switch | Who turns it off | Who turns it on |
 | --- | --- | --- |
