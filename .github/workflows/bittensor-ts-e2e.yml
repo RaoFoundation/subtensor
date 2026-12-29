@@ -1,12 +1,14 @@
 name: Bittensor TS Checks
 
 # The MEV Shield suite depends on block time. Pushes always run it on the
-# production runtime with 12 s blocks. A pull request does so too when it changes
-# Shield, block production, finality or block-time code (see shield_12s in
-# classify-typescript-e2e-changes.sh), or when it has the `shield-12s` label.
+# production runtime with 12 s blocks, and so do pull requests with the
+# `shield-12s` label. Use it for a change that waits a fixed time in Shield or
+# consensus code: such a wait can fit 2 s blocks and not 12 s ones.
 #
 # On every other pull request the same tests run on the same runtime built with
-# 2 s blocks. These are then checked with 12 s blocks only after the merge:
+# 2 s blocks, which leave less time to build a block, rotate keys and finalize.
+# These are then checked with 12 s blocks only after the merge, before the
+# release train deploys to devnet:
 # - the timing boundaries of 03-timing at their production lengths (submission
 #   0, 6, 11 and 12 s after a block);
 # - key rotation, inclusion, finality and mortality at the production block rate;
@@ -62,8 +64,7 @@ jobs:
       plain_release: ${{ steps.filter.outputs.plain_release }}
       # Appended to the Shield jobs' runtime: `-2s` selects 2 s blocks, empty the
       # production runtime. Anything unexpected selects production.
-      shield_suffix: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'shield-12s') && steps.filter.outputs.shield_12s == 'false' && '-2s' || '' }}
-      shield_12s_reason: ${{ steps.filter.outputs.shield_12s_reason }}
+      shield_suffix: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'shield-12s') && '-2s' || '' }}
       shield_count: ${{ steps.plan.outputs.shield_count }}
       shield_matrix: ${{ steps.plan.outputs.shield_matrix }}
       fast_state_count: ${{ steps.lanes.outputs.fast_state_count }}
@@ -136,7 +137,6 @@ jobs:
               echo 'shield=true'
               echo 'topology_audit=true'
               echo 'plain_release=true'
-              echo 'shield_12s=true'
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -173,8 +173,7 @@ jobs:
             exit 0
           fi
 
-          printf '%s\n' "$files" > "$RUNNER_TEMP/pull-files.json"
-          printf '%s\n' "$paths" | PULL_FILES="$RUNNER_TEMP/pull-files.json" "$classifier" "$GITHUB_OUTPUT"
+          printf '%s\n' "$paths" | "$classifier" "$GITHUB_OUTPUT"
 
           # The fast and release nodes may come from the base commit only when
           # the trusted node classifier finds no natively compiled change.
@@ -859,7 +858,6 @@ jobs:
           BUILD_RESULT: ${{ needs.build-release.result == 'skipped' && needs.changes.outputs.plain_release == 'false' && needs.changes.outputs.base_node_release != '' && 'success' || needs.build-release.result }}
           BUILD_METADATA_RESULT: ${{ needs.build-release-metadata-hash.result }}
           SHIELD_SUFFIX: ${{ needs.changes.outputs.shield_suffix }}
-          SHIELD_12S_REASON: ${{ contains(github.event.pull_request.labels.*.name, 'shield-12s') && 'the shield-12s label' || needs.changes.outputs.shield_12s_reason || 'the choice of all suites' }}
           BUILD_2S_RESULT: ${{ needs.build-release-2s.result }}
           SHIELD_RESULT: ${{ needs.run-shield-tests.result }}
           SHIELD_METADATA_RESULT: ${{ needs.run-shield-metadata-hash-tests.result }}
@@ -886,7 +884,7 @@ jobs:
           if [[ -n "$SHIELD_SUFFIX" ]]; then
             echo "::notice title=Shield tests::2 s blocks"
           elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            echo "::notice title=Shield tests::12 s blocks because of ${SHIELD_12S_REASON}. This takes over a minute longer than 2 s blocks."
+            echo "::notice title=Shield tests::12 s blocks because of the shield-12s label. This takes over a minute longer than 2 s blocks."
           fi
           if [[ "$BUILD_RESULT" != "success" || "$BUILD_METADATA_RESULT" != "success" || "$SHIELD_METADATA_RESULT" != "success" ]]; then
             echo "Shield metadata-hash prerequisites failed: build=$BUILD_RESULT wasm=$BUILD_METADATA_RESULT shards=$SHIELD_METADATA_RESULT" >&2

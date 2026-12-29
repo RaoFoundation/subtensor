@@ -196,6 +196,11 @@ pub mod time {
         250
     );
 
+    // The tests on pull requests run with one of the shorter block times, so only this
+    // notices a production build with a wrong one.
+    #[cfg(not(any(feature = "fast-runtime", feature = "two-second-blocks")))]
+    const _: () = assert!(MILLISECS_PER_BLOCK == 12_000);
+
     // NOTE: Currently it is not possible to change the slot duration after the chain has started.
     //       Attempting to do so will brick block production.
     pub const SLOT_DURATION: u64 = MILLISECS_PER_BLOCK;
