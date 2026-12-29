@@ -126,6 +126,8 @@ pub fn new_partial(
             executor,
             vec![Arc::new(sc_consensus_grandpa::GrandpaPruningFilter)],
         )?;
+    // Before GRANDPA loads its state, or creates a new one.
+    crate::purge_grandpa_rounds::ensure_not_interrupted(&config.database)?;
     let _pq_keystore = Arc::new(crate::pq_keystore::PqKeystore::new(
         keystore_container.local_keystore(),
     ));

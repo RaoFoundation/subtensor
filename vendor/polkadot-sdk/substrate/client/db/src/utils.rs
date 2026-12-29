@@ -292,9 +292,32 @@ impl From<io::Error> for OpenDbError {
 	}
 }
 
+/// Tell the operator when `purge-grandpa-rounds` of the Subtensor node would free 1 GB or more.
+fn warn_about_old_grandpa_votes(size: u64) {
+	if size >= 1_000_000_000 {
+		log::warn!(
+			"⚠️  {} GB of old GRANDPA votes can be deleted with `purge-grandpa-rounds` while the node \
+			 is stopped.",
+			size / 1_000_000_000,
+		);
+	}
+}
+
 fn open_parity_db<Block: BlockT>(path: &Path, db_type: DatabaseType, create: bool) -> OpenDbResult {
 	match crate::parity_db::open(path, db_type, create, false) {
-		Ok(db) => Ok(db),
+		Ok(db) => {
+			// The files of the aux column. They are small without old votes.
+			let prefix = format!("table_{:02}_", crate::columns::AUX);
+			let size = std::fs::read_dir(path)
+				.into_iter()
+				.flatten()
+				.flatten()
+				.filter(|file| file.file_name().to_string_lossy().starts_with(&prefix))
+				.filter_map(|file| Some(file.metadata().ok()?.len()))
+				.sum();
+			warn_about_old_grandpa_votes(size);
+			Ok(db)
+		},
 		Err(parity_db::Error::InvalidConfiguration(_)) => {
 			log::warn!("Invalid parity db configuration, attempting database metadata update.");
 			// Try to update the database with the new config
@@ -351,6 +374,14 @@ fn open_kvdb_rocksdb<Block: BlockT>(
 	let db = kvdb_rocksdb::Database::open(&db_config, path)?;
 	// write database version only after the database is successfully opened
 	crate::upgrade::update_version(path)?;
+	// Estimated from the first 20 votes. Round numbers are stored little-endian, so these are
+	// spread over all rounds.
+	let aux = crate::columns::AUX;
+	let sample: u64 = kvdb::KeyValueDB::iter_with_prefix(&db, aux, b"grandpa_concluded_rounds")
+		.take(20)
+		.filter_map(|record| Some(record.ok()?.1.len() as u64))
+		.sum();
+	warn_about_old_grandpa_votes(db.num_keys(aux).unwrap_or(0).saturating_mul(sample / 20));
 	Ok(sp_database::as_rocksdb_database(db))
 }
 

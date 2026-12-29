@@ -152,6 +152,11 @@ tikv-jemallocator = { version = "0.6.0", optional = true, default-features = fal
 # jemalloc - only this small ctl FFI shim.
 tikv-jemalloc-ctl = { version = "0.6.0", optional = true }
 
+# Direct database access for `purge-grandpa-rounds`; the versions the client database uses.
+blake2 = "0.10"
+parity-db = "0.4.12"
+rocksdb = { version = "0.24", default-features = false }
+
 [dev-dependencies]
 tempfile = "3"
 
