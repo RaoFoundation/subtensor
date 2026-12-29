@@ -47,8 +47,10 @@ name: Release Train
 #   - human gates live in environment settings, not in this file: `devnet`
 #     has no required reviewers (automatic), `testnet`/`mainnet` gates are
 #     whatever reviewers are configured on those environments
-#   - trains queue (no cancel): a stale train no-ops at each deploy because
-#     of the spec_version guard
+#   - devnet deploys queue (no cancel) so back-to-back pushes never race on
+#     devnet or its mirror branch; stale trains no-op at each deploy guard.
+#     Manual-approval stages and enactment waiters do not hold a workflow-wide
+#     lock, so an old unapproved job never blocks a newer release.
 #
 # One mainnet approval. GitHub asks for a new approval for every job that
 # reaches a protected environment after the click, so everything that needs
@@ -75,9 +77,8 @@ name: Release Train
 # Each asks for one fresh `mainnet` approval; re-run publishing jobs start
 # together, so one click covers PyPI and docs.
 #
-# The whole run, including the wait, holds the release-train concurrency
-# group, so a newer train queues until this runtime is live. That is why the
-# wait gives up as soon as main carries a newer spec_version.
+# The enactment waiters still give up as soon as main carries a newer
+# spec_version so superseded runs stop polling promptly.
 #
 # After the multisig executes on chain, watch-mainnet-release.yml cuts the
 # release without another approval: mainnet mirror (and with it the mainnet
@@ -117,10 +118,6 @@ on:
         description: "Emergency only: deploy devnet without waiting for Bittensor TS Checks"
         type: boolean
         default: false
-
-concurrency:
-  group: release-train
-  cancel-in-progress: false # trains queue; guards make stale trains no-op
 
 env:
   DEVNET_WS: wss://dev.chain.opentensor.ai:443
@@ -176,6 +173,9 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            runtime/src
 
       - name: Compare with mainnet
         id: compare
@@ -433,12 +433,19 @@ jobs:
     needs: [build, signing-tool]
     runs-on: ubuntu-latest
     environment: devnet # no required reviewers → automatic
+    concurrency:
+      group: release-train-devnet
+      cancel-in-progress: false # serialize devnet deploys + mirror pushes
     timeout-minutes: 90
     permissions:
       contents: read
       actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            .github
+            sdk/python
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
@@ -492,7 +499,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WAIT_MINUTES: "30"
-          POLL_SECONDS: "15"
+          POLL_SECONDS: "5"
         run: .github/scripts/release-train-ci-status.sh "$GITHUB_SHA" bittensor-ts-e2e.yml
 
       - name: Deploy
@@ -516,6 +523,7 @@ jobs:
         env:
           MIRROR_DEPLOY_KEY: ${{ secrets.MIRROR_DEPLOY_KEY }}
         run: |
+          git fetch -q --filter=blob:none --depth=50 origin main || true
           key_file=$(mktemp)
           printf '%s\n' "$MIRROR_DEPLOY_KEY" > "$key_file"
           GIT_SSH_COMMAND="ssh -i $key_file -o StrictHostKeyChecking=accept-new" \
@@ -553,6 +561,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            .github
+            sdk/python
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
@@ -610,6 +622,7 @@ jobs:
         env:
           MIRROR_DEPLOY_KEY: ${{ secrets.MIRROR_DEPLOY_KEY }}
         run: |
+          git fetch -q --filter=blob:none --depth=50 origin main || true
           key_file=$(mktemp)
           printf '%s\n' "$MIRROR_DEPLOY_KEY" > "$key_file"
           GIT_SSH_COMMAND="ssh -i $key_file -o StrictHostKeyChecking=accept-new" \
@@ -645,6 +658,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            runtime/src
       - name: Read spec_version
         id: spec
         run: |
@@ -725,6 +743,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
       - name: Require notes for the stable versions behind this rc
         env:
           SDK_VERSION: ${{ needs.stable-python-plan.outputs.sdk }}
@@ -839,6 +860,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          sparse-checkout: |
+            .github
+            runtime/src
+            sdk/python
+            sdk/bittensor-core-py
       - name: Read spec_version
         id: spec
         run: |
@@ -1335,6 +1361,12 @@ jobs:
             exit 1
           }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            sdk/python
+            sdk/bittensor-core-py
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
@@ -1416,6 +1448,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            sdk/python
+            sdk/bittensor-core-py
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
@@ -1678,6 +1714,9 @@ jobs:
             exit 1
           }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
       - name: Find Python release notes
         id: facts
         env:
