@@ -241,7 +241,6 @@ pub mod pallet {
 
 			type MaxLocks = ConstU32<100>;
 			type MaxReserves = ConstU32<100>;
-			type MaxFreezes = VariantCountOf<Self::RuntimeFreezeReason>;
 
 			type WeightInfo = ();
 			type DoneSlashHandler = ();
@@ -323,8 +322,8 @@ pub mod pallet {
 		type MaxReserves: Get<u32>;
 
 		/// The maximum number of individual freeze locks that can exist on an account at any time.
-		#[pallet::constant]
-		type MaxFreezes: Get<u32>;
+		#[pallet::no_default]
+		const MAX_FREEZES: u32 = <Self::RuntimeFreezeReason as VariantCount>::VARIANT_COUNT;
 
 		/// Allows callbacks to other pallets so they can update their bookkeeping when a slash
 		/// occurs.
@@ -618,6 +617,15 @@ pub mod pallet {
 				assert!(T::AccountStore::insert(who, AccountData { free, ..Default::default() })
 					.is_ok());
 			}
+		}
+	}
+
+	#[pallet::extra_constants]
+	impl<T: Config<I>, I: 'static> Pallet<T, I> {
+		/// The maximum number of individual freeze locks that can exist on an account at any time.
+		#[pallet::constant_name(MaxFreezes)]
+		fn max_freezes() -> u32 {
+			<T as Config<I>>::MAX_FREEZES
 		}
 	}
 

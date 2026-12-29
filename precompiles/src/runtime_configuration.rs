@@ -322,7 +322,7 @@ where
             balance_to_evm::<R, _>(<R as pallet_balances::Config>::ExistentialDeposit::get())?,
             <R as pallet_balances::Config>::MaxLocks::get(),
             <R as pallet_balances::Config>::MaxReserves::get(),
-            <R as pallet_balances::Config>::MaxFreezes::get(),
+            <R as pallet_balances::Config>::MAX_FREEZES,
         ))
     }
 
@@ -679,7 +679,7 @@ mod tests {
                     .unwrap(),
                     <<Runtime as pallet_balances::Config>::MaxLocks as Get<u32>>::get(),
                     <<Runtime as pallet_balances::Config>::MaxReserves as Get<u32>>::get(),
-                    <Runtime as pallet_balances::Config>::MaxFreezes::get(),
+                    <Runtime as pallet_balances::Config>::MAX_FREEZES,
                 ),
             );
             assert_view(

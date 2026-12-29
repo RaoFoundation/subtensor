@@ -40,7 +40,7 @@ fn decode_limit_too_high() {
 		for _ in 0..9 {
 			nested_call = RuntimeCall::Utility(pallet_utility::Call::as_derivative {
 				index: 0,
-				call: Box::new(nested_call),
+				call: Box::new(nested_call.into()),
 			});
 		}
 
@@ -71,7 +71,7 @@ fn decode_limit_ok() {
 		for _ in 0..8 {
 			nested_call = RuntimeCall::Utility(pallet_utility::Call::as_derivative {
 				index: 0,
-				call: Box::new(nested_call),
+				call: Box::new(nested_call.into()),
 			});
 		}
 
