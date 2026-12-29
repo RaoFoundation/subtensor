@@ -105,7 +105,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          CHANGED_FILES: "1"
           BASE_NODE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
