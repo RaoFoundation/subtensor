@@ -9427,6 +9427,7 @@ dependencies = [
  "hex",
  "hex-literal",
  "jsonrpsee",
+ "libsecp256k1",
  "log",
  "memmap2 0.9.8",
  "node-subtensor-runtime",
@@ -9435,6 +9436,7 @@ dependencies = [
  "pallet-commitments",
  "pallet-drand",
  "pallet-pq-keys",
+ "pallet-rails",
  "pallet-shield",
  "pallet-subtensor",
  "pallet-subtensor-swap-rpc",
@@ -9445,6 +9447,7 @@ dependencies = [
  "parity-db",
  "parity-scale-codec",
  "polkadot-sdk",
+ "reqwest",
  "rocksdb",
  "sc-basic-authorship",
  "sc-chain-spec",
@@ -9536,6 +9539,7 @@ dependencies = [
  "frame-try-runtime",
  "hex",
  "insta",
+ "libsecp256k1",
  "log",
  "pallet-admin-utils",
  "pallet-alpha-assets",
@@ -9565,12 +9569,14 @@ dependencies = [
  "pallet-lending",
  "pallet-lending-runtime-api",
  "pallet-limit-orders",
+ "pallet-liquidity-book",
  "pallet-multisig 41.0.0-subtensor",
  "pallet-nomination-pools",
  "pallet-nomination-pools-runtime-api",
  "pallet-offences",
  "pallet-pq-keys",
  "pallet-preimage",
+ "pallet-rails",
  "pallet-safe-mode",
  "pallet-scheduler",
  "pallet-session",
@@ -9588,6 +9594,7 @@ dependencies = [
  "pallet-timestamp",
  "pallet-transaction-payment",
  "pallet-transaction-payment-rpc-runtime-api",
+ "pallet-tusd",
  "parity-scale-codec",
  "polkadot-runtime-common",
  "precompile-utils",
@@ -11236,6 +11243,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pallet-liquidity-book"
+version = "0.1.0"
+dependencies = [
+ "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "pallet-balances",
+ "pallet-tusd",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-api",
+ "sp-arithmetic",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+ "subtensor-macros",
+ "subtensor-runtime-common",
+]
+
+[[package]]
 name = "pallet-lottery"
 version = "41.0.0"
 dependencies = [
@@ -11612,6 +11639,35 @@ dependencies = [
  "parity-scale-codec",
  "polkadot-sdk-frame",
  "scale-info",
+]
+
+[[package]]
+name = "pallet-rails"
+version = "0.1.0"
+dependencies = [
+ "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "hex",
+ "libsecp256k1",
+ "log",
+ "pallet-balances",
+ "pallet-liquidity-book",
+ "pallet-timestamp",
+ "pallet-tusd",
+ "parity-scale-codec",
+ "precompile-utils",
+ "scale-info",
+ "serde_json",
+ "sp-api",
+ "sp-arithmetic",
+ "sp-core",
+ "sp-io",
+ "sp-keystore",
+ "sp-runtime",
+ "subtensor-hashed",
+ "subtensor-macros",
+ "subtensor-runtime-common",
 ]
 
 [[package]]
@@ -12325,6 +12381,22 @@ dependencies = [
  "serde",
  "sp-core",
  "sp-runtime",
+]
+
+[[package]]
+name = "pallet-tusd"
+version = "0.1.0"
+dependencies = [
+ "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+ "subtensor-macros",
+ "subtensor-runtime-common",
 ]
 
 [[package]]
@@ -20229,6 +20301,7 @@ dependencies = [
  "sp-rpc",
  "sp-runtime",
  "substrate-fixed",
+ "subtensor-hashed",
  "subtensor-macros",
 ]
 

@@ -6,7 +6,7 @@ use safe_math::FixedExt;
 use sp_core::Get;
 use sp_runtime::{SaturatedConversion, traits::AccountIdConversion};
 use substrate_fixed::types::U64F64;
-use subtensor_runtime_common::{NetUid, TaoBalance};
+use subtensor_runtime_common::{NetUid, TaoBalance, rails};
 
 /// Data structure for a pending network registration in the execution queue.
 #[crate::freeze_struct("c47fe93995c89025")]
@@ -230,7 +230,7 @@ impl<T: Config> Pallet<T> {
 
         // Reject system accounts unless already bound to this protocol coldkey (e.g. lease keys).
         ensure!(
-            !Self::is_system_account(hotkey) || Self::coldkey_owns_hotkey(&coldkey, hotkey),
+            !Self::is_system_account(hotkey) || Self::is_bound_protocol_hotkey(&coldkey, hotkey),
             Error::<T>::CannotUseSystemAccount
         );
 
@@ -761,8 +761,22 @@ impl<T: Config> Pallet<T> {
 
     /// True when `account` is a protocol-owned pallet account or sub-account (`modl*`)
     /// that must never receive unsolicited coldkey swaps, stake transitions, or user ownership.
+    ///
+    /// The index hotkeys, the validator baskets of the hub of the rails and the tUSD/TAO pool
+    /// are such sub-accounts. The two vaults of the hub and the TAO hotkey are the protocol's
+    /// too, but they are hashes, so they are named here one by one.
     pub fn is_system_account(account: &T::AccountId) -> bool {
         account.using_encoded(|bytes| bytes.starts_with(b"modl"))
+            || rails::is_hub_account(account)
+            || rails::is_tao_hotkey(account)
+    }
+
+    /// True when `hotkey` is bound to `coldkey` already, so that `coldkey` may use it even
+    /// if it is a system account (e.g. lease keys). Never for an index hotkey: the hub of
+    /// the rails opens it (`do_open_index`, `do_open_tao_index`), and takes it from whoever
+    /// claimed it before the upgrade that brought it. It is registered nowhere.
+    pub(crate) fn is_bound_protocol_hotkey(coldkey: &T::AccountId, hotkey: &T::AccountId) -> bool {
+        !Self::is_index_hotkey(hotkey) && Self::coldkey_owns_hotkey(coldkey, hotkey)
     }
 
     /// Returns whether owner cut auto-locking is enabled for the given subnet.

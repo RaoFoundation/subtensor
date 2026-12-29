@@ -1208,16 +1208,15 @@ impl<T: Config> Pallet<T> {
             let parent_alpha = parent_emission.saturating_mul(alpha_prop);
             let take_alpha = child_take.saturating_mul(alpha_prop);
             let burn_alpha = burn_take.saturating_mul(alpha_prop);
-            let (parent_root, take_root, burn_root) =
-                if Uids::<T>::contains_key(NetUid::ROOT, &parent) {
-                    (
-                        parent_emission.saturating_sub(parent_alpha),
-                        child_take.saturating_sub(take_alpha),
-                        burn_take.saturating_sub(burn_alpha),
-                    )
-                } else {
-                    (zero, zero, zero)
-                };
+            let (parent_root, take_root, burn_root) = if Self::earns_root_dividends(&parent) {
+                (
+                    parent_emission.saturating_sub(parent_alpha),
+                    child_take.saturating_sub(take_alpha),
+                    burn_take.saturating_sub(burn_alpha),
+                )
+            } else {
+                (zero, zero, zero)
+            };
             child_take_alpha = child_take_alpha.saturating_add(take_alpha);
             child_take_root = child_take_root.saturating_add(take_root);
             ck_burn_alpha = ck_burn_alpha.saturating_add(burn_alpha);
@@ -1242,7 +1241,7 @@ impl<T: Config> Pallet<T> {
                     .checked_div(self_stake_total)
                     .unwrap_or(zero);
                 let alpha = remaining_emission.saturating_mul(alpha_prop);
-                let root = if Uids::<T>::contains_key(NetUid::ROOT, hotkey) {
+                let root = if Self::earns_root_dividends(hotkey) {
                     remaining_emission.saturating_sub(alpha)
                 } else {
                     zero

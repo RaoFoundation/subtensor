@@ -536,5 +536,10 @@ mod errors {
         /// The destination coldkey of a coldkey swap already exists on chain and has not
         /// granted consent via `allow_coldkey_swap_from(Some(source_coldkey))`.
         ColdkeySwapDestinationNotAllowed,
+        /// No more subnets can have an index hotkey.
+        TooManyIndexSubnets,
+        /// The chain has a list of parents that is longer than an index hotkey can read,
+        /// or its lists were not measured yet, so no index can open.
+        ParentKeysTooLong,
     }
 }

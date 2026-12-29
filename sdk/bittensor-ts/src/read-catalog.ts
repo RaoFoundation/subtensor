@@ -164,6 +164,37 @@ export const READ_CATALOG = [
     "summary": "Validator bond rows as ``{validator_uid: {miner_uid: bond}}``, scaled to 0..1."
   },
   {
+    "name": "bridge_limits",
+    "category": "Canonical rails",
+    "params": {
+      "bridge": "integer",
+      "netuid": "integer",
+      "basket": "integer"
+    },
+    "defaults": {
+      "netuid": null,
+      "basket": null
+    },
+    "summary": "The limits on what the bridges of one chain carry, in dollars, and what is left."
+  },
+  {
+    "name": "bridge_order",
+    "category": "Canonical rails",
+    "params": {
+      "bridge": "integer",
+      "nonce": "integer"
+    },
+    "defaults": {},
+    "summary": "What became of an order that a portal sent to the hub."
+  },
+  {
+    "name": "bridges",
+    "category": "Canonical rails",
+    "params": {},
+    "defaults": {},
+    "summary": "Every bridge that may mint tUSD: its chain, portal, caps and what it has outstanding."
+  },
+  {
     "name": "burn",
     "category": "Subnets",
     "params": {
@@ -190,6 +221,13 @@ export const READ_CATALOG = [
     },
     "defaults": {},
     "summary": "Every buying long a coldkey holds. Each is as `buy_long_position` gives it."
+  },
+  {
+    "name": "canonical_pool",
+    "category": "Canonical rails",
+    "params": {},
+    "defaults": {},
+    "summary": "The canonical tUSD/TAO pool: a Liquidity Book of price bins."
   },
   {
     "name": "channel_commitment",
@@ -298,6 +336,18 @@ export const READ_CATALOG = [
       "revealed_encoding": "raw"
     },
     "summary": "Every commitment on a subnet, newest first: hotkey, uid, content, block, age, reveal state."
+  },
+  {
+    "name": "credits_spent",
+    "category": "Canonical rails",
+    "params": {
+      "netuid": "integer",
+      "service_hotkey_ss58": "string",
+      "chain_id": "integer",
+      "payer_address": "string"
+    },
+    "defaults": {},
+    "summary": "The gamma that payments through the rails spent at a service for a payer."
   },
   {
     "name": "crowdloan",
@@ -712,6 +762,15 @@ export const READ_CATALOG = [
     "summary": "Proposed child hotkeys of a parent still in cooldown, and when they apply."
   },
   {
+    "name": "pool_shares",
+    "category": "Canonical rails",
+    "params": {
+      "coldkey_ss58": "string"
+    },
+    "defaults": {},
+    "summary": "An account's liquidity in the canonical pool and what it redeems now."
+  },
+  {
     "name": "proxies",
     "category": "Accounts & keys",
     "params": {
@@ -816,6 +875,16 @@ export const READ_CATALOG = [
     "summary": "What a short of `amount_alpha` would do now, and the collateral it needs."
   },
   {
+    "name": "quote_pool_swap",
+    "category": "Canonical rails",
+    "params": {
+      "sell": "string",
+      "amount": "number"
+    },
+    "defaults": {},
+    "summary": "What a swap in the canonical pool would pay now, after its fee."
+  },
+  {
     "name": "quote_stake",
     "category": "Prices & swaps",
     "params": {
@@ -834,6 +903,35 @@ export const READ_CATALOG = [
     },
     "defaults": {},
     "summary": "Simulate unstaking ``amount_alpha`` alpha from a subnet: TAO out, fee, and slippage."
+  },
+  {
+    "name": "rails_baskets",
+    "category": "Canonical rails",
+    "params": {
+      "bridge": "integer"
+    },
+    "defaults": {
+      "bridge": null
+    },
+    "summary": "The validator baskets: TAO staked on root at a root validator, as a bridge lists them."
+  },
+  {
+    "name": "rails_markets",
+    "category": "Canonical rails",
+    "params": {
+      "bridge": "integer"
+    },
+    "defaults": {
+      "bridge": null
+    },
+    "summary": "The subnets' alpha tokens that a bridge lists, and what their markets take."
+  },
+  {
+    "name": "rails_tokens",
+    "category": "Canonical rails",
+    "params": {},
+    "defaults": {},
+    "summary": "The registry of canonical tokens: which contract on which chain stands for which asset."
   },
   {
     "name": "reveal_period",
@@ -1174,6 +1272,15 @@ export const READ_CATALOG = [
     "summary": "Total alpha currently staked on a subnet, across all hotkeys (TAO when netuid is 0)."
   },
   {
+    "name": "tusd_balance",
+    "category": "Canonical rails",
+    "params": {
+      "coldkey_ss58": "string"
+    },
+    "defaults": {},
+    "summary": "The tUSD an account holds, as an exact decimal string."
+  },
+  {
     "name": "tx_rate_limit",
     "category": "Chain",
     "params": {},
@@ -1260,9 +1367,13 @@ export interface ReadParams {
   blocks_since_last_update: { netuid: number; uid: number; mechid?: number }
   blocks_until_next_epoch: { netuid: number }
   bonds: { netuid: number; mechid?: number }
+  bridge_limits: { bridge: number; netuid?: number | null; basket?: number | null }
+  bridge_order: { bridge: number; nonce: number }
+  bridges: {  }
   burn: { netuid: number }
   buy_long_position: { netuid: number; coldkey_ss58: ReadAddress }
   buy_long_positions: { coldkey_ss58: ReadAddress }
+  canonical_pool: {  }
   channel_commitment: { netuid: number; mechid?: number; channel?: number; hotkey_ss58?: ReadAddress | null }
   childkey_threshold_suspended: { hotkey_ss58: ReadAddress }
   children: { hotkey_ss58: ReadAddress; netuid: number }
@@ -1273,6 +1384,7 @@ export interface ReadParams {
   commit_reveal_enabled: { netuid: number }
   commitment: { netuid: number; hotkey_ss58: ReadAddress }
   commitments: { netuid: number; revealed_encoding?: string }
+  credits_spent: { netuid: number; service_hotkey_ss58: ReadAddress; chain_id: number; payer_address: string }
   crowdloan: { crowdloan_id: number }
   crowdloan_contributors: { crowdloan_id: number }
   crowdloans: {  }
@@ -1318,6 +1430,7 @@ export interface ReadParams {
   owned_hotkeys: { coldkey_ss58: ReadAddress }
   parents: { hotkey_ss58: ReadAddress; netuid: number }
   pending_children: { hotkey_ss58: ReadAddress; netuid: number }
+  pool_shares: { coldkey_ss58: ReadAddress }
   proxies: { coldkey_ss58: ReadAddress }
   proxy_announcements: { delegate_ss58: ReadAddress }
   quote_close_buy_long: { netuid: number; coldkey_ss58: ReadAddress }
@@ -1328,8 +1441,12 @@ export interface ReadParams {
   quote_open_buy_long: { netuid: number; amount_tao: number | string; collateral_alpha?: number | string }
   quote_open_long: { netuid: number; amount_tao: number | string; collateral_alpha?: number | string }
   quote_open_short: { netuid: number } & ({ amount_alpha: number | string; alpha?: never } | { alpha: number | string; amount_alpha?: never })
+  quote_pool_swap: { sell: string; amount: number | string }
   quote_stake: { netuid: number; amount_tao: number | string }
   quote_unstake: { netuid: number; amount_alpha: number | string }
+  rails_baskets: { bridge?: number | null }
+  rails_markets: { bridge?: number | null }
+  rails_tokens: {  }
   reveal_period: { netuid: number }
   revealed_commitment: { netuid: number; hotkey_ss58: ReadAddress }
   root_basket_owed: { coldkey_ss58: ReadAddress }
@@ -1369,6 +1486,7 @@ export interface ReadParams {
   timestamp: {  }
   token_symbols: {  }
   total_alpha_staked: { netuid: number }
+  tusd_balance: { coldkey_ss58: ReadAddress }
   tx_rate_limit: {  }
   uid: { hotkey_ss58: ReadAddress; netuid: number }
   validator_basket: { hotkey_ss58: ReadAddress }

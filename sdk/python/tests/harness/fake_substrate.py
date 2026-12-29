@@ -59,6 +59,40 @@ DEFAULT_STORAGE: dict[tuple[str, str], Any] = {
     ("SubtensorModule", "SubnetEmissionEnabled"): True,
     ("SubtensorModule", "SubnetGammaEmissionWhitelisted"): False,
     ("SubtensorModule", "GammaSpent"): 0,
+    ("SubtensorModule", "GammaSpentByPayer"): 0,
+    # The canonical pool: 1,000 TAO and 400,000 tUSD, enabled, with the default terms.
+    ("Tusd", "Balances"): 1_000 * 10**9,
+    ("Tusd", "BridgeOutstanding"): 500_000 * 10**9,
+    # A bridge to Base.
+    ("Tusd", "Bridges"): {
+        "route": {
+            "origin": {"Evm": 8453},
+            "domain": 8453,
+            "portal": "0x" + "00" * 12 + "b0" * 20,
+            "asset": "Usdc",
+        },
+        "mint_cap": 1_000_000 * 10**9,
+        "enabled": True,
+    },
+    ("LiquidityBook", "Enabled"): True,
+    ("LiquidityBook", "ReserveTao"): 1_000 * 10**9,
+    ("LiquidityBook", "ReserveTusd"): 400_000 * 10**9,
+    ("LiquidityBook", "ActiveId"): 8_391_465,
+    ("LiquidityBook", "Bins"): {"tao": 10 * 10**9, "tusd": 4_000 * 10**9, "shares": 10**12},
+    ("LiquidityBook", "Fees"): {
+        "base_factor": 15_000,
+        "variable_fee_control": 0,
+        "filter_period": 30,
+        "decay_period": 600,
+        "reduction_factor": 5_000,
+        "max_volatility": 0,
+    },
+    ("LiquidityBook", "Caps"): {"per_swap": 20_000, "per_window": 200_000, "window": 300},
+    ("Rails", "NextOrder"): 1,
+    ("Rails", "TaoSupply"): 0,
+    ("Rails", "TaoCap"): 0,
+    ("Rails", "AlphaSupply"): 0,
+    ("Rails", "BasketSupply"): 0,
     ("System", "Account"): {"data": {"free": 0, "reserved": 0, "frozen": 0}},
     ("TransactionFeeParameters", "ColdkeySwapCost"): 100_000_000,
     ("Timestamp", "Now"): 1_700_000_000_000,
@@ -70,6 +104,7 @@ DEFAULT_CONSTANTS: dict[tuple[str, str], Any] = {
     ("Multisig", "DepositBase"): 132_000_000,
     ("Multisig", "DepositFactor"): 32_000_000,
     ("SubtensorModule", "InitialStartCallDelay"): 100,
+    ("LiquidityBook", "BinStep"): 20,
 }
 
 # Runtime-API results answered when the test seeds nothing. Chosen so intent
@@ -82,6 +117,36 @@ DEFAULT_RUNTIME: dict[tuple[str, str], Any] = {
     # 1 TAO buys 1 alpha worth 1 TAO, minting 400 gamma.
     ("GammaRuntimeApi", "sim_mint_gamma"): {"Ok": (10**9, 10**9, 400 * 10**9)},
     ("GammaRuntimeApi", "sim_mint_gamma_with_stake"): {"Ok": (10**9, 10**9, 400 * 10**9)},
+    # The canonical pool at 400 dollars a TAO, and a hub that settles at the same price.
+    ("LiquidityBookApi", "quote_tusd_for_tao"): 10**9,
+    ("LiquidityBookApi", "quote_tao_for_tusd"): 400 * 10**9,
+    ("LiquidityBookApi", "spot_price"): 400 * 10**9,
+    ("LiquidityBookApi", "twap_price"): 400 * 10**9,
+    ("RailsApi", "baskets"): [],
+    ("RailsApi", "markets"): [],
+    ("RailsApi", "quote_order"): {"Ok": 10**9},
+    ("RailsApi", "quote_bridge_out"): {"Ok": 100 * 10**9},
+    ("RailsApi", "alpha_rate"): 10**18,
+    # The limits that a chain starts with, at their third version, half used.
+    ("RailsApi", "bridge_limits"): (
+        {
+            "escrow_cap": 50_000 * 10**9,
+            "per_message": 2_000 * 10**9,
+            "chain_hourly": 5_000 * 10**9,
+            "netuid_hourly": 2_000 * 10**9,
+            "min_deposit": 5 * 10**9,
+            "basket_hourly": 2_000 * 10**9,
+            "basket_cap": 25_000 * 10**9,
+        },
+        3,
+    ),
+    ("RailsApi", "bridge_limit_available"): 1_000 * 10**9,
+    ("RailsApi", "chain_escrow"): 25_000 * 10**9,
+    # A validator basket whose shares are worth 1.05 TAO each.
+    ("RailsApi", "basket_rate"): 105 * 10**16,
+    ("RailsApi", "basket_stakes"): [],
+    ("RailsApi", "basket_idle"): 0,
+    ("RailsApi", "basket_limit_available"): 1_500 * 10**9,
     # 1 alpha staked, for the mint_gamma_with_stake sample.
     # Enough root stake for open_short_with_root_stake against the default
     # quote_open_short cover (≈3.25 TAO at 5% tolerance).
@@ -277,7 +342,10 @@ class FakeSubstrate:
             ("SubtensorModule", "DecayingOwnerLock"),
         }
         # (module, item) -> [(key, value)] for query_map
-        self._maps: dict[tuple[str, str], list[tuple[Any, Any]]] = {}
+        self._maps: dict[tuple[str, str], list[tuple[Any, Any]]] = {
+            # Every account holds a tenth of the bin just above the pool's price.
+            ("LiquidityBook", "Positions"): [(8_391_466, 10**11)],
+        }
         self._constants: dict[tuple[str, str], Any] = dict(DEFAULT_CONSTANTS)
         # (api, method) -> value, or callable(params) -> value
         self._runtime: dict[tuple[str, str], Any] = dict(DEFAULT_RUNTIME)

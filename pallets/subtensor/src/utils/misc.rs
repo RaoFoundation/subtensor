@@ -1000,7 +1000,7 @@ impl<T: Config> Pallet<T> {
         // Reject system accounts unless already bound to this subnet's protocol owner (e.g. lease keys).
         ensure!(
             !Self::is_system_account(hotkey)
-                || Self::coldkey_owns_hotkey(&SubnetOwner::<T>::get(netuid), hotkey),
+                || Self::is_bound_protocol_hotkey(&SubnetOwner::<T>::get(netuid), hotkey),
             Error::<T>::CannotUseSystemAccount
         );
 

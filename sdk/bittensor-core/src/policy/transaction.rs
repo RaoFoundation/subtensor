@@ -1155,6 +1155,13 @@ fn intent_metadata(input: &Value) -> Result<Value, PolicyError> {
             | "set_short_params"
             | "set_long_params"
             | "set_lending_params"
+            // The rails' canonical pool and tUSD belong to no subnet, and an exit leaves
+            // the chain: a subnet allowlist alone does not allow them.
+            | "transfer_tusd"
+            | "swap_pool"
+            | "add_pool_liquidity"
+            | "remove_pool_liquidity"
+            | "bridge_out"
     ) || op.contains("coldkey_swap")
         || op.contains("crowdloan")
         || op.contains("proxy");
@@ -1191,6 +1198,8 @@ fn intent_metadata(input: &Value) -> Result<Value, PolicyError> {
                 | "open_buy_long"
                 | "close_long"
                 | "open_short_with_root_stake"
+                // tUSD leaves the signer: a TAO spend cap cannot bound it.
+                | "transfer_tusd"
         )
         || (op == "burned_register" && args["max_burn_tao"].is_null())
         || (op == "open_short" && args["collateral"].is_null());
@@ -1215,7 +1224,30 @@ fn intent_metadata(input: &Value) -> Result<Value, PolicyError> {
     } else {
         None
     };
-    let spend = if unbounded || field.is_some_and(|field| args[field] == "all") {
+    // The rails' intents spend TAO only where they pay with it; tUSD that leaves the
+    // signer is a spend that no TAO cap bounds. An amount that is not whole rao here is
+    // taken as unbounded: a cap must not pass what it cannot read.
+    let tao_or_unbounded = |key: &str| {
+        uint(&args[key], key)
+            .map(|rao| json!(rao.to_string()))
+            .unwrap_or_else(|_| json!("unbounded"))
+    };
+    let rails_spend = match op {
+        "swap_pool" if args["sell"] == "tao" => Some(tao_or_unbounded("amount")),
+        "bridge_out" if args["pay_with"] == "tao" => Some(tao_or_unbounded("amount")),
+        "add_pool_liquidity"
+            if args["amount_tusd"].is_null()
+                || args["amount_tusd"] == 0
+                || args["amount_tusd"] == "0" =>
+        {
+            Some(tao_or_unbounded("amount_tao"))
+        }
+        "swap_pool" | "bridge_out" | "add_pool_liquidity" => Some(json!("unbounded")),
+        _ => None,
+    };
+    let spend = if let Some(spend) = rails_spend {
+        spend
+    } else if unbounded || field.is_some_and(|field| args[field] == "all") {
         json!("unbounded")
     } else if let Some(field) = field {
         json!(uint(&args[field], field)?.to_string())
@@ -1721,6 +1753,62 @@ mod tests {
                 "transaction.intent_metadata",
                 json!({"op":"transfer_stake","args":{"origin_netuid":2,"dest_netuid":3}})
             )?["spend_rao"],
+            "unbounded"
+        );
+        // The rails' pool, tUSD and exits are global: a subnet allowlist does not pass them.
+        for op in [
+            "transfer_tusd",
+            "swap_pool",
+            "add_pool_liquidity",
+            "remove_pool_liquidity",
+            "bridge_out",
+        ] {
+            let metadata = evaluate("transaction.intent_metadata", json!({"op":op,"args":{}}))?;
+            assert_eq!(metadata["global"], true, "{op}");
+            let checked = evaluate(
+                "transaction.intent_policy",
+                json!({"allowed_netuids":[1],"global":true,"netuids":[]}),
+            )?;
+            assert_eq!(checked["violations"][0]["code"], "global", "{op}");
+        }
+        assert_eq!(
+            evaluate(
+                "transaction.intent_metadata",
+                json!({"op":"transfer_tusd","args":{}})
+            )?["spend_rao"],
+            "unbounded"
+        );
+        let spend = |op: &str, args: Value| -> Result<Value, PolicyError> {
+            Ok(
+                evaluate("transaction.intent_metadata", json!({"op":op,"args":args}))?["spend_rao"]
+                    .clone(),
+            )
+        };
+        assert_eq!(spend("swap_pool", json!({"sell":"tao","amount":"5"}))?, "5");
+        assert_eq!(
+            spend("swap_pool", json!({"sell":"tusd","amount":"5"}))?,
+            "unbounded"
+        );
+        assert_eq!(
+            spend("bridge_out", json!({"pay_with":"tao","amount":"7"}))?,
+            "7"
+        );
+        assert_eq!(
+            spend("bridge_out", json!({"pay_with":"tusd","amount":"7"}))?,
+            "unbounded"
+        );
+        assert_eq!(
+            spend(
+                "add_pool_liquidity",
+                json!({"amount_tao":"3","amount_tusd":"0"})
+            )?,
+            "3"
+        );
+        assert_eq!(
+            spend(
+                "add_pool_liquidity",
+                json!({"amount_tao":"3","amount_tusd":"2"})
+            )?,
             "unbounded"
         );
         assert!(evaluate(

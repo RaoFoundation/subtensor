@@ -275,7 +275,7 @@ impl<T: Config> Pallet<T> {
     ) -> (BasketFlushWork, Option<Vec<u8>>, bool, bool) {
         let threshold: u64 =
             RootClaimableThreshold::<T>::get(NetUid::ROOT).saturating_to_num::<u64>();
-        let on_root = Self::is_hotkey_registered_on_network(NetUid::ROOT, hotkey);
+        let on_root = Self::earns_root_dividends(hotkey);
 
         let mut work = BasketFlushWork::default();
         let mut last_netuid: Option<NetUid> = None;

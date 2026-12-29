@@ -23,6 +23,15 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v606',
+    date: 'Proposed',
+    title: 'Canonical Rails',
+    summary:
+      'Adds tUSD, the TAO/tUSD Liquidity Book pool, validator baskets and the canonical bridge to Base and Ethereum (USDC, USDS). The bridge ships disabled. ' +
+      'Raises the runtime spec from 605 to 606 and pairs Python SDK 11.3.21 / bittensor-core 0.1.28.',
+    href: '/releases/canonical-rails',
+  },
+  {
     tag: 'v605',
     date: 'Proposed',
     title: 'Mining gamma burns and max subnet emission share cap',

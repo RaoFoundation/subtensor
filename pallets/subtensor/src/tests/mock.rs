@@ -595,6 +595,8 @@ thread_local! {
     /// Mock root stake locked by lending shorts: `(coldkey, hotkey) → rao`.
     static MOCK_LENDING_ROOT_LOCK: RefCell<BTreeMap<(U256, U256), u64>> =
         const { RefCell::new(BTreeMap::new()) };
+    /// Every `(old, new)` that the root slot moved between, in order.
+    pub static ROOT_SLOT_SWAPS: RefCell<Vec<(U256, U256)>> = const { RefCell::new(Vec::new()) };
     /// Deterministic op counters for basket-flush asymptotics tests.
     static BASKET_SWAP_OPS: Cell<u64> = const { Cell::new(0) };
     static BASKET_QUOTE_OPS: Cell<u64> = const { Cell::new(0) };
@@ -886,6 +888,10 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
     }
 
     fn on_root_stake_hotkey_swap(_coldkey: &U256, _old_hotkey: &U256, _new_hotkey: &U256) {}
+
+    fn on_root_slot_swap(old_hotkey: &U256, new_hotkey: &U256) {
+        ROOT_SLOT_SWAPS.with(|swaps| swaps.borrow_mut().push((*old_hotkey, *new_hotkey)));
+    }
 
     fn on_lock_change(_coldkey: &U256, _netuid: NetUid, _hotkey: &U256) {}
 

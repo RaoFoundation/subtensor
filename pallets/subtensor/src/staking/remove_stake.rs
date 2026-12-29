@@ -1019,7 +1019,10 @@ impl<T: Config> Pallet<T> {
                 }
                 distributed_tao_value_u128 =
                     distributed_tao_value_u128.saturating_add(payout.to_u128().unwrap_or(0_u128));
-                let _ = Self::transfer_tao_from_subnet(netuid, coldkey, payout);
+                let paid = Self::transfer_tao_from_subnet(netuid, coldkey, payout);
+                if paid.is_ok() && subtensor_runtime_common::rails::is_alpha_vault(coldkey) {
+                    RailsDissolvedTao::<T>::mutate(netuid, |tao| *tao = tao.saturating_add(payout));
+                }
             }
         }
 

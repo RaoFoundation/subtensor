@@ -96,7 +96,10 @@ DESCRIPTIONS: dict[str, str] = {
         "amounts and set the bound from them. `btcli lending short open` and `short close` "
         "set it from the quote and `--rate-tolerance`; retry, or pass a larger tolerance. "
         "For `open_buy_long`, the buy returns less alpha than `min_alpha_out`; the "
-        "`quote_open_buy_long` runtime API gives the alpha the buy returns now."
+        "`quote_open_buy_long` runtime API gives the alpha the buy returns now. In the rails "
+        "and the tUSD/TAO pool, the result is worse than the minimum the caller set: fewer "
+        "shares, less of an asset, or less of an order's destination. Quote again and "
+        "resubmit, or raise the tolerance."
     ),
     "BelowMinNotional": (
         "The position is too small. For a short, `q` times the pool's spot price at the "

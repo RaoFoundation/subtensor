@@ -70,6 +70,71 @@ export const INTENT_CATALOG = [
     ]
   },
   {
+    "name": "add_pool_liquidity",
+    "summary": "Add TAO and tUSD to the canonical pool, spread over bins around the price.",
+    "description": "Add TAO and tUSD to the canonical pool, spread over bins around the price.\n\nThe pool is a Liquidity Book: each bin holds liquidity at one price. The\ntUSD goes evenly into the `bins` bins below the price, and the TAO\nevenly into the `bins` bins above it, so both sides earn the swap fees\nas the price moves through them. Fails if the price moved at all before\nthe deposit lands: the bins are placed about the price that was read, and\na TAO bin that the price reached would take the wrong side. The first\ndeposit of the pool opens it at the oracle's price; any account may make\nit, with a raw `LiquidityBook.add_liquidity` call, since this intent\nplaces its bins about a price that the pool does not have yet. Each bin\nmust be worth at least $10 (`MIN_BIN_VALUE`).",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "LiquidityBook",
+        "add_liquidity"
+      ]
+    ],
+    "docs_url": "https://www.bittensor.com/docs/tx/add-pool-liquidity",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "amount_tao": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "TAO to add, above the price."
+        },
+        "amount_tusd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "tUSD to add, below the price."
+        },
+        "bins": {
+          "type": "integer",
+          "description": "Bins on each side of the price to spread over (1-32)."
+        }
+      },
+      "required": [
+        "amount_tao",
+        "amount_tusd"
+      ],
+      "additionalProperties": false
+    },
+    "mev_shield_default": false,
+    "mev_shield_required": false,
+    "all_amount_fields": [],
+    "defaults": {
+      "bins": 10
+    },
+    "money_fields": [
+      "amount_tao",
+      "amount_tusd"
+    ]
+  },
+  {
     "name": "add_proxy",
     "summary": "Authorize a delegate key to sign calls on this account's behalf.",
     "description": "Authorize a delegate key to sign calls on this account's behalf.\n\nThe foundation of the keep-the-coldkey-offline setup: sign this once from\nthe coldkey, then let the delegate submit day-to-day calls with\n`proxy_for=<this account>`. The chain reserves a small deposit from the\nsigner per delegation (returned on removal). The delegate can act within\n`proxy_type` immediately (or after announcing, if `delay` > 0) — grant\nonly to keys you control or fully trust. `Validate` and `Weights` cover\nhotkey-signed calls, so by default the wallet's hotkey signs those grants\nand must hold the deposit and fee. Set `from_hotkey=False` to grant from\nthe coldkey or a proxied account instead (for example, to preserve a pure\naccount's existing grants). `from_hotkey=True` selects the hotkey for\nany proxy type.",
@@ -496,6 +561,91 @@ export const INTENT_CATALOG = [
     "all_amount_fields": [],
     "defaults": {},
     "money_fields": []
+  },
+  {
+    "name": "bridge_out",
+    "summary": "Pay TAO or tUSD on Bittensor for an asset delivered on another chain.",
+    "description": "Pay TAO or tUSD on Bittensor for an asset delivered on another chain.\n\nPays `amount` of `pay_with` (`tusd` or `tao`) and has the bridge\ndeliver `receive` to `to_address` on its chain: `stable` (the\nstablecoin the bridge locked, one for one against the tUSD left after the\nchain's fee), `tao`\n(sTAO, a share of the TAO vault that grows with its root yield: worth\nmore than one TAO once the vault has earned), `alpha` (the\nalpha token of `netuid`, a share of the stake the hub holds at the\nsubnet's index hotkey) or `basket` (the token of the validator basket\n`basket`, a share of TAO staked on root at the basket's validators). TAO\nand tUSD trade through the canonical pool on\nthe way when the route needs it. The payment settles in this extrinsic or\nfails as a whole; the asset arrives on the other chain once the bridge has\nrelayed the hub's message, usually within a minute. A bridge releases only\nthe stablecoin it brought in. Fails rather than delivering less than the\ncurrent quote less `rate_tolerance`. With `stable`, `coin` names the\nstablecoin by its place in the vault's list (1 is the first); 0 pays in the\ncoin that the recipient chose at the vault. The protocol pays to deliver\nthe hub's message. tUSD paid for `stable` is a leg of a round trip\nthrough tUSD: the hub keeps the chain's fee of it for the treasury of the\nrails (`Rails.TusdFee`, 10 basis points unless root set another), as it\ndoes of a deposit of the stablecoin for tUSD. No other route pays it. A\nplan's `preview` holds the quote, which is net of the fee, as `receive`\nand `minimum`, in units of the delivered asset.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Rails",
+        "bridge_out"
+      ]
+    ],
+    "docs_url": "https://www.bittensor.com/docs/tx/bridge-out",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "bridge": {
+          "type": "integer",
+          "description": "Id of the bridge: 8453 is Base."
+        },
+        "pay_with": {
+          "type": "string",
+          "description": "The asset paid: tusd or tao."
+        },
+        "amount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "How much of it."
+        },
+        "receive": {
+          "type": "string",
+          "description": "What is delivered: stable, tao, alpha or basket."
+        },
+        "to_address": {
+          "type": "string",
+          "description": "0x address on the bridge's chain that receives it."
+        },
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet of the alpha token, with --receive alpha."
+        },
+        "basket": {
+          "type": "integer",
+          "description": "Id of the validator basket, with --receive basket."
+        },
+        "coin": {
+          "type": "integer",
+          "description": "With --receive stable: the vault's coin to pay in, from 1; 0 for the recipient's choice."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%)."
+        }
+      },
+      "required": [
+        "bridge",
+        "pay_with",
+        "amount",
+        "receive",
+        "to_address"
+      ],
+      "additionalProperties": false
+    },
+    "mev_shield_default": true,
+    "mev_shield_required": false,
+    "all_amount_fields": [],
+    "defaults": {
+      "netuid": null,
+      "basket": null,
+      "coin": 0,
+      "rate_tolerance": 0.05
+    },
+    "money_fields": [
+      "amount"
+    ]
   },
   {
     "name": "burned_register",
@@ -3264,6 +3414,44 @@ export const INTENT_CATALOG = [
     "mev_shield_required": false,
     "all_amount_fields": [],
     "defaults": {},
+    "money_fields": []
+  },
+  {
+    "name": "remove_pool_liquidity",
+    "summary": "Redeem liquidity of the canonical pool for TAO and tUSD.",
+    "description": "Redeem liquidity of the canonical pool for TAO and tUSD.\n\nRedeems `part` of the shares in every bin where the account has them\n(`all`, or a fraction such as 0.5), and pays their part of what each\nbin holds, which includes the swap fees earned there. Open even while the\npool is disabled. Fails rather than receiving less of either asset than\nthe bins now give, less `rate_tolerance`.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "LiquidityBook",
+        "remove_liquidity"
+      ]
+    ],
+    "docs_url": "https://www.bittensor.com/docs/tx/remove-pool-liquidity",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "part": {
+          "type": "string",
+          "description": "What part of the liquidity to redeem: all, or 0 to 1."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%)."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "mev_shield_default": false,
+    "mev_shield_required": false,
+    "all_amount_fields": [],
+    "defaults": {
+      "part": "all",
+      "rate_tolerance": 0.05
+    },
     "money_fields": []
   },
   {
@@ -6039,6 +6227,65 @@ export const INTENT_CATALOG = [
     "money_fields": []
   },
   {
+    "name": "swap_pool",
+    "summary": "Swap between tUSD and TAO in the canonical pool.",
+    "description": "Swap between tUSD and TAO in the canonical pool.\n\nSells `amount` of `sell` (`tusd` or `tao`) for the other asset at\nthe pool's price, less its fee, which stays in the pool for its liquidity\nproviders. Fails rather than receiving less than the current quote less\n`rate_tolerance`. The pool caps one swap at a fraction of its depth and\nrate-limits each direction, so a large amount may need several swaps. A\nplan's `preview` holds the quote as `receive` and `minimum`.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "LiquidityBook",
+        "swap_tusd_for_tao"
+      ],
+      [
+        "LiquidityBook",
+        "swap_tao_for_tusd"
+      ]
+    ],
+    "docs_url": "https://www.bittensor.com/docs/tx/swap-pool",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "sell": {
+          "type": "string",
+          "description": "The asset sold: tusd or tao."
+        },
+        "amount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "How much of the sold asset."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%)."
+        }
+      },
+      "required": [
+        "sell",
+        "amount"
+      ],
+      "additionalProperties": false
+    },
+    "mev_shield_default": true,
+    "mev_shield_required": false,
+    "all_amount_fields": [],
+    "defaults": {
+      "rate_tolerance": 0.05
+    },
+    "money_fields": [
+      "amount"
+    ]
+  },
+  {
     "name": "swap_stake",
     "summary": "Swap stake on one hotkey between two subnets.",
     "description": "Swap stake on one hotkey between two subnets.\n\nMoves part of a position from the origin subnet to the destination subnet\nwhile staying on the same hotkey: the alpha is swapped to TAO in the\norigin pool and then to alpha in the destination pool, so both legs can\nincur slippage. By default the call is slippage-protected: it fails\n(`SlippageTooHigh`) instead of filling once the origin/destination price\nratio falls more than `rate_tolerance` (5%) below the ratio at submission\n— raise the tolerance or set `slippage_protection` to False to execute at\nany price. The two netuids must differ (`SameNetuid`). Use\n`move_swap_stake` (or `move_stake`) when the hotkey should change too,\nand `remove_stake` plus `add_stake` only if you want to control each\nleg separately. Pass `all` to swap the entire origin position; on chain\n(spec 469+) `alpha_amount = u64::MAX` means the same, resolved against the\nlive position at execution. A call that fails is charged the work it did,\nnot its declared weight.",
@@ -6424,6 +6671,55 @@ export const INTENT_CATALOG = [
     },
     "money_fields": [
       "amount_alpha"
+    ]
+  },
+  {
+    "name": "transfer_tusd",
+    "summary": "Transfer tUSD from the coldkey to a destination address.",
+    "description": "Transfer tUSD from the coldkey to a destination address.\n\ntUSD is the chain's dollar: bridges mint it one for one against a\nstablecoin they lock on another chain. A transfer is irreversible. An\naccount holds no tUSD or at least 0.01, so a transfer that would leave less\nthan that on either side fails: send the whole balance instead.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Tusd",
+        "transfer"
+      ]
+    ],
+    "docs_url": "https://www.bittensor.com/docs/tx/transfer-tusd",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "dest_ss58": {
+          "type": "string",
+          "description": "Destination account that receives the tUSD."
+        },
+        "amount_tusd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "tUSD sent."
+        }
+      },
+      "required": [
+        "dest_ss58",
+        "amount_tusd"
+      ],
+      "additionalProperties": false
+    },
+    "mev_shield_default": false,
+    "mev_shield_required": false,
+    "all_amount_fields": [],
+    "defaults": {},
+    "money_fields": [
+      "amount_tusd"
     ]
   },
   {

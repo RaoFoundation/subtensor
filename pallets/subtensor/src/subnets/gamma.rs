@@ -2,7 +2,9 @@
 //!
 //! Gamma is held in [`GammaDeposits`], one per `(netuid, hotkey)`, owned by a coldkey and
 //! spent by its hotkey at services listed on the subnet; [`GammaSpent`] totals what each hotkey
-//! has spent at each service. [`ColdkeyGammaHotkeys`] indexes a coldkey's deposits per subnet so
+//! has spent at each service, and [`GammaSpentByPayer`] totals the same by payer, together with
+//! what the payers of other chains spent through a bridge. [`ColdkeyGammaHotkeys`] indexes a
+//! coldkey's deposits per subnet so
 //! coldkey swaps move them in a bounded walk. [`GammaBalances`] holds a coldkey's gamma on no
 //! hotkey: it is sent between coldkeys and deposited at a hotkey to be spent.
 
@@ -10,7 +12,10 @@ use frame_support::storage::with_storage_layer;
 use safe_math::*;
 use sp_runtime::{ArithmeticError, traits::AccountIdConversion};
 use substrate_fixed::types::U64F64;
-use subtensor_runtime_common::{AlphaBalance, GammaBalance, NetUid, TaoBalance};
+use subtensor_runtime_common::{
+    AlphaBalance, GammaBalance, NetUid, TaoBalance,
+    rails::{BridgedPayment, OriginChain, Payer, SpenderKind},
+};
 use subtensor_swap_interface::SwapHandler;
 
 use super::*;
@@ -203,10 +208,19 @@ impl<T: Config> Pallet<T> {
         alpha: AlphaBalance,
         mark: U64F64,
     ) -> Result<(TaoBalance, GammaBalance), DispatchError> {
+        let price = Self::mint_tao_usd_price(Self::get_current_block_as_u64())?;
+        Self::gamma_at_price(alpha, mark, price)
+    }
+
+    /// The TAO value and gamma of `alpha` burned at `mark`, at `price` dollars per TAO.
+    fn gamma_at_price(
+        alpha: AlphaBalance,
+        mark: U64F64,
+        price: u64,
+    ) -> Result<(TaoBalance, GammaBalance), DispatchError> {
         let value = mark
             .saturating_mul(U64F64::saturating_from_num(alpha.to_u64()))
             .saturating_to_num::<u64>();
-        let price = Self::mint_tao_usd_price(Self::get_current_block_as_u64())?;
         let gamma = Self::mul_div_u64(value, price, 1_000_000_000);
         ensure!(gamma >= crate::MIN_GAMMA_AMOUNT, Error::<T>::AmountTooLow);
         Ok((value.into(), gamma.into()))
@@ -224,8 +238,9 @@ impl<T: Config> Pallet<T> {
     ///
     /// Never fails and never blocks registration or commitments: ignores `GammaEnabled` /
     /// `SubnetGammaEnabled` and `MIN_GAMMA_AMOUNT`. When the TAO/USD oracle is fresh and the
-    /// computed gamma is positive, credits [`GammaSpent`] on the protocol mining service account
-    /// and emits `GammaMinted` + `GammaSpent`. When the oracle is stale/unavailable or computed
+    /// computed gamma is positive, credits the hotkey's totals on the protocol mining service
+    /// account and emits `GammaMinted`, then the events of a hotkey's spend
+    /// ([`Self::record_hotkey_gamma_spend`]). When the oracle is stale/unavailable or computed
     /// gamma is zero, skips the gamma record without failing.
     pub(crate) fn record_mining_gamma_burn(
         netuid: NetUid,
@@ -250,10 +265,6 @@ impl<T: Config> Pallet<T> {
         }
         let value = TaoBalance::from(value_u64);
         let gamma = GammaBalance::from(gamma_u64);
-        let service = Self::get_mining_gamma_service_account_id();
-        GammaSpent::<T>::mutate((netuid, &service, hotkey), |spent| {
-            *spent = spent.saturating_add(gamma);
-        });
         Self::deposit_event(Event::GammaMinted {
             netuid,
             coldkey: coldkey.clone(),
@@ -264,12 +275,12 @@ impl<T: Config> Pallet<T> {
             value,
             gamma,
         });
-        Self::deposit_event(Event::GammaSpent {
+        Self::record_hotkey_gamma_spend(
             netuid,
-            hotkey: hotkey.clone(),
-            service,
-            amount: gamma,
-        });
+            Self::get_mining_gamma_service_account_id(),
+            hotkey.clone(),
+            gamma,
+        );
     }
 
     /// Buys alpha with `amount` of the coldkey's TAO, as staking does without a stake
@@ -638,8 +649,45 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
+    /// Adds `amount` to what `hotkey` has spent at `service`: the one place that records a
+    /// hotkey's gamma, spent from its deposit or charged for mining.
+    ///
+    /// The spend is on record twice, in both forms that a service may read: by hotkey
+    /// ([`GammaSpent`], the event `GammaSpent`) and by payer ([`GammaSpentByPayer`], the
+    /// event `GammaSpentV2`), where the payer is the hotkey. A service reads one of the
+    /// two for a hotkey, never both.
+    fn record_hotkey_gamma_spend(
+        netuid: NetUid,
+        service: T::AccountId,
+        hotkey: T::AccountId,
+        amount: GammaBalance,
+    ) {
+        GammaSpent::<T>::mutate((netuid, &service, &hotkey), |spent| {
+            *spent = spent.saturating_add(amount)
+        });
+        let payer = Payer::Ss58(hotkey.clone());
+        GammaSpentByPayer::<T>::mutate((netuid, &service, &payer), |spent| {
+            *spent = spent.saturating_add(amount)
+        });
+        Self::deposit_event(Event::GammaSpentV2 {
+            netuid,
+            service: service.clone(),
+            payer,
+            origin_chain: OriginChain::Bittensor,
+            spender_kind: SpenderKind::Hotkey,
+            amount,
+            origin_nonce: None,
+        });
+        Self::deposit_event(Event::GammaSpent {
+            netuid,
+            hotkey,
+            service,
+            amount,
+        });
+    }
+
     /// Burns `amount` from the signer's deposit on `netuid` and adds it to what the signer has
-    /// spent at `service`.
+    /// spent at `service`, by hotkey and by payer ([`Self::record_hotkey_gamma_spend`]).
     pub fn do_spend_gamma(
         origin: OriginFor<T>,
         service: T::AccountId,
@@ -649,16 +697,59 @@ impl<T: Config> Pallet<T> {
         let hotkey = ensure_signed(origin)?;
         let deposit = Self::gamma_deposit_after_spend(netuid, &hotkey, &service, amount)?;
         GammaDeposits::<T>::insert(netuid, &hotkey, deposit);
-        GammaSpent::<T>::mutate((netuid, &service, &hotkey), |spent| {
-            *spent = spent.saturating_add(amount)
-        });
-        Self::deposit_event(Event::GammaSpent {
-            netuid,
-            hotkey,
-            service,
-            amount,
-        });
+        Self::record_hotkey_gamma_spend(netuid, service, hotkey, amount);
         Ok(())
+    }
+
+    /// Buys alpha with `amount` of `funder`'s TAO, burns it and spends its gamma at `service`
+    /// for the payer of a bridged `payment`, all at once. No deposit opens: the gamma is
+    /// burned for that service as it is minted, and cannot be moved or refunded after.
+    ///
+    /// The gamma is valued like a mint's, except that a TAO counts for no more dollars than
+    /// `tao_usd_price_cap`: the bridge bought the TAO at a market price, and passes the
+    /// time-weighted price of that market so that a cheap market cannot mint more credit
+    /// than the dollars paid.
+    ///
+    /// Returns the TAO taken, the alpha burned and the gamma spent. The caller must run
+    /// this in a storage layer and discard it if the gamma is less than the payer accepts.
+    pub fn do_spend_tao_at_service(
+        funder: &T::AccountId,
+        netuid: NetUid,
+        service: &T::AccountId,
+        amount: TaoBalance,
+        tao_usd_price_cap: u64,
+        payment: BridgedPayment<T::AccountId>,
+    ) -> Result<(TaoBalance, AlphaBalance, GammaBalance), DispatchError> {
+        Self::ensure_gamma_mintable(netuid)?;
+        ensure!(
+            Services::<T>::contains_key(netuid, service),
+            Error::<T>::ServiceDoesNotExist
+        );
+        ensure!(
+            Self::can_remove_balance_from_coldkey_account(funder, amount),
+            Error::<T>::NotEnoughBalanceToStake
+        );
+        Self::ensure_add_stake_input_within_swap_limit(netuid, amount)?;
+        let mark = Self::gamma_mark(netuid);
+        let (tao, alpha) = Self::buy_and_burn_alpha(netuid, funder, amount)?;
+        let price =
+            Self::mint_tao_usd_price(Self::get_current_block_as_u64())?.min(tao_usd_price_cap);
+        let (_, gamma) = Self::gamma_at_price(alpha, mark, price)?;
+        GammaSpentByPayer::<T>::mutate((netuid, service, &payment.payer), |spent| {
+            *spent = spent.saturating_add(gamma)
+        });
+        Self::deposit_event(Event::GammaSpentV2 {
+            netuid,
+            service: service.clone(),
+            payer: payment.payer,
+            origin_chain: payment.origin_chain,
+            spender_kind: SpenderKind::Bridge {
+                chain: payment.origin_chain,
+            },
+            amount: gamma,
+            origin_nonce: Some(payment.origin_nonce),
+        });
+        Ok((tao, alpha, gamma))
     }
 
     /// The deposit at `hotkey` once it spends `amount` at `service` now, if it can: `service` has

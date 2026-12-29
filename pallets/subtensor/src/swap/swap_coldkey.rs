@@ -816,6 +816,18 @@ impl<T: Config> Pallet<T> {
         Self::ensure_beta_basket_seed_idle().map_err(|e| (precheck(), e))?;
         // Protocol/pallet accounts (beta escrow, limit-orders custody, lending/crowdloan
         // accounts, subnet pots) must never be coldkey-swap destinations.
+        //
+        // An account of the hub of the rails has no key. A swap into it would hand it the
+        // source's hotkeys, stake, subnets and leases, and nobody could ever act on them.
+        // What those hotkeys and subnets earn is staked for their owner with no check, so
+        // it would add hotkeys to the list that every unstake of a vault reads
+        // (`account_rejects_staking_hotkey_growth`). The check of the list further down
+        // sees only the hotkeys that the source stakes at, not those that it owns.
+        //
+        // The accounts of the tUSD/TAO pool have no key either. The swap moves the source's
+        // tUSD and pool shares to the destination (`LendingInterface::on_coldkey_swap`):
+        // in the pool's own accounts nobody could ever take them out, and the bins that
+        // the shares hold would stay listed for good.
         if Self::is_system_account(new_coldkey) {
             return Err((precheck(), Error::<T>::CannotUseSystemAccount));
         }

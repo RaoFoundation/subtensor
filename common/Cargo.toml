@@ -28,6 +28,9 @@ runtime-common.workspace = true
 impl-trait-for-tuples.workspace = true
 approx = { workspace = true, optional = true }
 
+[dev-dependencies]
+subtensor-hashed = { path = "../primitives/hashed" }
+
 [lints]
 workspace = true
 

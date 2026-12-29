@@ -134,7 +134,8 @@ impl<T: Config> Pallet<T> {
         Self::ensure_hotkey_owner_policy(coldkey, hotkey)?;
         // Only allow registering non-system hotkeys unless the caller is an unforgeable
         // zero-padded `PalletId::into_account_truncating` account (`b"modl"` + 8-byte id +
-        // 20 zero bytes) or already owns the hotkey.
+        // 20 zero bytes) or already owns the hotkey. Neither gets an index hotkey here: the
+        // hub of the rails alone opens it (`do_open_index`, `do_open_tao_index`).
         let is_pallet_root_account = coldkey.using_encoded(|bytes| {
             bytes.len() == 32
                 && bytes.starts_with(b"modl")
@@ -144,8 +145,8 @@ impl<T: Config> Pallet<T> {
         });
         ensure!(
             !Self::is_system_account(hotkey)
-                || is_pallet_root_account
-                || Self::coldkey_owns_hotkey(coldkey, hotkey),
+                || (is_pallet_root_account && !Self::is_index_hotkey(hotkey))
+                || Self::is_bound_protocol_hotkey(coldkey, hotkey),
             Error::<T>::CannotUseSystemAccount
         );
         // An in-flight coldkey-swap announcement reserves its destination so a
@@ -263,6 +264,10 @@ impl<T: Config> Pallet<T> {
     /// # Returns
     /// The take value of the hotkey.
     pub fn get_hotkey_take(hotkey: &T::AccountId) -> u16 {
+        // An index hotkey takes nothing, whatever storage says.
+        if Self::is_index_hotkey(hotkey) {
+            return 0;
+        }
         Delegates::<T>::get(hotkey).deconstruct()
     }
     pub fn get_hotkey_take_float(hotkey: &T::AccountId) -> U96F32 {
@@ -344,9 +349,18 @@ impl<T: Config> Pallet<T> {
     ///
     /// WARN: This is an O(N) operation, where N is the number of staking accounts. It should be
     /// used with caution.
+    ///
+    /// The accounts of the hub of the rails are left alone. The hub books the stake of
+    /// each validator basket, and refuses every order, harvest and rebalance of a basket
+    /// whose validators hold less than it booked: nothing outside the hub may unstake it.
+    /// The hub's own unstakes still clear what they leave below the minimum
+    /// (`clear_small_nomination_if_required`), and it counts what they freed.
     pub fn clear_small_nominations() {
         // Loop through all staking accounts to identify and clear nominations below the minimum stake.
         for ((hotkey, coldkey, netuid), _) in Self::alpha_iter() {
+            if subtensor_runtime_common::rails::is_hub_account(&coldkey) {
+                continue;
+            }
             Self::clear_small_nomination_if_required(&hotkey, &coldkey, netuid);
         }
     }

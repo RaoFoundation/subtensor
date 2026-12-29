@@ -8184,3 +8184,41 @@ fn test_migrate_reconcile_alpha_accounting_repairs_all_regimes_and_is_idempotent
         );
     });
 }
+
+#[test]
+fn test_migrate_backfill_gamma_spent_by_payer() {
+    use crate::migrations::migrate_backfill_gamma_spent_by_payer::migrate_backfill_gamma_spent_by_payer;
+    use subtensor_runtime_common::{GammaBalance, rails::Payer};
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(3);
+        let service = U256::from(10);
+        let (old, both) = (U256::from(11), U256::from(12));
+        GammaSpent::<Test>::insert((netuid, service, old), GammaBalance::from(500u64));
+        GammaSpent::<Test>::insert((netuid, service, both), GammaBalance::from(700u64));
+        GammaSpentByPayer::<Test>::insert(
+            (netuid, service, Payer::Ss58(both)),
+            GammaBalance::from(700u64),
+        );
+
+        migrate_backfill_gamma_spent_by_payer::<Test>();
+
+        assert_eq!(
+            GammaSpentByPayer::<Test>::get((netuid, service, Payer::Ss58(old))),
+            GammaBalance::from(500u64)
+        );
+        assert_eq!(
+            GammaSpentByPayer::<Test>::get((netuid, service, Payer::Ss58(both))),
+            GammaBalance::from(700u64)
+        );
+        assert!(HasMigrationRun::<Test>::get(
+            b"migrate_backfill_gamma_spent_by_payer".to_vec()
+        ));
+        // Run again, it changes nothing.
+        GammaSpent::<Test>::insert((netuid, service, old), GammaBalance::from(900u64));
+        migrate_backfill_gamma_spent_by_payer::<Test>();
+        assert_eq!(
+            GammaSpentByPayer::<Test>::get((netuid, service, Payer::Ss58(old))),
+            GammaBalance::from(500u64)
+        );
+    });
+}

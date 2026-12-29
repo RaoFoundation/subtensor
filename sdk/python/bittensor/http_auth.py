@@ -158,6 +158,15 @@ class InMemoryNonceStore:
             self._expiry.append((now + self.retention, key))
             return True
 
+    def seen(self, hotkey_ss58: str, nonce_ns: int) -> bool:
+        """Whether the pair was accepted already, without recording it. A verifier asks
+        this before any costly check, so that a replay costs it nothing."""
+        now = time.monotonic()
+        with self._lock:
+            while self._expiry and self._expiry[0][0] <= now:
+                self._seen.discard(self._expiry.popleft()[1])
+            return (hotkey_ss58, nonce_ns) in self._seen
+
 
 _default_nonce_store = InMemoryNonceStore()
 _verifier_lock = threading.Lock()

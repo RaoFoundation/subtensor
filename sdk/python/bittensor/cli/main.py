@@ -37,6 +37,7 @@ from .call import call as call_command
 from .commands import (
     addresses,
     axon,
+    bridge,
     collateral,
     commitments,
     config,
@@ -48,6 +49,7 @@ from .commands import (
     lock,
     misc,
     multisig,
+    pool,
     proxy,
     root,
     services,
@@ -107,6 +109,8 @@ app.add_typer(wallet.app, name="wallet")
 app.add_typer(stake.app, name="stake")
 app.add_typer(gamma.app, name="gamma")
 app.add_typer(services.app, name="service")
+app.add_typer(bridge.app, name="bridge")
+app.add_typer(pool.app, name="pool")
 app.add_typer(root.app, name="root")
 app.add_typer(lending.app, name="lending")
 app.add_typer(subnets.app, name="subnets")

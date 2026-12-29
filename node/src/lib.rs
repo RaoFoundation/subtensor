@@ -13,5 +13,6 @@ pub mod evm_storage_override;
 pub mod pq_author_rpc;
 pub mod pq_keystore;
 pub mod purge_grandpa_rounds;
+pub mod rails_relayer;
 pub mod rpc;
 pub mod service;

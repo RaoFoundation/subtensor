@@ -39,6 +39,7 @@ mod pq_sdk_encoding;
 mod pq_seed_proof;
 mod pq_sudo_parity;
 mod precompiles;
+mod rails;
 mod session_keys;
 mod stake_exit_gas;
 mod sudo_wrapper;

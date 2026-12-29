@@ -38,3 +38,7 @@ next-env.d.ts
 /.source/
 /src/app/docs/docs.css
 /src/lib/generated/code-corpus.json
+
+# Next.js auto-generated agent rules (local)
+AGENTS.md
+CLAUDE.md

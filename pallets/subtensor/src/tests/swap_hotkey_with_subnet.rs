@@ -3326,3 +3326,30 @@ fn test_swap_hotkey_auto_parent_delegation_not_transferred_on_non_root() {
         ));
     });
 }
+
+// The root slot moves, and what follows it is told, also when the stake stays.
+#[test]
+fn test_root_slot_swap_is_reported_with_keep_stake_and_without_stakers() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let old_hotkey = U256::from(1);
+        let new_hotkey = U256::from(2);
+        let coldkey = U256::from(3);
+        add_network(NetUid::ROOT, 13, 0);
+        add_network(netuid, 13, 0);
+        register_ok_neuron(netuid, old_hotkey, coldkey, 0);
+        add_balance_to_coldkey_account(&coldkey, 2_000_000_000u64.into());
+        step_block(20);
+        ROOT_SLOT_SWAPS.with(|swaps| swaps.borrow_mut().clear());
+        assert_ok!(SubtensorModule::do_swap_hotkey(
+            <<Test as Config>::RuntimeOrigin>::signed(coldkey),
+            &old_hotkey,
+            &new_hotkey,
+            None,
+            true
+        ));
+        ROOT_SLOT_SWAPS.with(|swaps| {
+            assert_eq!(swaps.borrow().as_slice(), &[(old_hotkey, new_hotkey)]);
+        });
+    });
+}
