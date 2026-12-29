@@ -598,3 +598,67 @@ fn external_pq_authority_satisfies_floors_and_derived_leaf_dependencies() {
         assert_eq!(record.pq_dependencies.as_slice(), &[external_pq]);
     });
 }
+
+#[test]
+fn mldsa_registration_sponsor_clears_on_first_rotating_and_fixed_tx() {
+    new_test_ext().execute_with(|| {
+        let payer = sponsor();
+        // Rotating ML-DSA account records sponsor on register and clears it on gen 0 -> 1.
+        let (rot_desc, rot_account, rot_pub) = fixture(11);
+        assert_ok!(HashedAccounts::register(
+            RuntimeOrigin::signed(payer.clone()),
+            rot_desc.into(),
+        ));
+        assert_eq!(
+            RegistrationSponsor::<Test>::get(&rot_account),
+            Some(payer.clone())
+        );
+        let rot_proof = HashedAccounts::check_mldsa_authorization(
+            &rot_account,
+            rot_desc.algorithm,
+            &rot_pub,
+            0,
+            [0x33; 64],
+        )
+        .unwrap();
+        assert_ok!(HashedAccounts::advance_mldsa(&rot_proof));
+        assert!(!RegistrationSponsor::<Test>::contains_key(&rot_account));
+
+        // Registered on-curve fixed ML-DSA account clears sponsor on its first signed tx (nonce 1).
+        let (fixed_desc, fixed_account, fixed_pub) = (0u8..=u8::MAX)
+            .find_map(|seed| {
+                let public = subtensor_hashed::mldsa::public_key_from_seed(&[seed; 32]).unwrap();
+                let descriptor = subtensor_hashed::mldsa::Descriptor {
+                    version: 2,
+                    algorithm: subtensor_hashed::mldsa::FIXED_ALGORITHM,
+                    initial_commitment: subtensor_hashed::mldsa::key_commitment(&public),
+                };
+                let account = subtensor_hashed::mldsa::account_id(&descriptor);
+                (!subtensor_hashed::mldsa::rejects_legacy_public_keys(&account)).then_some((
+                    descriptor,
+                    AccountId32::new(account),
+                    public,
+                ))
+            })
+            .unwrap();
+        assert_ok!(HashedAccounts::register(
+            RuntimeOrigin::signed(payer.clone()),
+            fixed_desc.into(),
+        ));
+        assert_eq!(
+            RegistrationSponsor::<Test>::get(&fixed_account),
+            Some(payer)
+        );
+        assert_eq!(System::account_nonce(&fixed_account), 1);
+        let fixed_proof = HashedAccounts::check_mldsa_authorization(
+            &fixed_account,
+            fixed_desc.algorithm,
+            &fixed_pub,
+            0,
+            fixed_desc.initial_commitment,
+        )
+        .unwrap();
+        assert_ok!(HashedAccounts::advance_mldsa(&fixed_proof));
+        assert!(!RegistrationSponsor::<Test>::contains_key(&fixed_account));
+    });
+}

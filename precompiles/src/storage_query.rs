@@ -6,7 +6,7 @@ use pallet_evm::{ExitSucceed, Precompile, PrecompileHandle, PrecompileOutput};
 use precompile_utils::{prelude::PrecompileHandleExt as _, solidity::modifier::FunctionModifier};
 use sp_runtime::traits::{Dispatchable, StaticLookup};
 
-const WORD_GAS: u64 = 3;
+use crate::extensions::STORAGE_WORD_GAS;
 
 const AUTHORIZED_PREFIXES: [[u8; 16]; 10] = [
     // twox_128("SubtensorModule")
@@ -104,13 +104,11 @@ where
         handle.record_cost(
             (handle.input().len() as u64)
                 .div_ceil(32)
-                .saturating_mul(WORD_GAS),
+                .saturating_mul(STORAGE_WORD_GAS),
         )?;
 
         if let Some(total_len) = sp_io::storage::read(handle.input(), &mut [], 0) {
-            let len = u64::from(total_len);
-            handle.record_cost(len.div_ceil(32).saturating_mul(WORD_GAS))?;
-            handle.record_external_cost(None, Some(len), None)?;
+            handle.record_storage_read_len(total_len)?;
         }
 
         Ok(PrecompileOutput {
@@ -140,7 +138,7 @@ mod tests {
                 addr_from_index(StorageQueryPrecompile::<Runtime>::INDEX),
             );
             let key = |s: &[u8]| [AUTHORIZED_PREFIXES[0].as_slice(), s].concat();
-            let wgas = |n: usize| (n as u64).div_ceil(32) * WORD_GAS;
+            let wgas = |n: usize| (n as u64).div_ceil(32) * STORAGE_WORD_GAS;
 
             let k = key(b"small");
             sp_io::storage::set(&k, &[0xAB; 64]);

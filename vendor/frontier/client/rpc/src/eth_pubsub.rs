@@ -235,29 +235,35 @@ where
 		};
 
 		let pubsub = self.clone();
-		// Everytime a new subscription is created, a new mpsc channel is added to the sink pool.
-		let (inner_sink, block_notification_stream) =
-			sc_utils::mpsc::tracing_unbounded("pubsub_notification_stream", 100_000);
-		self.pubsub_notification_sinks.lock().push(inner_sink);
+		let block_notification_stream = matches!(kind, Kind::NewHeads | Kind::Logs).then(|| {
+			let (inner_sink, stream) =
+				sc_utils::mpsc::tracing_unbounded("pubsub_notification_stream", 100_000);
+			self.pubsub_notification_sinks.lock().push(inner_sink);
+			stream
+		});
 
 		let fut = async move {
 			match kind {
 				Kind::NewHeads => {
-					let stream = block_notification_stream
-						.filter_map(move |notification| pubsub.notify_header(notification));
-					PendingSubscription::from(pending)
-						.pipe_from_stream(stream, BoundedVecDeque::new(16))
-						.await
+					if let Some(block_notification_stream) = block_notification_stream {
+						let stream = block_notification_stream
+							.filter_map(move |notification| pubsub.notify_header(notification));
+						PendingSubscription::from(pending)
+							.pipe_from_stream(stream, BoundedVecDeque::new(16))
+							.await
+					}
 				}
 				Kind::Logs => {
-					let stream = block_notification_stream
-						.filter_map(move |notification| {
-							pubsub.notify_logs(notification, &filtered_params)
-						})
-						.flat_map(futures::stream::iter);
-					PendingSubscription::from(pending)
-						.pipe_from_stream(stream, BoundedVecDeque::new(16))
-						.await
+					if let Some(block_notification_stream) = block_notification_stream {
+						let stream = block_notification_stream
+							.filter_map(move |notification| {
+								pubsub.notify_logs(notification, &filtered_params)
+							})
+							.flat_map(futures::stream::iter);
+						PendingSubscription::from(pending)
+							.pipe_from_stream(stream, BoundedVecDeque::new(16))
+							.await
+					}
 				}
 				Kind::NewPendingTransactions => {
 					let pool = pubsub.pool.clone();
@@ -285,7 +291,10 @@ where
 					// normally to import notifications.
 					//
 					// Only send new notifications down the pipe when the syncing status changed.
-					let mut stream = pubsub.client.import_notification_stream();
+					let mut stream = pubsub
+						.client
+						.import_notification_stream()
+						.take_until(subscription.closed().boxed());
 					let mut last_syncing_status = pubsub.sync.is_major_syncing();
 					while (stream.next().await).is_some() {
 						let syncing_status = pubsub.sync.is_major_syncing();

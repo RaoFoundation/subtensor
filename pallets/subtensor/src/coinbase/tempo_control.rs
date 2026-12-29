@@ -23,6 +23,12 @@ impl<T: Config> Pallet<T> {
                 (MIN_TEMPO..=MAX_TEMPO).contains(&tempo),
                 Error::<T>::TempoOutOfBounds
             );
+            // Reject lowering `tempo` into or past the `BlocksSinceLastStep > tempo` freeze window.
+            let window = u64::from(AdminFreezeWindow::<T>::get());
+            ensure!(
+                Self::blocks_until_step_safety_net(netuid, tempo) >= window,
+                Error::<T>::AdminActionProhibitedDuringWeightsWindow
+            );
         }
 
         Self::ensure_admin_window_open(netuid)?;

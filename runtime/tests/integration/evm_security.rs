@@ -697,3 +697,244 @@ fn empty_create_and_create2_preserve_53000_intrinsic_gas() {
         }
     }
 }
+
+fn run_evm_call(
+    source: H160,
+    target: H160,
+    gas_limit: u64,
+    nonce: Option<U256>,
+    auths: Vec<AuthorizationListItem>,
+) -> pallet_evm::CallInfo {
+    let price = <Runtime as pallet_evm::Config>::FeeCalculator::min_gas_price().0;
+    <Runtime as pallet_evm::Config>::Runner::call(
+        source,
+        target,
+        vec![],
+        U256::zero(),
+        gas_limit,
+        Some(price),
+        None,
+        nonce,
+        vec![],
+        auths,
+        true,
+        true,
+        None,
+        None,
+        <Runtime as pallet_evm::Config>::config(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn eip1153_tstore_reverts_when_subcall_reverts_and_persists_on_success() {
+    new_test_ext().execute_with(|| {
+        let source = H160::from_low_u64_be(0x8100);
+        let reverting_callee = H160::from_low_u64_be(0x9100);
+        let succeeding_callee = H160::from_low_u64_be(0x9102);
+        let caller_rev = H160::from_low_u64_be(0x9101);
+        let caller_ok = H160::from_low_u64_be(0x9103);
+        fund(source);
+
+        // PUSH1 0x42, PUSH1 0x00, TSTORE, PUSH1 0x00, PUSH1 0x00, REVERT
+        pallet_evm::AccountCodes::<Runtime>::insert(
+            reverting_callee,
+            vec![0x60, 0x42, 0x60, 0x00, 0x5d, 0x60, 0x00, 0x60, 0x00, 0xfd],
+        );
+        // PUSH1 0x42, PUSH1 0x00, TSTORE, STOP
+        pallet_evm::AccountCodes::<Runtime>::insert(
+            succeeding_callee,
+            vec![0x60, 0x42, 0x60, 0x00, 0x5d, 0x00],
+        );
+        // DELEGATECALL(50_000, callee, 0, 0, 0, 0), POP, PUSH1 0, TLOAD, PUSH1 0, MSTORE, RETURN(0, 32)
+        let make_caller = |hi: u8, lo: u8| {
+            vec![
+                0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x61, hi, lo, 0x61, 0xc3, 0x50,
+                0xf4, 0x50, 0x60, 0x00, 0x5c, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3,
+            ]
+        };
+        pallet_evm::AccountCodes::<Runtime>::insert(caller_rev, make_caller(0x91, 0x00));
+        pallet_evm::AccountCodes::<Runtime>::insert(caller_ok, make_caller(0x91, 0x02));
+
+        let rev_res = run_evm_call(source, caller_rev, 200_000, None, vec![]);
+        assert!(
+            rev_res.exit_reason.is_succeed(),
+            "{:?}",
+            rev_res.exit_reason
+        );
+        assert_eq!(rev_res.value, vec![0u8; 32]);
+
+        let ok_res = run_evm_call(source, caller_ok, 200_000, None, vec![]);
+        assert!(ok_res.exit_reason.is_succeed(), "{:?}", ok_res.exit_reason);
+        assert_eq!(ok_res.value, U256::from(0x42).to_big_endian().to_vec());
+
+        // Multi-level: parent sets slot 0 = 0x11, calls mid which commits a child write (0x42),
+        // overwrites twice (0x55 -> 0x66) in the same frame, then reverts -> parent still sees 0x11.
+        let mid_rev = H160::from_low_u64_be(0x9104);
+        let outer_nested = H160::from_low_u64_be(0x9105);
+        pallet_evm::AccountCodes::<Runtime>::insert(
+            mid_rev,
+            vec![
+                0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x61, 0x91, 0x02, 0x61, 0x9c, 0x40,
+                0xf4, 0x50, // DELEGATECALL(40_000, succeeding_callee) -> commits 0x42
+                0x60, 0x55, 0x60, 0x00, 0x5d, // TSTORE(0, 0x55)
+                0x60, 0x66, 0x60, 0x00, 0x5d, // TSTORE(0, 0x66) (same frame overwrite)
+                0x60, 0x00, 0x60, 0x00, 0xfd, // REVERT
+            ],
+        );
+        let mut nested_code = vec![0x60, 0x11, 0x60, 0x00, 0x5d]; // TSTORE(0, 0x11)
+        nested_code.extend_from_slice(&make_caller(0x91, 0x04));
+        pallet_evm::AccountCodes::<Runtime>::insert(outer_nested, nested_code);
+        let nested_res = run_evm_call(source, outer_nested, 300_000, None, vec![]);
+        assert!(
+            nested_res.exit_reason.is_succeed(),
+            "{:?}",
+            nested_res.exit_reason
+        );
+        assert_eq!(nested_res.value, U256::from(0x11).to_big_endian().to_vec());
+    });
+}
+
+#[test]
+fn eip7702_delegated_eoa_transacts_and_zero_revocation_clears_code_preserving_nonce() {
+    new_test_ext().execute_with(|| {
+        let source = H160::from_low_u64_be(0x8100);
+        let dest = H160::from_low_u64_be(0x8200);
+        let pair = ecdsa::Pair::from_seed(&[0x52; 32]);
+        let sign_auth = |signer: &ecdsa::Pair, address: H160, nonce: u64| {
+            let mut auth = AuthorizationListItem {
+                chain_id: 0,
+                address,
+                nonce: U256::from(nonce),
+                signature: MalleableTransactionSignature {
+                    odd_y_parity: false,
+                    r: H256::zero(),
+                    s: H256::zero(),
+                },
+            };
+            let sig = signer.sign_prehashed(&auth.authorization_message_hash().0);
+            auth.signature = MalleableTransactionSignature {
+                odd_y_parity: sig.0[64] != 0,
+                r: H256::from_slice(&sig.0[..32]),
+                s: H256::from_slice(&sig.0[32..64]),
+            };
+            auth
+        };
+
+        let delegate = H160::from_low_u64_be(0x9000);
+        let delegate_auth = sign_auth(&pair, delegate, 0);
+        let authority = delegate_auth.authorizing_address().unwrap();
+        let authority_account =
+            <Runtime as pallet_evm::Config>::AddressMapping::into_account_id(authority);
+        fund(source);
+        fund(authority);
+
+        let res = run_evm_call(source, dest, 60_000, None, vec![delegate_auth]);
+        assert!(res.exit_reason.is_succeed());
+        assert!(evm::is_delegation_designator(&pallet_evm::AccountCodes::<
+            Runtime,
+        >::get(authority)));
+        assert_eq!(
+            pallet_evm::AccountNonces::<Runtime>::get(&authority_account),
+            1
+        );
+
+        // Delegated EOA must pass EIP-3607 and be able to originate transactions.
+        let eoa_tx = run_evm_call(authority, dest, 21_000, Some(U256::from(1)), vec![]);
+        assert!(eoa_tx.exit_reason.is_succeed());
+        assert_eq!(
+            pallet_evm::AccountNonces::<Runtime>::get(&authority_account),
+            2
+        );
+
+        // Revoking to 0x0 must remove AccountCodes/AccountCodesMetadata while preserving nonce.
+        let rev = run_evm_call(
+            source,
+            dest,
+            60_000,
+            None,
+            vec![sign_auth(&pair, H160::zero(), 2)],
+        );
+        assert!(rev.exit_reason.is_succeed());
+        assert!(!pallet_evm::AccountCodes::<Runtime>::contains_key(
+            authority
+        ));
+        assert!(!pallet_evm::AccountCodesMetadata::<Runtime>::contains_key(
+            authority
+        ));
+        assert_eq!(
+            pallet_evm::AccountNonces::<Runtime>::get(&authority_account),
+            3
+        );
+        // Funded EOA (providers > 0) must not leak `sufficients` across delegate/revoke cycles.
+        assert_eq!(
+            frame_system::Pallet::<Runtime>::sufficients(&authority_account),
+            0
+        );
+
+        // Zero-provider pre-migration authority (sufficients = 1, providers = 0, no AccountNonces,
+        // system nonce = 2): revoking to 0x0 must not reap the account and reset its nonce to 1.
+        let legacy_pair = ecdsa::Pair::from_seed(&[0x53; 32]);
+        let legacy_rev_auth = sign_auth(&legacy_pair, H160::zero(), 2);
+        let legacy_addr = legacy_rev_auth.authorizing_address().unwrap();
+        let legacy_account =
+            <Runtime as pallet_evm::Config>::AddressMapping::into_account_id(legacy_addr);
+        pallet_evm::AccountCodes::<Runtime>::insert(
+            legacy_addr,
+            [&[0xef, 0x01, 0x00][..], delegate.as_bytes()].concat(),
+        );
+        frame_system::Pallet::<Runtime>::inc_sufficients(&legacy_account);
+        frame_system::Pallet::<Runtime>::inc_account_nonce(&legacy_account);
+        frame_system::Pallet::<Runtime>::inc_account_nonce(&legacy_account);
+        assert_eq!(
+            frame_system::Pallet::<Runtime>::providers(&legacy_account),
+            0
+        );
+        assert_eq!(
+            pallet_evm::AccountNonces::<Runtime>::get(&legacy_account),
+            0
+        );
+
+        let legacy_rev = run_evm_call(source, dest, 60_000, None, vec![legacy_rev_auth]);
+        assert!(legacy_rev.exit_reason.is_succeed());
+        assert!(!pallet_evm::AccountCodes::<Runtime>::contains_key(
+            legacy_addr
+        ));
+        assert_eq!(
+            pallet_evm::AccountNonces::<Runtime>::get(&legacy_account),
+            3
+        );
+    });
+}
+
+#[test]
+fn self_call_cannot_forge_msg_value_exceeding_balance() {
+    new_test_ext().execute_with(|| {
+        let source = H160::from_low_u64_be(0x8100);
+        let target = H160::from_low_u64_be(0x9200);
+        fund(source);
+
+        // If CALLVALUE != 0 -> STOP; else self-CALL with value = 1e18 and return CALL status.
+        pallet_evm::AccountCodes::<Runtime>::insert(
+            target,
+            vec![
+                0x34, 0x15, 0x60, 0x06, 0x57, 0x00, 0x5b, // guard on CALLVALUE
+                0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, // args/ret offsets & sizes
+                0x67, 0x0d, 0xe0, 0xb6, 0xb3, 0xa7, 0x64, 0x00, 0x00, // value = 1e18
+                0x30, // ADDRESS
+                0x61, 0xc3, 0x50, // gas = 50_000
+                0xf1, // CALL
+                0x60, 0x00, 0x52, // MSTORE(0, success)
+                0x60, 0x20, 0x60, 0x00, 0xf3, // RETURN(0, 32)
+            ],
+        );
+
+        let res = run_evm_call(source, target, 200_000, None, vec![]);
+        assert!(res.exit_reason.is_succeed(), "{:?}", res.exit_reason);
+        assert_eq!(
+            res.value,
+            vec![0u8; 32],
+            "self-CALL forged msg.value on 0-balance contract"
+        );
+    });
+}

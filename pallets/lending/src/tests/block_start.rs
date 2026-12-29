@@ -622,3 +622,16 @@ fn single_pass_hook_preserves_pre_step_seed_and_non_trading_gating() {
         );
     });
 }
+
+#[test]
+fn short_slow_price_stays_exact_on_a_flat_pool() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        let initial = Lending::spot_price(netuid);
+        crate::ShortSlowPrice::<Test>::insert(netuid, initial);
+        for _ in 0..20 {
+            Lending::step_short_slow_price(netuid, initial);
+        }
+        assert_eq!(crate::ShortSlowPrice::<Test>::get(netuid), Some(initial));
+    });
+}

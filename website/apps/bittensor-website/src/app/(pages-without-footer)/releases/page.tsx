@@ -23,6 +23,15 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v604',
+    date: 'Proposed',
+    title: 'Coldkey swap consent, protocol account safeguards, and lending hardening',
+    summary:
+      'Requires one-shot destination consent via allow_coldkey_swap_from (call index 201) when swapping into an existing coldkey, blocks protocol accounts from swap/stake/hotkey targets, restricts create_pure/create_safe_pure to Any proxies, and tightens lending, hotkey-swap, crowdloan, precompile, EVM, and RPC safeguards. ' +
+      'Raises the runtime spec from 603 to 604 and pairs Python SDK 11.3.19 / bittensor-core 0.1.26.',
+    href: '/releases/v604-upgrade',
+  },
+  {
     tag: 'v603',
     date: 'Proposed',
     title: 'Credited flow short cover and circular gamma fixes',

@@ -186,6 +186,15 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
+    pub(crate) fn ensure_valid_reveal_round(reveal_round: u64) -> Result<(), Error<T>> {
+        let last_round = pallet_drand::LastStoredRound::<T>::get();
+        ensure!(
+            last_round == 0 || reveal_round >= last_round,
+            Error::<T>::InvalidRevealRound
+        );
+        Ok(())
+    }
+
     pub(crate) fn ensure_timelocked_commit_size(
         netuid: NetUid,
         commit_len: usize,
@@ -610,6 +619,8 @@ impl<T: Config> Pallet<T> {
         let cur_block = Self::get_current_block_as_u64();
         // Key the commit by the epoch it belongs to under the stateful counter.
         let cur_epoch = Self::current_epoch_with_lookahead(netuid);
+
+        Self::ensure_valid_reveal_round(reveal_round)?;
 
         if Self::get_epoch_consensus(netuid) == EpochConsensus::Null {
             let commit_hash = BlakeTwo256::hash(&commit);

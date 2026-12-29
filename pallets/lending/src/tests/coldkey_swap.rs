@@ -921,6 +921,10 @@ fn a_swap_into_a_perpetual_destination_does_not_inflate_the_collateral_lock() {
             true
         ));
         let (_, before) = crate::BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+        assert_ok!(SubtensorModule::allow_coldkey_swap_from(
+            RuntimeOrigin::signed(fresh()),
+            Some(alice()),
+        ));
         assert_ok!(SubtensorModule::do_swap_coldkey(&alice(), &fresh()));
         let (_, side) = crate::BuyLongLockedCollateral::<Test>::get(netuid, fresh()).unwrap();
         assert!(pallet_subtensor::Lock::<Test>::get((fresh(), netuid, long_hotkey())).is_none());
@@ -1223,6 +1227,10 @@ fn followup_9_migrate_coldkey_locks_rejects_conflicting_mode_on_buy_long_only_su
         // Destination `fresh()` explicitly has decaying mode (`DecayingLock = true`),
         // conflicting with Alice's perpetual buy-long lock.
         pallet_subtensor::DecayingLock::<Test>::insert(fresh(), netuid, true);
+        assert_ok!(SubtensorModule::allow_coldkey_swap_from(
+            RuntimeOrigin::signed(fresh()),
+            Some(alice()),
+        ));
 
         assert_noop!(
             SubtensorModule::do_swap_coldkey(&alice(), &fresh()),

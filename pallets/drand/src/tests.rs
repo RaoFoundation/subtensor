@@ -421,7 +421,7 @@ fn test_validate_unsigned_write_pulse() {
             signature: Some(signature),
         };
 
-        let source = TransactionSource::External;
+        let source = TransactionSource::Local;
         let validity = Drand::validate_unsigned(source, &call);
 
         assert_ok!(validity);
@@ -490,7 +490,7 @@ fn validate_unsigned_rejects_round_too_far_ahead() {
             signature: Some(signature),
         };
 
-        let source = TransactionSource::External;
+        let source = TransactionSource::Local;
         let validity = Drand::validate_unsigned(source, &call);
 
         assert_noop!(validity, InvalidTransaction::Stale);
@@ -516,7 +516,7 @@ fn test_not_validate_unsigned_write_pulse_with_bad_proof() {
             signature: Some(signature),
         };
 
-        let source = TransactionSource::External;
+        let source = TransactionSource::Local;
         let validity = Drand::validate_unsigned(source, &call);
 
         assert_noop!(validity, InvalidTransaction::BadProof);
@@ -542,7 +542,7 @@ fn test_not_validate_unsigned_write_pulse_with_no_payload_signature() {
             signature,
         };
 
-        let source = TransactionSource::External;
+        let source = TransactionSource::Local;
         let validity = Drand::validate_unsigned(source, &call);
 
         assert_noop!(validity, InvalidTransaction::BadSigner);
@@ -611,7 +611,7 @@ fn validate_unsigned_rejects_future_block_number() {
             signature: Some(signature),
         };
 
-        let source = TransactionSource::External;
+        let source = TransactionSource::Local;
         let validity = Drand::validate_unsigned(source, &call);
 
         assert_noop!(validity, InvalidTransaction::Future);
@@ -976,5 +976,38 @@ fn validate_unsigned_rejects_set_beacon_config() {
             Drand::validate_unsigned(TransactionSource::Local, &call),
             Err(InvalidTransaction::Call.into())
         );
+    });
+}
+
+// PROTECTED_REGRESSION: external unsigned drand write_pulse submissions must be rejected so peers cannot squat validator pool tags; changes require explicit human approval.
+#[test]
+fn validate_unsigned_rejects_external_write_pulse() {
+    new_test_ext().execute_with(|| {
+        let block_number = 100_000_000;
+        let alice = sp_keyring::Sr25519Keyring::Alice;
+        System::set_block_number(block_number);
+
+        let pulse = Pulse {
+            round: 1,
+            randomness: frame_support::BoundedVec::truncate_from(vec![0u8; 32]),
+            signature: frame_support::BoundedVec::truncate_from(vec![1u8; 96]),
+        };
+        let pulses_payload = PulsesPayload {
+            block_number,
+            pulses: vec![pulse],
+            public: alice.public(),
+        };
+        let signature = alice.sign(&pulses_payload.encode());
+        let call = Call::write_pulse {
+            pulses_payload,
+            signature: Some(signature),
+        };
+
+        assert_eq!(
+            Drand::validate_unsigned(TransactionSource::External, &call),
+            Err(InvalidTransaction::BadSigner.into())
+        );
+        assert_ok!(Drand::validate_unsigned(TransactionSource::Local, &call));
+        assert_ok!(Drand::validate_unsigned(TransactionSource::InBlock, &call));
     });
 }

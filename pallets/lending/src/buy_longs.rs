@@ -478,6 +478,12 @@ impl<T: Config> Pallet<T> {
             Self::return_collateral(netuid, who, &pos.hotkey, alpha_refunded, true)
         })
         .is_ok();
+        // Restore the pool's lifted + kept alpha before any refused-return fallback sale so
+        // the fallback cannot sell into the pre-deposit depleted reserve.
+        pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
+            netuid,
+            AlphaBalance::from(pos.lifted_alpha.saturating_add(alpha_kept)),
+        );
         if !returned_ok && alpha_refunded > 0 {
             let locked_mass = BuyLongLockedCollateral::<T>::get(netuid, who)
                 .map(|(source, lock)| {
@@ -523,10 +529,6 @@ impl<T: Config> Pallet<T> {
             }
             alpha_refunded = 0;
         }
-        pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
-            netuid,
-            AlphaBalance::from(pos.lifted_alpha.saturating_add(alpha_kept)),
-        );
         Self::retire_buy_long(netuid, who, pos);
         let (lifted_tao, lifted_alpha) = (pos.lifted_tao, pos.lifted_alpha);
         let tao_burned = interest.burned;
