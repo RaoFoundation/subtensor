@@ -189,15 +189,10 @@ export function buildE2EPlan(manifest, selected) {
         const binary = SUITES[suiteName].binary;
         stateEntries.push(...manifest.suites[suiteName].shards.map(({ name }) => ({ test: name, binary })));
     }
-    if (selected.coldkey_swap && selected.subnets) {
-        stateEntries.push({
-            test: "zombienet_coldkey_swap",
-            additional_test: "zombienet_subnets",
-            binary: "fast",
-        });
-    } else if (selected.coldkey_swap) {
+    if (selected.coldkey_swap) {
         stateEntries.push({ test: "zombienet_coldkey_swap", binary: "fast" });
-    } else if (selected.subnets) {
+    }
+    if (selected.subnets) {
         stateEntries.push({ test: "zombienet_subnets", binary: "fast" });
     }
     if (selected.dev) stateEntries.push({ test: "dev", binary: "release" });

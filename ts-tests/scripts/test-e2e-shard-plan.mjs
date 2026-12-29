@@ -35,8 +35,15 @@ if (JSON.stringify(registeredSelectors) !== JSON.stringify(plannerSelectors)) {
     );
 }
 const plan = buildE2EPlan(manifest, all);
-assert.equal(plan.state_count, 11);
+assert.equal(plan.state_count, 12);
 assert.equal(plan.shield_count, 1);
+assert.deepEqual(
+    plan.state_matrix.include.filter(({ test }) => test === "zombienet_coldkey_swap" || test === "zombienet_subnets"),
+    [
+        { test: "zombienet_coldkey_swap", binary: "fast" },
+        { test: "zombienet_subnets", binary: "fast" },
+    ]
+);
 assert.deepEqual(
     plan.build_matrix.include.map(({ variant }) => variant),
     ["release", "fast"]
