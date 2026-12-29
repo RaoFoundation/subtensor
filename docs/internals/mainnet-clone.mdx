@@ -109,5 +109,6 @@ different runtime wasm with `RUNTIME_WASM_PATH=/path/to/runtime.wasm`.
   has codegen'd bindings for. Regenerate `bittensor/_generated/` against your
   upgraded clone (`python -m codegen ws://127.0.0.1:9944`) and commit the
   result; see [Testing](/docs/internals/testing#other-suites).
-- **Skipping**: adding the `skip-clone-upgrade` label to a PR skips the check;
-  reserve that for changes that can't affect the runtime, SDK, or docs.
+- **Skipping**: adding the `skip-clone-upgrade` label to a PR skips the check
+  on the next push or re-run; reserve that for changes that can't affect the
+  runtime, SDK, or docs.

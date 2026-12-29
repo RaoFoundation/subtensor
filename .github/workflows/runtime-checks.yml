@@ -3,18 +3,23 @@ name: Runtime Checks
 # Build-artifacts-once, fan-out gate for every PR, and for every push to main
 # that could be released: independent jobs compile the
 # runtime wasm and release node in parallel, then try-runtime
-# (devnet/testnet/mainnet), the spec-version comparison, and the mainnet
-# clone-upgrade suite consume the artifacts instead of rebuilding. Consolidates the former try-runtime.yml,
-# check-spec-version.yml, and check-clone-upgrade.yml (artifacts are scoped to
-# a single workflow run, so the fan-out jobs must live in one file).
+# (devnet/testnet/mainnet) and the mainnet clone-upgrade suite consume the
+# artifacts instead of rebuilding. Consolidates the former try-runtime.yml
+# and check-clone-upgrade.yml (artifacts are scoped to a single workflow run,
+# so the fan-out jobs must live in one file). The spec-version check lives in
+# check-spec-version.yml so label edits never cancel required checks.
 #
 # On main, `changes` runs everything when main carries a spec_version newer
 # than mainnet's and the push changes more than documentation, website or
 # similar files, and nothing otherwise (release-tests-on-main.sh).
 
+# Labels do not trigger runs so unrelated label edits (such as
+# no-spec-version-bump) never cancel or race with required checks. Control
+# labels (skip-clone-upgrade, fresh-mainnet-clone, fresh-try-runtime-state)
+# are read live from the PR API, so re-running after labeling picks them up.
 on:
   pull_request:
-    types: [labeled, unlabeled, synchronize, opened, reopened]
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
   workflow_dispatch:
@@ -36,6 +41,9 @@ concurrency:
 env:
   # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
   CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
+  # Required by download-artifact.sh and download-run-artifact.sh to validate
+  # host artifact cache metadata across every artifact consumer in this run.
+  GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
   WS_ENDPOINT: ws://127.0.0.1:9944
   MAINNET_RPC: https://entrypoint-finney.opentensor.ai
   TRY_RUNTIME_VERSION: "0.10.1"
@@ -68,7 +76,44 @@ jobs:
       # The base commit's release node, for fetch-base-node.sh. Empty unless this
       # revision may reuse it; every job then takes the same one.
       base_node: ${{ steps.filter.outputs.base_node }}
+      # Live PR labels (read once here so clone-upgrade, its required gate,
+      # clone-plan, and try-runtime always agree, including on re-runs).
+      labels_json: ${{ steps.labels.outputs.labels_json }}
+      skip_clone_upgrade: ${{ steps.labels.outputs.skip_clone_upgrade }}
+      fresh_mainnet_clone: ${{ steps.labels.outputs.fresh_mainnet_clone }}
     steps:
+      - name: Read PR labels
+        id: labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          labels='[]'
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            if live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.labels[].name]' 2>/dev/null) &&
+               jq -e 'type == "array" and all(.[]; type == "string")' <<<"$live" >/dev/null; then
+              labels=$(jq -c '.' <<<"$live")
+            elif [[ "$EVENT_LABELS_JSON" != null ]] &&
+                 jq -e 'type == "array" and all(.[]; type == "string")' <<<"$EVENT_LABELS_JSON" >/dev/null; then
+              echo "::warning::Live PR label lookup failed; falling back to event payload labels."
+              labels=$(jq -c '.' <<<"$EVENT_LABELS_JSON")
+            fi
+          fi
+          skip_clone=false
+          fresh_clone=false
+          if jq -e 'index("skip-clone-upgrade") != null' <<<"$labels" >/dev/null; then
+            skip_clone=true
+          fi
+          if jq -e 'index("fresh-mainnet-clone") != null' <<<"$labels" >/dev/null; then
+            fresh_clone=true
+          fi
+          {
+            printf 'labels_json=%s\n' "$labels"
+            printf 'skip_clone_upgrade=%s\n' "$skip_clone"
+            printf 'fresh_mainnet_clone=%s\n' "$fresh_clone"
+          } >> "$GITHUB_OUTPUT"
       - name: Checkout trusted path classifier
         if: github.event_name != 'workflow_dispatch'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -186,6 +231,7 @@ jobs:
       - run: .github/scripts/test-download-artifact.sh
       - run: .github/scripts/test-runtime-change-filter.sh
       - run: .github/scripts/test-clone-regression-phase.sh
+      - run: python3 .github/scripts/test_sdk_build_key.py
 
   # Build the try-runtime wasm independently so its consumers do not wait for
   # the unrelated release node build.
@@ -206,6 +252,9 @@ jobs:
     env:
       RUST_BACKTRACE: full
       TRY_RUNTIME_PROFILE: ${{ github.event_name == 'workflow_dispatch' && 'production' || 'release' }}
+      # try-runtime decompresses locally in Wasmtime and never submits the wasm
+      # in a block; fast compression saves ~7-8 s on PRs with identical code.
+      WASM_BUILD_FAST_COMPRESSION: ${{ github.event_name == 'pull_request' && '1' || '0' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -322,7 +371,7 @@ jobs:
     # the job then waits for the wasm. A failed build fails it there.
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true'
-    runs-on: ci-light
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -339,12 +388,15 @@ jobs:
           # which is why we don't use the entrypoint hostnames). The
           # "Verify endpoint" step below enforces each URI's identity.
           - network: devnet
+            runner: ci-light
             uri: wss://dev.chain.opentensor.ai:443
             genesis: "0x077899043eb684c5277b6814a39161f4ce072b45e782e12c81a521c63fb4f3e5"
           - network: testnet
+            runner: ci-standard
             uri: wss://archive.dev.opentensor.ai:8443
             genesis: "0x8f9cf856bf558a14440e75569c9e58594757048d7b3a84b5d25f6bd978263105"
           - network: mainnet
+            runner: ci-standard
             uri: wss://archive.dev.opentensor.ai:443
             genesis: "0x2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03"
     steps:
@@ -354,7 +406,7 @@ jobs:
         id: state-mode
         env:
           EVENT_NAME: ${{ github.event_name }}
-          LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          LABELS_JSON: ${{ needs.changes.outputs.labels_json || '[]' }}
           MANUAL_FRESH: ${{ inputs.fresh_state || false }}
         run: |
           .github/scripts/snapshot-artifact.sh mode \
@@ -527,42 +579,6 @@ jobs:
           elapsed=$(($(date -u +%s) - started))
           echo "- Replay mode: $state_mode (${elapsed}s)" >> "$GITHUB_STEP_SUMMARY"
 
-  # Runtime-affecting PRs must carry a spec_version newer than what mainnet is
-  # running — otherwise the release train will build the merge and then no-op
-  # at every deploy guard. Label a PR `no-spec-version-bump` when the change
-  # deliberately ships without a runtime release. No compilation: the local
-  # value is the literal in runtime/src/lib.rs (grep fails loudly unless it
-  # matches exactly once) and mainnet's comes from one RPC call. On main the
-  # same comparison already decided in `changes` whether anything runs.
-  spec-version:
-    name: spec_version newer than mainnet
-    needs: changes
-    if: >-
-      github.event_name != 'push' &&
-      !contains(github.event.pull_request.labels.*.name, 'no-spec-version-bump') &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true') &&
-      !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Compare against mainnet
-        run: |
-          set -euo pipefail
-          state=$(.github/scripts/release-tests-on-main.sh pending < runtime/src/lib.rs)
-          echo "$state"
-          case "$state" in
-            *pending=true) ;;
-            *pending=false)
-              echo "spec_version must be bumped above mainnet's, or label the PR 'no-spec-version-bump'."
-              exit 1
-              ;;
-            *)
-              echo "::error::could not read mainnet's spec_version"
-              exit 1
-              ;;
-          esac
-
   # Build the bittensor-core wheel once (cached by content) for every job that
   # installs the Python SDK: sdk-tests, sdk-protected-e2e, clone-upgrade's
   # drift check, and docs-website. The condition is the union of theirs; a
@@ -666,8 +682,9 @@ jobs:
 
   sdk-protected-e2e:
     name: SDK protected-account E2E
-    # Starts with the wheel and waits for the node after its own set-up.
-    needs: [changes, bittensor-core-wheel]
+    # Not queued behind the wheel or node build: fetches the base node, wheel,
+    # SDK dependencies, and release artifact in parallel before running tests.
+    needs: changes
     if: >-
       (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
@@ -675,7 +692,7 @@ jobs:
     timeout-minutes: 105
     permissions:
       contents: read
-      # Waiting for the node reads this run's jobs and artifacts.
+      # Waiting for the wheel and node reads this run's jobs and artifacts.
       actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -689,16 +706,22 @@ jobs:
           BASE_NODE: ${{ needs.changes.outputs.base_node }}
         run: .github/scripts/fetch-base-node.sh node-subtensor-release "$BASE_NODE" "$RUNNER_TEMP/base-node"
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: bittensor-core-wheel
-          path: ${{ runner.temp }}/bittensor-core-wheel
+      - name: Install uv
+        run: .github/scripts/install-tool.sh uv
+
       # test_protected_cli.sh runs pytest with `uv run --no-sync`.
-      - name: Install uv and SDK dependencies
+      - name: Fetch wheel and sync SDK dependencies
+        id: setup-sdk
+        background: true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          .github/scripts/install-tool.sh uv
-          PATH="$HOME/.local/bin:$PATH" .github/scripts/sync-sdk-with-core-wheel.sh \
+          set -euo pipefail
+          .github/scripts/fetch-run-artifact.sh bittensor-core-wheel \
+            "bittensor-core wheel / build bittensor-core wheel" "$RUNNER_TEMP/bittensor-core-wheel"
+          .github/scripts/sync-sdk-with-core-wheel.sh \
             "$RUNNER_TEMP/bittensor-core-wheel" --python 3.14
+
       - name: Fetch release node + runtime wasm
         env:
           GH_TOKEN: ${{ github.token }}
@@ -706,8 +729,8 @@ jobs:
           .github/scripts/fetch-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
             "build release node" target/release
 
-      - name: Wait for base commit's release node
-        wait: [fetch-base-node]
+      - name: Wait for base commit's release node and SDK setup
+        wait: [fetch-base-node, setup-sdk]
 
       # The build sends a node only when the base commit's cannot run its wasm.
       - name: Put node in place
@@ -762,7 +785,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUNTIME_RELEVANT: ${{ needs.changes.outputs.runtime }}
-          FRESH_CLONE: ${{ contains(github.event.pull_request.labels.*.name, 'fresh-mainnet-clone') }}
+          FRESH_CLONE: ${{ needs.changes.outputs.fresh_mainnet_clone == 'true' }}
         run: |
           set -euo pipefail
           combined() {
@@ -831,7 +854,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only) &&
-      !contains(github.event.pull_request.labels.*.name, 'skip-clone-upgrade')
+      needs.changes.outputs.skip_clone_upgrade != 'true'
     timeout-minutes: 150
     permissions:
       contents: read
@@ -858,6 +881,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE_NODE: ${{ needs.changes.outputs.base_node }}
         run: .github/scripts/fetch-base-node.sh node-subtensor-release "$BASE_NODE" "$RUNNER_TEMP/base-node"
+
+      - name: Install clone test dependencies
+        id: install-clone-deps
+        background: true
+        working-directory: clones/js-tests
+        run: npm ci
+
+      # Downloaded into a staging directory so an already-booted base node at
+      # target/release/node-subtensor is never overwritten while running.
+      - name: Fetch release node + runtime wasm
+        id: fetch-release-node
+        background: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/fetch-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
+            "build release node" "$RUNNER_TEMP/release-bundle"
 
       # The trusted base selector pins provenance and the immutable artifact
       # ID. Read integrity metadata for that exact ID here so rollout remains
@@ -916,37 +956,51 @@ jobs:
           echo "KEEP_CLONE_DATA=1" >> "$GITHUB_ENV"
           echo "CLONE_CHECKPOINT=$checkpoint" >> "$GITHUB_ENV"
 
-      - name: Install clone test dependencies
-        working-directory: clones/js-tests
-        run: npm ci
-
-      # Only the emission/combined phases run the SDK drift check.
-      - name: Fetch bittensor-core wheel
-        if: >-
-          (matrix.phase == 'emission' || matrix.phase == 'combined') &&
-          (github.event_name != 'pull_request' || needs.changes.outputs.sdk_drift == 'true')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          .github/scripts/fetch-run-artifact.sh bittensor-core-wheel \
-            "bittensor-core wheel / build bittensor-core wheel" "$RUNNER_TEMP/bittensor-core-wheel"
-
-      - name: Fetch release node + runtime wasm
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          .github/scripts/fetch-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
-            "build release node" target/release
-
       - name: Wait for base commit's release node
         wait: [fetch-base-node]
 
-      # The build sends a node only when the base commit's cannot run its wasm.
-      - name: Put node in place
+      # When reusing the base commit's node with a snapshot, boot it and advance
+      # 20 blocks while build-node-release compiles the new runtime wasm. If
+      # build-node-release falls back to a newly built node, the next step stops
+      # this one and restores the clean snapshot before running the suite.
+      - name: Pre-boot base node while wasm builds
+        if: needs.clone-plan.outputs.use_snapshot == 'true' && needs.changes.outputs.base_node != ''
         run: |
-          [[ -s target/release/node-subtensor ]] ||
-            install -D "$RUNNER_TEMP/base-node/node-subtensor" target/release/node-subtensor
+          set -euo pipefail
+          install -D "$RUNNER_TEMP/base-node/node-subtensor" target/release/node-subtensor
           chmod +x target/release/node-subtensor
+          ./clones/scripts/start-local-clone-and-wait.sh accelerated
+
+      - name: Wait for release artifact and clone test dependencies
+        wait: [fetch-release-node, install-clone-deps]
+
+      # The build sends a node only when the node changed or the base commit's
+      # node cannot run the new wasm. Never run the upgrade on a pre-booted base
+      # node when a new node binary was produced.
+      - name: Put node and runtime wasm in place
+        env:
+          PREBOOTED: ${{ needs.clone-plan.outputs.use_snapshot == 'true' && needs.changes.outputs.base_node != '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p target/release/wbuild/node-subtensor-runtime
+          cp -f "$RUNNER_TEMP/release-bundle/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm" \
+            target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
+          if [[ -s "$RUNNER_TEMP/release-bundle/node-subtensor" ]]; then
+            if [[ "$PREBOOTED" == true ]]; then
+              echo "Release build produced a new node; stopping pre-booted base node and restoring clean snapshot."
+              ./clones/scripts/stop-local-clone.sh
+              ./clones/scripts/local-clone-checkpoint.sh restore "$CLONE_CHECKPOINT"
+            fi
+            install -D "$RUNNER_TEMP/release-bundle/node-subtensor" target/release/node-subtensor
+            chmod +x target/release/node-subtensor
+            echo "CLONE_ALREADY_STARTED=0" >> "$GITHUB_ENV"
+          elif [[ "$PREBOOTED" == true ]]; then
+            echo "CLONE_ALREADY_STARTED=1" >> "$GITHUB_ENV"
+          else
+            install -D "$RUNNER_TEMP/base-node/node-subtensor" target/release/node-subtensor
+            chmod +x target/release/node-subtensor
+            echo "CLONE_ALREADY_STARTED=0" >> "$GITHUB_ENV"
+          fi
 
       - name: Create mainnet clone
         if: needs.clone-plan.outputs.use_snapshot != 'true'
@@ -976,6 +1030,8 @@ jobs:
           # which independent phase runs and whether SDK drift is relevant.
           RUN_SDK_DRIFT: ${{ github.event_name != 'pull_request' || needs.changes.outputs.sdk_drift == 'true' }}
           BITTENSOR_CORE_WHEEL_DIR: ${{ runner.temp }}/bittensor-core-wheel
+          FETCH_BITTENSOR_CORE_WHEEL: "true"
+          GH_TOKEN: ${{ github.token }}
         run: ./clones/scripts/run-clone-regression-phase.sh "${{ matrix.phase }}"
 
       - name: Dump clone node and harness logs
@@ -988,6 +1044,10 @@ jobs:
             echo "===== $f ====="
             cat "$f"
           done
+
+      - name: Stop pre-booted clone node
+        if: always()
+        run: ./clones/scripts/stop-local-clone.sh || true
 
   # Branch protection requires a check named exactly "Sudo-upgrade mainnet
   # clone and test"; this fan-in preserves the required-check name. It passes
@@ -1006,7 +1066,7 @@ jobs:
           CLONE: ${{ needs.clone-upgrade.result }}
           BUILD: ${{ needs.build-node-release.result }}
           RUNTIME_RELEVANT: ${{ needs.changes.outputs.runtime }}
-          LABEL_SKIP: ${{ contains(github.event.pull_request.labels.*.name, 'skip-clone-upgrade') }}
+          LABEL_SKIP: ${{ needs.changes.outputs.skip_clone_upgrade == 'true' }}
           TRY_RUNTIME_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.try_runtime_only == true }}
         run: |
           echo "changes=$CHANGES clone=$CLONE build=$BUILD runtime=$RUNTIME_RELEVANT label-skip=$LABEL_SKIP try-runtime-only=$TRY_RUNTIME_ONLY"
@@ -1149,35 +1209,37 @@ jobs:
           dry-run: "true"
           status-context: announce/python-stable
 
-  # Required check: `!cancelled()` makes a failed wheel build fail this job
-  # instead of skipping it (a skipped required check satisfies protection).
+  # Required check: starts alongside the wheel build so the docs build never
+  # waits for it; the drift gate fetches the wheel in the background and blocks
+  # before the job finishes, failing the job if the wheel build fails or docs
+  # drifted.
   docs-website:
     name: Docs and website build
-    needs: [changes, bittensor-core-wheel]
+    needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs == 'true' }}
     runs-on: ci-standard
+    permissions:
+      contents: read
+      # Waiting for the wheel reads this run's jobs and artifacts.
+      actions: read
     steps:
-      - name: Require the bittensor-core wheel
-        if: needs.bittensor-core-wheel.result != 'success'
-        run: |
-          echo "::error::bittensor-core wheel job result: ${{ needs.bittensor-core-wheel.result }}"
-          exit 1
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: bittensor-core-wheel
-          path: ${{ runner.temp }}/bittensor-core-wheel
-
-      - name: Install uv
-        run: .github/scripts/install-tool.sh uv
-
+      # generate.py --check writes only to a temp dir, so it runs safely in
+      # parallel with the website build while blocking job completion.
       - name: Docs drift gate (generated tx/query/errors pages)
-        working-directory: sdk/python
+        id: drift-gate
+        background: true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          ../../.github/scripts/sync-sdk-with-core-wheel.sh "$RUNNER_TEMP/bittensor-core-wheel"
-          uv run --no-sync python ../../website/apps/bittensor-website/scripts/generate.py --check
+          set -euo pipefail
+          .github/scripts/install-tool.sh uv
+          .github/scripts/fetch-run-artifact.sh bittensor-core-wheel \
+            "bittensor-core wheel / build bittensor-core wheel" "$RUNNER_TEMP/bittensor-core-wheel"
+          cd sdk/python
+          PATH="$HOME/.local/bin:$PATH" ../../.github/scripts/sync-sdk-with-core-wheel.sh "$RUNNER_TEMP/bittensor-core-wheel"
+          PATH="$HOME/.local/bin:$PATH" uv run --no-sync python ../../website/apps/bittensor-website/scripts/generate.py --check
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -1191,10 +1253,28 @@ jobs:
           ln -s "$GITHUB_WORKSPACE"/website/.yarn/releases/yarn-4.3.1.cjs "$HOME/.local/bin/yarn"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      - name: Cache Yarn downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: website/.yarn/cache
+          key: website-yarn-v1-${{ runner.os }}-${{ hashFiles('website/yarn.lock') }}
+
+      - name: Cache Next.js build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: website/apps/bittensor-website/.next/cache
+          key: website-next-v1-${{ runner.os }}-${{ hashFiles('website/yarn.lock') }}-${{ hashFiles('website/apps/bittensor-website/**', 'website/packages/**', 'docs/**') }}
+          restore-keys: website-next-v1-${{ runner.os }}-${{ hashFiles('website/yarn.lock') }}-
+
       # Not through Turborepo: it does not see docs/ and the runtime sources,
       # which are outside website/, and would replay an old build after a change.
       - name: Build docs site
         working-directory: website
+        env:
+          YARN_ENABLE_GLOBAL_CACHE: "false"
         run: |
           yarn install --immutable
           yarn workspace @raofoundation/bittensor-website run build
+
+      - name: Wait for docs drift gate
+        wait: [drift-gate]

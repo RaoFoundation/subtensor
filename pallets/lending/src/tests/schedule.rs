@@ -596,75 +596,87 @@ fn every_position_on_the_arc_fires_and_the_others_stay_under_the_coin() {
 // With a per-block budget those positions filled every block that reached Sam and pushed
 // Sam past his window, to a block anyone could compute. Now a block takes every position
 // on its arc: Sam ends at the very block he ends at without them.
-#[test]
-fn a_cluster_of_positions_next_to_sam_does_not_delay_sam() {
-    for salt in 0..3u64 {
-        new_test_ext().execute_with(|| {
-            OrdinaryHashes::set(true);
-            HashSalt::set(salt);
-            set_short_duration(7_200);
-            let netuid = lending_subnet();
-            let others: Vec<NetUid> = (0..4).map(another_subnet).collect();
+fn check_cluster_of_positions_next_to_sam_does_not_delay_sam(salt: u64) {
+    new_test_ext().execute_with(|| {
+        OrdinaryHashes::set(true);
+        HashSalt::set(salt);
+        set_short_duration(7_200);
+        let netuid = lending_subnet();
+        let others: Vec<NetUid> = (0..4).map(another_subnet).collect();
+        for other in &others {
+            uncap(*other);
+        }
+        let sam = alice();
+        let open_parent = System::parent_hash();
+        open_standard(sam, netuid);
+        // Sam's block without the cluster.
+        let alone = end_block(Side::Short, sam, netuid);
+        // Forty positions, more than the old budget of sixteen ends a block, with
+        // tickets in the part of the circle just before Sam's.
+        let sams = ticket(
+            Lane::ShortEnd,
+            0,
+            Side::Short,
+            netuid,
+            &sam.encode(),
+            open_parent.as_ref(),
+        );
+        let near = u64::MAX / 7_200;
+        let mut cluster = Vec::new();
+        let mut index = 1_000u64;
+        while cluster.len() < 40 {
+            let who = U256::from(5_000 + index);
+            index += 1;
             for other in &others {
-                uncap(*other);
-            }
-            let sam = alice();
-            let open_parent = System::parent_hash();
-            open_standard(sam, netuid);
-            // Sam's block without the cluster.
-            let alone = end_block(Side::Short, sam, netuid);
-            // Forty positions, more than the old budget of sixteen ends a block, with
-            // tickets in the part of the circle just before Sam's.
-            let sams = ticket(
-                Lane::ShortEnd,
-                0,
-                Side::Short,
-                netuid,
-                &sam.encode(),
-                open_parent.as_ref(),
-            );
-            let near = u64::MAX / 7_200;
-            let mut cluster = Vec::new();
-            let mut index = 1_000u64;
-            while cluster.len() < 40 {
-                let who = U256::from(5_000 + index);
-                index += 1;
-                for other in &others {
-                    let gap = sams.wrapping_sub(ticket(
-                        Lane::ShortEnd,
-                        0,
-                        Side::Short,
-                        *other,
-                        &who.encode(),
-                        open_parent.as_ref(),
-                    ));
-                    if (1..=near).contains(&gap) {
-                        open_small(trader(index - 1), *other);
-                        cluster.push(who);
-                        break;
-                    }
+                let gap = sams.wrapping_sub(ticket(
+                    Lane::ShortEnd,
+                    0,
+                    Side::Short,
+                    *other,
+                    &who.encode(),
+                    open_parent.as_ref(),
+                ));
+                if (1..=near).contains(&gap) {
+                    open_small(trader(index - 1), *other);
+                    cluster.push(who);
+                    break;
                 }
             }
-            let last = Lending::ends_by(Side::Short, 1);
+        }
+        let last = Lending::ends_by(Side::Short, 1);
+        System::reset_events();
+        let mut sam_ended = None;
+        let mut ended = 0;
+        for block in 2..=last {
+            run_lending_to(block);
+            for (_, who) in ends() {
+                ended += 1;
+                if who == sam {
+                    sam_ended = Some(block);
+                }
+            }
             System::reset_events();
-            let mut sam_ended = None;
-            let mut ended = 0;
-            for block in 2..=last {
-                run_lending_to(block);
-                for (_, who) in ends() {
-                    ended += 1;
-                    if who == sam {
-                        sam_ended = Some(block);
-                    }
-                }
-                System::reset_events();
-            }
-            assert_eq!(sam_ended, Some(alone), "salt {salt}");
-            assert_eq!(ended, 41, "salt {salt}");
-            assert_eq!(scheduled_ends(), 0);
-            assert_invariants();
-        });
-    }
+        }
+        assert_eq!(sam_ended, Some(alone), "salt {salt}");
+        assert_eq!(ended, 41, "salt {salt}");
+        assert_eq!(scheduled_ends(), 0);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_cluster_of_positions_next_to_sam_does_not_delay_sam_salt_0() {
+    check_cluster_of_positions_next_to_sam_does_not_delay_sam(0);
+}
+
+#[test]
+fn a_cluster_of_positions_next_to_sam_does_not_delay_sam_salt_1() {
+    check_cluster_of_positions_next_to_sam_does_not_delay_sam(1);
+}
+
+#[test]
+fn a_cluster_of_positions_next_to_sam_does_not_delay_sam_salt_2() {
+    check_cluster_of_positions_next_to_sam_does_not_delay_sam(2);
 }
 
 // The work of a block does not grow with the open positions: a walk reads the positions

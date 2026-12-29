@@ -516,11 +516,16 @@ fn test_compose_nested_sudo_call() {
     assert_eq!(as_u128(&after), Some(before.saturating_add(1)));
 }
 
-// PROTECTED_REGRESSION: payments and signing retain the original funded AccountId after the default migration; changes require explicit human approval.
 #[cfg(feature = "pq-prover")]
-fn default_rotating_migration_preserves_received_funds_and_authorizes_during_freeze(
-    ctx: &TestContext,
-) {
+struct DefaultRotatingMigrationSetup {
+    account: Keypair,
+    rotating: Keypair,
+    commitment: [u8; 32],
+    proof: thread::JoinHandle<Result<Vec<u8>, CoreError>>,
+}
+
+#[cfg(feature = "pq-prover")]
+fn start_default_rotating_migration_proof(genesis_hash: [u8; 32]) -> DefaultRotatingMigrationSetup {
     const MNEMONIC: &str = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
     let account = Keypair::from_mnemonic(MNEMONIC, CRYPTO_SR25519, None).expect("mnemonic account");
     let address = account.public_key_bytes();
@@ -530,12 +535,35 @@ fn default_rotating_migration_preserves_received_funds_and_authorizes_during_fre
     let master = bittensor_core::keys::scope_hashed_v1_migration_seed(
         &base,
         &address,
-        &ctx.client.genesis_hash(),
+        &genesis_hash,
         algorithm,
     )
     .expect("derive scoped migration master");
     let rotating = Keypair::from_migrated_seed(&master, address, CRYPTO_HASHED, 42).unwrap();
     let commitment = rotating.hashed_commitment(0).unwrap();
+    let proof = thread::spawn(move || {
+        bittensor_core::pq_prover::migrate_proof(&mini, algorithm, &commitment, genesis_hash)
+    });
+    DefaultRotatingMigrationSetup {
+        account,
+        rotating,
+        commitment,
+        proof,
+    }
+}
+
+// PROTECTED_REGRESSION: payments and signing retain the original funded AccountId after the default migration; changes require explicit human approval.
+#[cfg(feature = "pq-prover")]
+fn default_rotating_migration_preserves_received_funds_and_authorizes_during_freeze(
+    ctx: &TestContext,
+    setup: DefaultRotatingMigrationSetup,
+) {
+    let DefaultRotatingMigrationSetup {
+        account,
+        rotating,
+        commitment,
+        proof,
+    } = setup;
     let runtime = ctx.client.runtime().expect("local runtime metadata");
     let fund = runtime
         .compose_call(
@@ -601,13 +629,10 @@ fn default_rotating_migration_preserves_received_funds_and_authorizes_during_fre
         ctx.client.query("PqKeys", "EcFrozen", &[], None).unwrap(),
         Value::Bool(true)
     );
-    let proof = bittensor_core::pq_prover::migrate_proof(
-        &mini,
-        algorithm,
-        &commitment,
-        ctx.client.genesis_hash(),
-    )
-    .expect("local mnemonic migration proof");
+    let proof = proof
+        .join()
+        .expect("local mnemonic migration proof thread")
+        .expect("local mnemonic migration proof");
     let migrate = runtime
         .compose_call(
             "PqKeys",
@@ -1795,6 +1820,8 @@ fn test_block_subscription_streams_increasing_headers() {
 #[test]
 fn test_transfer_moves_exactly_the_amount() {
     let ctx = TestContext::new();
+    #[cfg(feature = "pq-prover")]
+    let migration = start_default_rotating_migration_proof(ctx.client.genesis_hash());
     let bob = ctx.bob.coldkey.ss58_address();
     let before = ctx.client.balance_rao(&bob).expect("Bob balance");
     let result = ctx
@@ -1807,7 +1834,9 @@ fn test_transfer_moves_exactly_the_amount() {
         amount_tao(3)
     );
     #[cfg(feature = "pq-prover")]
-    default_rotating_migration_preserves_received_funds_and_authorizes_during_freeze(&ctx);
+    default_rotating_migration_preserves_received_funds_and_authorizes_during_freeze(
+        &ctx, migration,
+    );
 }
 
 #[test]

@@ -19,7 +19,7 @@ value() {
 
 classify() {
   : > "$output"
-  printf '%s\n' "$@" | PULL_FILES="${pull_files:-}" "$classifier" "$output"
+  printf '%s\n' "$@" | "$classifier" "$output"
 }
 
 assert_value() {
@@ -196,68 +196,8 @@ for path in \
   assert_value shield true
 done
 
-# Pull requests run the Shield suite with 2 s blocks, unless they change Shield,
-# block production, finality or block-time code.
-for path in \
-  pallets/shield/src/extension.rs \
-  vendor/polkadot-sdk/substrate/client/shield/src/key_rotation.rs \
-  vendor/polkadot-sdk/substrate/primitives/shield/src/lib.rs \
-  vendor/polkadot-sdk/substrate/client/basic-authorship/src/basic_authorship.rs \
-  vendor/polkadot-sdk/substrate/client/consensus/slots/src/lib.rs \
-  vendor/polkadot-sdk/substrate/primitives/consensus/grandpa/src/lib.rs \
-  vendor/polkadot-sdk/substrate/frame/timestamp/src/lib.rs \
-  node/src/consensus/aura_consensus.rs \
-  node/src/service.rs \
-  runtime/src/check_mortality.rs \
-  sdk/bittensor-core/src/mlkem/mod.rs \
-  sdk/bittensor-ts/src/shield-carrier.ts \
-  ts-tests/suites/zombienet_shield/03-timing.test.ts \
-  ts-tests/utils/shield_helpers.ts \
-  ts-tests/utils/transactions.ts \
-  ts-tests/scripts/patch-shield-genesis.mjs \
-  ts-tests/configs/zombie_extended.json; do
-  classify pallets/subtensor/src/lib.rs "$path"
-  assert_value shield_12s true
-  assert_value shield_12s_reason "$path"
-done
-for path in \
-  pallets/subtensor/src/staking/stake.rs \
-  pallets/proxy/src/lib.rs \
-  pallets/transaction-fee/src/lib.rs \
-  pallets/shield/src/tests.rs \
-  node/src/rpc.rs \
-  vendor/polkadot-sdk/substrate/client/network/src/service.rs \
-  sdk/bittensor-ts/src/index.ts \
-  ts-tests/utils/staking.ts \
-  runtime/src/check_nonce.rs \
-  Cargo.lock \
-  rust-toolchain.toml; do
-  classify pallets/subtensor/src/lib.rs "$path"
-  assert_value shield true
-  assert_value shield_12s false
-done
-
-# These two files hold the block time and consensus configuration among much
-# else, so their hunks decide. Without hunks they count as changed.
-pull_files=$(mktemp)
-for file in runtime/src/lib.rs common/src/lib.rs; do
-  classify "$file"
-  assert_value shield_12s true
-  while IFS=$'\t' read -r expected patch; do
-    jq -n --arg file "$file" --arg patch "$patch" \
-      '[{filename: "README.md", patch: "+slot"}, {filename: $file} + if $patch == "" then {} else {patch: $patch} end]' > "$pull_files"
-    classify "$file"
-    assert_value shield_12s "$expected"
-  done <<< "true	
-true	@@ -801,3 +801,3 @@ impl pallet_aura::Config for Runtime {
-true	+    pub const MILLISECS_PER_BLOCK: u64 = 6000;
-false	@@ -230,3 +230,3 @@ pub const VERSION: RuntimeVersion = RuntimeVersion { +    spec_version: 602,"
-done
-rm -f "$pull_files"
-unset pull_files
-
 # Only this workflow may build the 2 s runtime, and only for the Shield jobs of
-# pull requests: pushes, the label and a missing classifier output select 12 s.
+# pull requests: pushes and the label select 12 s.
 two_second_users=$(git -C "$repo_root" grep -l 'two-second-blocks' -- ':!*.md' ':!*.mdx' | sort)
 if [[ "$two_second_users" != "$(printf '%s\n' \
   .github/scripts/test-classify-typescript-e2e-changes.sh \
@@ -268,14 +208,13 @@ if [[ "$two_second_users" != "$(printf '%s\n' \
   echo "$two_second_users" >&2
   exit 1
 fi
-grep -Fq "shield_suffix: \${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'shield-12s') && steps.filter.outputs.shield_12s == 'false' && '-2s' || '' }}" "$workflow"
-grep -Fq 'types: [labeled, unlabeled, synchronize, opened, reopened]' "$workflow"
+grep -Fq "shield_suffix: \${{ github.event_name == 'pull_request' && steps.labels.outputs.shield_12s == 'false' && '-2s' || '' }}" "$workflow"
+grep -Fq 'types: [opened, synchronize, reopened]' "$workflow"
 
 : > "$output"
 "$classifier" --all "$output"
 assert_value e2e true
 assert_value plain_release true
-assert_value shield_12s true
 while IFS= read -r selector; do
   assert_value "$selector" true
 done < <(jq -r '.suites[] | select(.owner == "pull_request") | .selector' "$suite_registry")
@@ -368,7 +307,7 @@ grep -Fq 'plain_release: ${{ steps.filter.outputs.plain_release }}' "$workflow"
 grep -Fq 'fast_build: ${{ steps.lanes.outputs.fast_build }}' "$workflow"
 grep -Fq 'release_build: ${{ steps.lanes.outputs.release_build }}' "$workflow"
 grep -Fxq '    name: Audit canonical unsharded EVM and staking' "$workflow"
-grep -Fxq '    name: Audit canonical unsharded Shield' "$workflow"
+grep -Fxq '    name: Audit canonical unsharded Shield and dev' "$workflow"
 grep -Fq 'EVM_SELECTED: ${{ needs.changes.outputs.evm }}' "$workflow"
 grep -Fq 'SHIELD_SELECTED: ${{ needs.changes.outputs.shield }}' "$workflow"
 # Hash-enabled lanes reuse the matching ordinary node instead of rebuilding it.
@@ -417,6 +356,28 @@ assert 'build-node-reusing-base.py --bundle build/runtime --node-features ""' in
 variants = set(re.findall(r'"(release-2s[a-z-]*)"', two_second_job))
 assert variants == {"release-2s", "release-2s-metadata-hash"}, variants
 assert "release|release-metadata-hash|release-2s|release-2s-metadata-hash)" in action
+# Main warms the 2 s Shield PAPI descriptors after uploading the 12 s wasm so
+# PRs hit the cache on their first push without delaying main's own E2E jobs.
+mh_job = re.search(r"^  build-release-metadata-hash:\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", workflow, re.M | re.S).group(1)
+upload_pos = mh_job.index("name: runtime-release-metadata-hash\n")
+warm_pos = mh_job.index("Build 2 s runtime wasm for PR Shield cache")
+assert warm_pos > upload_pos
+prod_code = "\n".join(line for line in mh_job[:warm_pos].splitlines() if not line.lstrip().startswith("#"))
+assert "continue-on-error:" not in prod_code, "production 12 s build steps must fail the job"
+warm_steps = re.findall(r"^      - name: ([^\n]+)\n(.*?)(?=^      - name: |\Z)", mh_job[warm_pos - 14:], re.M | re.S)
+assert [name for name, _ in warm_steps[:-1]] == [
+    "Build 2 s runtime wasm for PR Shield cache",
+    "Set up test dependencies for 2 s PAPI descriptors",
+    "Compute 2 s PAPI descriptor cache key",
+    "Check 2 s PAPI descriptor cache",
+    "Generate 2 s PAPI descriptors",
+    "Save 2 s PAPI descriptors",
+], [name for name, _ in warm_steps]
+for name, body in warm_steps[:-1]:
+    assert "continue-on-error: true" in body, f"warm-up step {name!r} must be best-effort"
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in body, name
+    assert "always()" not in body and "failure()" not in body, name
+assert "papi-descriptor-key.sh subtensor" in mh_job[warm_pos:]
 # The Shield jobs of pull requests may use them, the audits may not.
 suffix = "${{ needs.changes.outputs.shield_suffix }}"
 for name, job in workers:
@@ -425,6 +386,13 @@ for name, job in workers:
     assert (expected in job) if expected else ("shield_suffix" not in job), name
 for artifact in ("node-subtensor-release", "node-subtensor-fast", "runtime-release-metadata-hash", "runtime-fast-metadata-hash", "bittensor-ts"):
     assert f"          name: {artifact}\n" in workflow, f"missing artifact {artifact!r}"
+assert "dev|dev_*) spec=specs/dev-chain-spec.json ;;" in action
+for name in ("run-release-e2e-tests", "run-release-metadata-hash-tests"):
+    release_job = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", workflow, re.M | re.S).group(1)
+    assert "startsWith(matrix.test, 'dev_')" in release_job, name
+audit_release_job = re.search(r"^  sharding-audit-release:\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", workflow, re.M | re.S).group(1)
+assert "          - test: zombienet_shield\n" in audit_release_job
+assert "          - test: dev\n" in audit_release_job
 assert "uses: ./.github/actions/typescript-e2e-dependencies" in action
 assert "ts-tests/node_modules/.bin" in dependencies
 # A dependency tree may only be reused for exactly the files it came from.

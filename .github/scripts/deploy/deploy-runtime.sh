@@ -28,9 +28,16 @@ for ((attempt = 1; attempt <= attempts; attempt++)); do
   PYTHONUNBUFFERED=1 timeout --kill-after=10 300 "$python" deploy-wasm-pq.py "$@" "$ws" "$wasm" || status=$?
   [ "$status" -eq 0 ] || echo "::warning::attempt $attempt of $attempts: the deploy script ended with status $status (124: cut off after five minutes); the chain decides."
 
-  # Only the deploy script gets the key.
-  if env -u DEPLOY_SEED ../await-chain-runtime.sh "$https" "$spec" "$wasm"; then
-    exit 0
+  # Only the deploy script gets the key. On non-final attempts, fail early after
+  # RETRY_BEST_WAIT_SECONDS (default 60 s) if even the best block still does not
+  # run this wasm, while keeping the full WAIT_SECONDS when already included.
+  best_deadline=()
+  if [ "$attempt" -lt "$attempts" ]; then
+    best_deadline=(BEST_DEADLINE_SECONDS="${RETRY_BEST_WAIT_SECONDS:-60}")
   fi
+  wait_status=0
+  env -u DEPLOY_SEED "${best_deadline[@]}" ../await-chain-runtime.sh "$https" "$spec" "$wasm" || wait_status=$?
+  [ "$wait_status" -eq 0 ] && exit 0
+  [ "$wait_status" -eq 3 ] && exit 3
 done
 exit 1
