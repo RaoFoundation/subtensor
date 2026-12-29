@@ -707,6 +707,31 @@ pub mod pallet {
         Recycle,
     }
 
+    /// Daily cap on a subnet's TAO emission: `first_bps` of the first `first_tranche` of its
+    /// pool reserve plus `rest_bps` of the reserve above it. Off while both rates are 0.
+    #[freeze_struct("2b6a58565b5495e1")]
+    #[derive(
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        Default,
+        TypeInfo,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        Debug,
+        MaxEncodedLen,
+    )]
+    pub struct EmissionReserveCapParams {
+        /// Pool reserve in rao TAO that is paid at `first_bps`.
+        pub first_tranche: u64,
+        /// Basis points per day of the reserve up to `first_tranche`.
+        pub first_bps: u16,
+        /// Basis points per day of the reserve above `first_tranche`.
+        pub rest_bps: u16,
+    }
+
     /// Selects the subnet's epoch reward algorithm.
     #[derive(
         Encode,
@@ -2758,11 +2783,10 @@ pub mod pallet {
     #[pallet::storage]
     pub type FlowPriceLiquidityK<T: Config> = StorageValue<_, u64, ValueQuery>;
 
-    /// Most TAO a subnet may receive as emission per day, in basis points of its matured
-    /// pool reserve `SubnetTAO - min(U, SubnetTAO)` (0 = no cap). Emission above the cap
-    /// goes to the subnets below theirs.
+    /// Most TAO a subnet may receive as emission per day, as two rates on its pool reserve
+    /// (both rates 0 = no cap). Emission above the cap goes to the subnets below theirs.
     #[pallet::storage]
-    pub type EmissionReserveCapBps<T: Config> = StorageValue<_, u16, ValueQuery>;
+    pub type EmissionReserveCap<T: Config> = StorageValue<_, EmissionReserveCapParams, ValueQuery>;
 
     /// Price-only pending initial pool funding recorded at subnet registration:
     /// `(amount_rao, (decay_clock, maturity_clock))`. Never enters CreditedFlow.

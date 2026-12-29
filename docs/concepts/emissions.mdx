@@ -104,13 +104,14 @@ rounds to zero, the runtime restores the ungated price shares so emission is
 not stranded. See
 [`get_shares`](/code/pallets/subtensor/src/coinbase/subnet_emissions.rs).
 
-Root can also cap how fast a subnet is paid (`EmissionReserveCapBps`, default 0 =
-off). A subnet then receives at most that many basis points of its matured pool
-reserve per day: the TAO in its pool, less stake and registration funding that
-arrived too recently to count. Emission above the cap goes to subnets below theirs:
+Root can also cap how fast a subnet is paid (`EmissionReserveCap`, off by default).
+A subnet then receives at most `first_bps` of the first `first_tranche` TAO in its
+pool plus `rest_bps` of the rest, per day. Emission above the cap goes to subnets
+below theirs:
 
 ```
-daily_emission_i ≤ cap_bps / 10,000 × (pool_tao_i − unmatured_tao_i)
+daily_emission_i ≤ first_bps / 10,000 × min(pool_tao_i, first_tranche)
+                 + rest_bps / 10,000 × max(pool_tao_i − first_tranche, 0)
 ```
 
 An emission-disabled subnet receives no TAO-side share; its share is

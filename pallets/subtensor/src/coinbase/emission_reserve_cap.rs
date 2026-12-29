@@ -6,20 +6,20 @@
 //! subnet from an honest one with the same price and depth, and it does not bound what
 //! a large enough deposit earns.
 //!
-//! The cap bounds the *rate* instead. Per day, a subnet receives at most
-//! [`EmissionReserveCapBps`] basis points of its matured pool reserve
-//! `SubnetTAO - min(U, SubnetTAO)`, where `U` is the same unmatured liquid stake and
-//! initial funding Stage 1 discounts. Emission above the cap goes to the subnets below
-//! theirs, in proportion to their own emission. A pool therefore needs at least
-//! `10_000 / bps` days to receive its own matured reserve in emission, whatever its price.
+//! The cap bounds the *rate* instead. Per day, a subnet receives at most `first_bps` of
+//! the first `first_tranche` TAO in its pool plus `rest_bps` of the reserve above it
+//! ([`EmissionReserveCapParams`]). Emission above the cap goes to the subnets below
+//! theirs, in proportion to their own emission. The higher first rate lets a small pool
+//! grow from ordinary demand; since it covers a fixed amount of TAO, a larger deposit
+//! earns only the lower rate on everything it adds.
 //!
-//! `0` (the default) disables the cap and leaves emissions untouched.
+//! With both rates `0` (the default) the cap is off and emissions are untouched.
 
 use super::*;
 use crate::staking::lending::BLOCKS_PER_YEAR;
 use alloc::collections::BTreeMap;
 use safe_math::FixedExt;
-use substrate_fixed::types::{U64F64, U96F32};
+use substrate_fixed::types::U96F32;
 
 /// Blocks per day at the 365-day [`BLOCKS_PER_YEAR`].
 pub(crate) const BLOCKS_PER_DAY: u128 = BLOCKS_PER_YEAR / 365;
@@ -29,33 +29,41 @@ impl<T: Config> Pallet<T> {
     /// the subnets below theirs. The total never grows; it shrinks only when every
     /// emitting subnet is capped, and the caller recycles or burns that remainder.
     pub(crate) fn apply_emission_reserve_cap(emissions: &mut BTreeMap<NetUid, U96F32>) {
-        let bps = EmissionReserveCapBps::<T>::get();
-        if bps == 0 {
+        let params = EmissionReserveCap::<T>::get();
+        if params.is_off() {
             return;
         }
-        let now = Self::flow_clocks();
         let caps = emissions
             .keys()
             .map(|&netuid| {
-                let reserve = U64F64::saturating_from_num(SubnetTAO::<T>::get(netuid).to_u64());
-                let unmatured = Self::unmatured_liquid_at(netuid, now)
-                    .saturating_add(Self::pending_initial_funding_at(netuid, now));
-                (netuid, block_cap(reserve.saturating_sub(unmatured), bps))
+                let reserve = SubnetTAO::<T>::get(netuid).to_u64();
+                (netuid, params.block_cap(reserve))
             })
             .collect::<BTreeMap<NetUid, U96F32>>();
         cap_and_redistribute(emissions, &caps);
     }
 }
 
-/// `matured_reserve * bps / 10_000` per day, spread over [`BLOCKS_PER_DAY`] blocks.
-fn block_cap(matured_reserve: U64F64, bps: u16) -> U96F32 {
-    let per_day = U96F32::saturating_from_num(matured_reserve)
-        .saturating_mul(U96F32::saturating_from_num(bps));
-    let zero = U96F32::saturating_from_num(0);
-    per_day.safe_div_or(
-        U96F32::saturating_from_num(BLOCKS_PER_DAY.saturating_mul(10_000)),
-        zero,
-    )
+impl EmissionReserveCapParams {
+    /// Whether no cap applies.
+    pub fn is_off(&self) -> bool {
+        self.first_bps == 0 && self.rest_bps == 0
+    }
+
+    /// The most a pool holding `reserve` rao may receive in one block: the daily cap spread
+    /// over [`BLOCKS_PER_DAY`] blocks.
+    pub(crate) fn block_cap(&self, reserve: u64) -> U96F32 {
+        let first = reserve.min(self.first_tranche);
+        let rest = reserve.saturating_sub(first);
+        // `u64 * u16` twice fits `u128` with room to spare.
+        let per_day = u128::from(first)
+            .saturating_mul(self.first_bps.into())
+            .saturating_add(u128::from(rest).saturating_mul(self.rest_bps.into()));
+        U96F32::saturating_from_num(per_day).safe_div_or(
+            U96F32::saturating_from_num(BLOCKS_PER_DAY.saturating_mul(10_000)),
+            U96F32::saturating_from_num(0),
+        )
+    }
 }
 
 /// Water-fills `emissions` under `caps`: a subnet over its cap gets exactly the cap, and

@@ -6571,26 +6571,43 @@ fn sudo_set_flow_price_liquidity_k() {
 }
 
 #[test]
-fn sudo_set_emission_reserve_cap_bps() {
+fn sudo_set_emission_reserve_cap() {
+    use pallet_subtensor::{EmissionReserveCap, EmissionReserveCapParams};
     new_test_ext().execute_with(|| {
         System::set_block_number(100);
-        assert_eq!(pallet_subtensor::EmissionReserveCapBps::<Test>::get(), 0);
+        assert!(EmissionReserveCap::<Test>::get().is_off());
         for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
             assert_noop!(
-                AdminUtils::sudo_set_emission_reserve_cap_bps(origin, 100),
+                AdminUtils::sudo_set_emission_reserve_cap(origin, 300, 200, 50),
                 DispatchError::BadOrigin
             );
         }
-        for bps in [0u16, u16::MAX, 100] {
-            assert_ok!(AdminUtils::sudo_set_emission_reserve_cap_bps(
+        // A deeper pool must not be paid at a higher rate than a shallow one.
+        assert_noop!(
+            AdminUtils::sudo_set_emission_reserve_cap(RuntimeOrigin::root(), 300, 50, 51),
+            Error::<Test>::InvalidValue
+        );
+        for (first_tranche, first_bps, rest_bps) in [
+            (u64::MAX, u16::MAX, u16::MAX),
+            (0, 0, 0),
+            (300_000_000_000, 200, 50),
+        ] {
+            assert_ok!(AdminUtils::sudo_set_emission_reserve_cap(
                 RuntimeOrigin::root(),
-                bps
+                first_tranche,
+                first_bps,
+                rest_bps
             ));
-            assert_eq!(pallet_subtensor::EmissionReserveCapBps::<Test>::get(), bps);
+            let params = EmissionReserveCapParams {
+                first_tranche,
+                first_bps,
+                rest_bps,
+            };
+            assert_eq!(EmissionReserveCap::<Test>::get(), params);
+            System::assert_last_event(RuntimeEvent::AdminUtils(
+                crate::Event::EmissionReserveCapSet { params },
+            ));
         }
-        System::assert_last_event(RuntimeEvent::AdminUtils(
-            crate::Event::EmissionReserveCapBpsSet { bps: 100 },
-        ));
     });
 }
 

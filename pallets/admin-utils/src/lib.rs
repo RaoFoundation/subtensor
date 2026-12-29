@@ -721,9 +721,9 @@ pub mod pallet {
             value: u64,
         },
         /// Changed the daily cap on subnet TAO emission.
-        EmissionReserveCapBpsSet {
-            /// Cap in basis points of a subnet's matured pool reserve per day (0 disables it).
-            bps: u16,
+        EmissionReserveCapSet {
+            /// The new cap; both rates 0 turn it off.
+            params: pallet_subtensor::EmissionReserveCapParams,
         },
     }
 
@@ -3172,14 +3172,26 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Set the most TAO a subnet may receive as emission per day, in basis points of its
-        /// matured pool reserve (0 disables the cap).
+        /// Set the most TAO a subnet may receive as emission per day: `first_bps` of the first
+        /// `first_tranche` rao of its pool reserve plus `rest_bps` of the reserve above it.
+        /// Both rates 0 turn the cap off; `first_bps` cannot be below `rest_bps`.
         #[pallet::call_index(165)]
-        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_emission_reserve_cap_bps())]
-        pub fn sudo_set_emission_reserve_cap_bps(origin: OriginFor<T>, bps: u16) -> DispatchResult {
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_emission_reserve_cap())]
+        pub fn sudo_set_emission_reserve_cap(
+            origin: OriginFor<T>,
+            first_tranche: u64,
+            first_bps: u16,
+            rest_bps: u16,
+        ) -> DispatchResult {
             ensure_root(origin)?;
-            pallet_subtensor::EmissionReserveCapBps::<T>::put(bps);
-            Self::deposit_event(Event::EmissionReserveCapBpsSet { bps });
+            ensure!(first_bps >= rest_bps, Error::<T>::InvalidValue);
+            let params = pallet_subtensor::EmissionReserveCapParams {
+                first_tranche,
+                first_bps,
+                rest_bps,
+            };
+            pallet_subtensor::EmissionReserveCap::<T>::put(params);
+            Self::deposit_event(Event::EmissionReserveCapSet { params });
             Ok(())
         }
 

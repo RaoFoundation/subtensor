@@ -8,12 +8,18 @@ use crate::coinbase::emission_reserve_cap::{BLOCKS_PER_DAY, cap_and_redistribute
 use crate::*;
 use alloc::collections::BTreeMap;
 use sp_core::U256;
-use substrate_fixed::types::{I96F32, U96F32};
+use substrate_fixed::types::{I96F32, U64F64, U96F32};
 use subtensor_runtime_common::{NetUid, Token};
 
 const TAO: u64 = gamma::TAO;
 /// Half a TAO per block, as on mainnet.
 const BLOCK_EMISSION: u64 = TAO / 2;
+/// 2 % a day of the first 300 TAO in the pool, 0.5 % of the rest.
+const CAP: EmissionReserveCapParams = EmissionReserveCapParams {
+    first_tranche: 300 * TAO,
+    first_bps: 200,
+    rest_bps: 50,
+};
 
 /// Subnets 11.. with the given `(moving price, reserve in TAO)`; price gate off so a
 /// subnet's uncapped share is its price share.
@@ -45,9 +51,10 @@ fn total(emissions: &BTreeMap<NetUid, U96F32>) -> U96F32 {
     emissions.values().fold(U96F32::from_num(0), |s, &e| s + e)
 }
 
-/// Per-block cap in rao for a matured reserve of `reserve` TAO.
-fn cap(reserve: f64, bps: u16) -> f64 {
-    reserve * TAO as f64 * f64::from(bps) / 10_000.0 / BLOCKS_PER_DAY as f64
+/// Per-block [`CAP`] in rao for a pool reserve of `reserve` TAO.
+fn cap(reserve: f64) -> f64 {
+    let per_day = reserve.min(300.0) * 0.02 + (reserve - 300.0).max(0.0) * 0.005;
+    per_day * TAO as f64 / BLOCKS_PER_DAY as f64
 }
 
 fn close(a: U96F32, b: f64) {
@@ -61,30 +68,71 @@ fn blocks_per_day_is_a_twelve_second_day() {
 }
 
 #[test]
-fn zero_bps_leaves_emissions_bit_for_bit() {
+fn zero_rates_leave_emissions_bit_for_bit() {
     new_test_ext(1).execute_with(|| {
         let nets = subnets(&[(0.02, 350), (0.12, 190_000), (0.01, 0)]);
-        assert_eq!(EmissionReserveCapBps::<Test>::get(), 0);
+        assert!(EmissionReserveCap::<Test>::get().is_off());
         let before = emit(&nets);
+        // A tranche without rates is still off.
+        EmissionReserveCap::<Test>::put(EmissionReserveCapParams {
+            first_tranche: 300 * TAO,
+            ..Default::default()
+        });
+        assert_eq!(emit(&nets), before);
         // A cap no subnet reaches changes nothing either.
         SubnetTAO::<Test>::insert(nets[2], TaoBalance::from(1_000_000 * TAO));
         SubnetTAO::<Test>::insert(nets[0], TaoBalance::from(1_000_000 * TAO));
-        EmissionReserveCapBps::<Test>::put(u16::MAX);
+        EmissionReserveCap::<Test>::put(EmissionReserveCapParams {
+            first_tranche: 0,
+            first_bps: u16::MAX,
+            rest_bps: u16::MAX,
+        });
         assert_eq!(emit(&nets), before);
     });
+}
+
+#[test]
+fn cap_pays_the_first_tranche_at_the_higher_rate() {
+    // 300 TAO at 2 % is 6 TAO a day; every further 1,000 TAO adds 5.
+    for (reserve, per_day) in [
+        (0, 0.0),
+        (150, 3.0),
+        (300, 6.0),
+        (1_300, 11.0),
+        (10_300, 56.0),
+    ] {
+        let block = CAP.block_cap(reserve * TAO);
+        close(block, per_day * TAO as f64 / BLOCKS_PER_DAY as f64);
+    }
+    // Never decreasing in the reserve, never overflowing.
+    let max = EmissionReserveCapParams {
+        first_tranche: u64::MAX / 2,
+        first_bps: u16::MAX,
+        rest_bps: u16::MAX,
+    };
+    let mut last = U96F32::from_num(0);
+    for shift in 0..64 {
+        let cap = max.block_cap(u64::MAX >> (63 - shift));
+        assert!(cap >= last);
+        last = cap;
+    }
+    close(
+        last / U96F32::from_num(1_000_000_000u64),
+        u64::MAX as f64 * 6.5535 / BLOCKS_PER_DAY as f64 / 1e9,
+    );
 }
 
 #[test]
 fn high_price_in_a_shallow_pool_is_capped_and_the_rest_redistributed() {
     new_test_ext(1).execute_with(|| {
         // The thin pool would take a third of all emission on price alone.
-        let nets = subnets(&[(0.1, 400), (0.15, 400_000), (0.05, 200_000)]);
+        let nets = subnets(&[(0.1, 400), (0.15, 4_000_000), (0.05, 2_000_000)]);
         let uncapped = emit(&nets);
-        EmissionReserveCapBps::<Test>::put(100);
+        EmissionReserveCap::<Test>::put(CAP);
         let capped = emit(&nets);
 
-        close(capped[&nets[0]], cap(400.0, 100));
-        assert!(uncapped[&nets[0]] > capped[&nets[0]] * U96F32::from_num(100));
+        close(capped[&nets[0]], cap(400.0));
+        assert!(uncapped[&nets[0]] > capped[&nets[0]] * U96F32::from_num(50));
         // Nothing is lost, and the other two keep their 3:1 ratio.
         let total = total(&capped);
         assert!(total <= U96F32::from_num(BLOCK_EMISSION));
@@ -114,10 +162,10 @@ fn redistribution_cannot_push_a_subnet_over_its_own_cap() {
 fn emission_no_subnet_can_take_is_left_over() {
     new_test_ext(1).execute_with(|| {
         let nets = subnets(&[(0.1, 400), (0.2, 100)]);
-        EmissionReserveCapBps::<Test>::put(100);
+        EmissionReserveCap::<Test>::put(CAP);
         let capped = emit(&nets);
-        close(capped[&nets[0]], cap(400.0, 100));
-        close(capped[&nets[1]], cap(100.0, 100));
+        close(capped[&nets[0]], cap(400.0));
+        close(capped[&nets[1]], cap(100.0));
     });
 }
 
@@ -143,14 +191,11 @@ fn coinbase_injects_the_cap_and_burns_what_no_subnet_can_take() {
             "{pool} {burned}"
         );
 
-        EmissionReserveCapBps::<Test>::put(100);
-        // Registration funded the pool in this block, so none of that TAO counts yet.
-        let funding = SubnetInitialFunding::<Test>::get(net).unwrap().0;
-        assert!(funding > 0);
-        let matured = SubnetTAO::<Test>::get(net).to_u64() - funding;
+        EmissionReserveCap::<Test>::put(CAP);
+        let reserve = SubnetTAO::<Test>::get(net).to_u64();
         let (pool, burned) = run();
         assert!(
-            (pool as f64 - cap(matured as f64 / TAO as f64, 100)).abs() <= 2.0,
+            (pool as f64 - cap(reserve as f64 / TAO as f64)).abs() <= 2.0,
             "{pool}"
         );
         assert!(
@@ -161,34 +206,39 @@ fn coinbase_injects_the_cap_and_burns_what_no_subnet_can_take() {
 }
 
 #[test]
-fn fresh_stake_and_initial_funding_do_not_raise_the_cap() {
+fn a_flash_buy_earns_only_the_lower_rate_on_what_it_adds() {
     new_test_ext(1).execute_with(|| {
+        FlowPriceMaturityLambda::<Test>::put(U64F64::from_num(1));
         let nets = subnets(&[(0.1, 400), (0.2, 1_000_000)]);
-        EmissionReserveCapBps::<Test>::put(100);
-        let before = emit(&nets)[&nets[0]];
+        EmissionReserveCap::<Test>::put(CAP);
+        close(emit(&nets)[&nets[0]], cap(400.0));
 
-        // A flash buy raises the reserve and the unmatured stake by the same amount.
+        // 5,000 TAO bought in one block raise the cap by 0.5 % of 5,000 TAO a day.
         SubnetTAO::<Test>::insert(nets[0], TaoBalance::from(5_400 * TAO));
         SubtensorModule::flow_buy(nets[0], (5_000 * TAO).into());
-        assert_eq!(emit(&nets)[&nets[0]], before);
-
-        // It counts once it has stayed.
-        System::set_block_number(1 + 60 * 216_000);
-        close(emit(&nets)[&nets[0]], cap(5_400.0, 100));
-
-        // The registration deposit in a new pool counts the same way.
-        let fresh = NetUid::from(20);
-        NetworksAdded::<Test>::insert(fresh, true);
-        SubnetMechanism::<Test>::insert(fresh, 1);
-        SubnetMovingPrice::<Test>::insert(fresh, I96F32::from_num(0.1));
-        SubnetTAO::<Test>::insert(fresh, TaoBalance::from(150 * TAO));
-        SubtensorModule::record_initial_pool_funding(fresh, (150 * TAO).into());
-        assert_eq!(emit(&[nets[1], fresh])[&fresh], U96F32::from_num(0));
+        let after = emit(&nets)[&nets[0]];
+        close(after, cap(5_400.0));
+        close(
+            after - U96F32::from_num(cap(400.0)),
+            25.0 * TAO as f64 / BLOCKS_PER_DAY as f64,
+        );
     });
 }
 
 #[test]
-fn splitting_a_deposit_across_subnets_does_not_raise_its_cap() {
+fn a_new_pool_is_paid_on_its_registration_funding() {
+    new_test_ext(1).execute_with(|| {
+        // The registration deposit is unmatured, which lowers the subnet's share in Stage 1.
+        // The cap itself counts the whole reserve, so a new subnet is not held at zero.
+        let nets = subnets(&[(0.1, 150), (0.2, 1_000_000)]);
+        SubtensorModule::record_initial_pool_funding(nets[0], (150 * TAO).into());
+        EmissionReserveCap::<Test>::put(CAP);
+        close(emit(&nets)[&nets[0]], cap(150.0));
+    });
+}
+
+#[test]
+fn splitting_a_deposit_gains_at_most_the_first_tranche_per_subnet() {
     new_test_ext(1).execute_with(|| {
         let nets = subnets(&[
             (0.1, 900),
@@ -197,12 +247,15 @@ fn splitting_a_deposit_across_subnets_does_not_raise_its_cap() {
             (0.1, 300),
             (0.6, 500_000),
         ]);
-        EmissionReserveCapBps::<Test>::put(100);
+        EmissionReserveCap::<Test>::put(CAP);
         let emissions = emit(&nets);
         let split = nets[1..4]
             .iter()
             .fold(0.0, |s, n| s + emissions[n].to_num::<f64>());
-        assert!((emissions[&nets[0]].to_num::<f64>() - split).abs() < 1.0);
+        // Two more subnets, each paid 1.5 % a day more on 300 TAO.
+        let premium = 2.0 * 0.015 * 300.0 * TAO as f64 / BLOCKS_PER_DAY as f64;
+        let gain = split - emissions[&nets[0]].to_num::<f64>();
+        assert!((gain - premium).abs() < 2.0, "{gain} != {premium}");
     });
 }
 
@@ -211,10 +264,10 @@ fn disabled_subnets_stay_at_zero() {
     new_test_ext(1).execute_with(|| {
         let nets = subnets(&[(0.1, 400), (0.2, 200_000), (0.3, 300_000)]);
         SubnetEmissionEnabled::<Test>::insert(nets[2], false);
-        EmissionReserveCapBps::<Test>::put(100);
+        EmissionReserveCap::<Test>::put(CAP);
         let capped = emit(&nets);
         assert_eq!(capped[&nets[2]], U96F32::from_num(0));
-        close(capped[&nets[0]], cap(400.0, 100));
+        close(capped[&nets[0]], cap(400.0));
     });
 }
 
@@ -263,8 +316,8 @@ fn weight_charges_the_cap_reads() {
         let db = frame_support::weights::constants::RocksDbWeight::get();
         TotalNetworks::<Test>::put(128);
         let off = SubtensorModule::flow_gate_weight();
-        EmissionReserveCapBps::<Test>::put(100);
+        EmissionReserveCap::<Test>::put(CAP);
         let on = SubtensorModule::flow_gate_weight();
-        assert!(on.all_gte(off.saturating_add(db.reads(3 * 128))));
+        assert!(on.all_gte(off.saturating_add(db.reads(128))));
     });
 }

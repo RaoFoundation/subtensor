@@ -1270,10 +1270,17 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn sudo_set_emission_reserve_cap_bps() {
+    fn sudo_set_emission_reserve_cap() {
         #[extrinsic_call]
-        _(RawOrigin::Root, 100u16);
-        assert_eq!(pallet_subtensor::EmissionReserveCapBps::<T>::get(), 100u16);
+        _(RawOrigin::Root, 300_000_000_000u64, 200u16, 50u16);
+        assert_eq!(
+            pallet_subtensor::EmissionReserveCap::<T>::get(),
+            pallet_subtensor::EmissionReserveCapParams {
+                first_tranche: 300_000_000_000,
+                first_bps: 200,
+                rest_bps: 50,
+            }
+        );
     }
 
     #[benchmark]
