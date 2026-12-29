@@ -61,6 +61,7 @@ std = [
 	"sp-runtime/std",
 	"subtensor-runtime-common/std",
 	"subtensor-hashed/std",
+	"sp-keystore/std"
 ]
 runtime-benchmarks = [
 	"libsecp256k1/hmac",

@@ -1793,7 +1793,7 @@ function ModeFields(props: {
             {account ? short(account) : '0x…'} {'}'}, minOut)
           </code>{' '}
           on Bittensor, for example in Polkadot.js.
-          
+
         </p>
       </>
     );
