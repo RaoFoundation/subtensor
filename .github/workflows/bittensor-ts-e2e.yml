@@ -1025,9 +1025,13 @@ jobs:
       # shorter block-time constants than the 12 s production runtime. Warm the
       # 2 s compiler cache and PAPI descriptors here on main pushes, after the
       # 12 s artifact is uploaded, so pull requests hit them on their first push
-      # without adding a runner or delaying any job on main.
+      # without adding a runner or delaying any job on main. Every warm-up step
+      # is best-effort (`continue-on-error: true`) so a warm-up failure can
+      # never fail the workflow or block a release on main.
       - name: Build 2 s runtime wasm for PR Shield cache
+        id: build-2s-wasm
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
         env:
           WASM_BUILD_FAST_COMPRESSION: "1"
         run: |
@@ -1036,19 +1040,23 @@ jobs:
             -- cargo build --profile release --features two-second-blocks,metadata-hash -p node-subtensor
 
       - name: Set up test dependencies for 2 s PAPI descriptors
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: deps-2s
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.build-2s-wasm.outcome == 'success'
+        continue-on-error: true
         uses: ./.github/actions/typescript-e2e-dependencies
 
       - name: Compute 2 s PAPI descriptor cache key
         id: papi-key-2s
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deps-2s.outcome == 'success'
+        continue-on-error: true
         run: |
           key=$(.github/actions/run-typescript-e2e/papi-descriptor-key.sh subtensor "$RUNNER_TEMP/runtime-2s.wasm")
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
       - name: Check 2 s PAPI descriptor cache
         id: papi-cache-2s
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.papi-key-2s.outcome == 'success'
+        continue-on-error: true
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1058,7 +1066,9 @@ jobs:
           lookup-only: true
 
       - name: Generate 2 s PAPI descriptors
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.papi-cache-2s.outputs.cache-hit != 'true'
+        id: papi-gen-2s
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.papi-cache-2s.outcome == 'success' && steps.papi-cache-2s.outputs.cache-hit != 'true'
+        continue-on-error: true
         working-directory: ts-tests
         run: |
           set -euo pipefail
@@ -1068,13 +1078,24 @@ jobs:
           test -e node_modules/@polkadot-api/descriptors
 
       - name: Save 2 s PAPI descriptors
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.papi-cache-2s.outputs.cache-hit != 'true'
+        id: papi-save-2s
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.papi-gen-2s.outcome == 'success'
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ts-tests/.papi
             ts-tests/node_modules/@polkadot-api/descriptors
           key: ${{ steps.papi-key-2s.outputs.key }}
+
+      - name: Warn if 2 s cache warm-up failed
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          (steps.build-2s-wasm.outcome == 'failure' || steps.deps-2s.outcome == 'failure' ||
+           steps.papi-key-2s.outcome == 'failure' || steps.papi-cache-2s.outcome == 'failure' ||
+           steps.papi-gen-2s.outcome == 'failure' || steps.papi-save-2s.outcome == 'failure')
+        run: |
+          echo "::warning title=PR Shield 2 s cache warm-up::Warm-up failed; main release is unaffected and pull requests will regenerate descriptors on a cache miss."
 
   # The production runtime with 2 s blocks, only for the Shield jobs of pull
   # requests; it never leaves this workflow. The plain variant is needed only

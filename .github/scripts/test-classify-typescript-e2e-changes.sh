@@ -362,8 +362,22 @@ mh_job = re.search(r"^  build-release-metadata-hash:\n(.*?)(?=^  [a-z][a-z0-9-]*
 upload_pos = mh_job.index("name: runtime-release-metadata-hash\n")
 warm_pos = mh_job.index("Build 2 s runtime wasm for PR Shield cache")
 assert warm_pos > upload_pos
+prod_code = "\n".join(line for line in mh_job[:warm_pos].splitlines() if not line.lstrip().startswith("#"))
+assert "continue-on-error:" not in prod_code, "production 12 s build steps must fail the job"
+warm_steps = re.findall(r"^      - name: ([^\n]+)\n(.*?)(?=^      - name: |\Z)", mh_job[warm_pos - 14:], re.M | re.S)
+assert [name for name, _ in warm_steps[:-1]] == [
+    "Build 2 s runtime wasm for PR Shield cache",
+    "Set up test dependencies for 2 s PAPI descriptors",
+    "Compute 2 s PAPI descriptor cache key",
+    "Check 2 s PAPI descriptor cache",
+    "Generate 2 s PAPI descriptors",
+    "Save 2 s PAPI descriptors",
+], [name for name, _ in warm_steps]
+for name, body in warm_steps[:-1]:
+    assert "continue-on-error: true" in body, f"warm-up step {name!r} must be best-effort"
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in body, name
+    assert "always()" not in body and "failure()" not in body, name
 assert "papi-descriptor-key.sh subtensor" in mh_job[warm_pos:]
-assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in mh_job[warm_pos:]
 # The Shield jobs of pull requests may use them, the audits may not.
 suffix = "${{ needs.changes.outputs.shield_suffix }}"
 for name, job in workers:
