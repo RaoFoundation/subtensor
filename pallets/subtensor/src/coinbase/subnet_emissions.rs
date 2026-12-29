@@ -793,7 +793,7 @@ impl<T: Config> Pallet<T> {
                 .iter()
                 .filter(|share| **share > zero)
                 .nth(usize::from(rank).saturating_sub(1))
-                .or_else(|| sorted.iter().filter(|share| **share > zero).next_back())
+                .or_else(|| sorted.iter().rfind(|share| **share > zero))
                 .copied()
                 .unwrap_or(zero)
         } else {

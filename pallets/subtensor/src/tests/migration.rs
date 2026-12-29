@@ -3256,6 +3256,7 @@ fn test_migrate_network_lock_cost_2500_sets_price_and_decay() {
         // ── decay check (1 block later) ─────────────────────────────────────
         // Expected: cost = max(min_lock, 2*L - floor(L / eff_interval) * delta_blocks)
         let eff_interval = Pallet::<Test>::get_lock_reduction_interval();
+        #[allow(clippy::manual_checked_ops)]
         let per_block_decrement: u64 = if eff_interval == 0 {
             0
         } else {

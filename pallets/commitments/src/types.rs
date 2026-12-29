@@ -392,6 +392,7 @@ impl TypeInfo for Data {
     }
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for Data {
     fn default() -> Self {
         Self::None

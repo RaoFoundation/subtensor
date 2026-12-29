@@ -1000,6 +1000,7 @@ impl<T: Config> Pallet<T> {
         let mut root_alpha_dividends: BTreeMap<T::AccountId, U96F32> = BTreeMap::new();
         let mut unallocated_alpha = pending_validator_alpha;
         let mut unallocated_root = pending_root_alpha;
+        #[allow(clippy::chunks_exact_to_as_chunks)]
         for ((hotkey, _), (alpha_rao, root_pair)) in units
             .into_iter()
             .zip(alpha_payouts.into_iter().zip(root_payouts.chunks_exact(2)))

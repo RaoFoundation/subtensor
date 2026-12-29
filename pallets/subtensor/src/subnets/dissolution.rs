@@ -75,6 +75,7 @@ pub enum DissolveCleanupPhase {
     NetworkAlphaAssetCounters,
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for DissolveCleanupPhase {
     fn default() -> Self {
         Self::SubnetBasketHoldingsToRoot
@@ -796,7 +797,7 @@ impl<T: Config> Pallet<T> {
             // let phase = status.phase.clone();
             log::debug!(
                 "dissolved_networks phase: {:?} for netuid: {:?}",
-                &status.phase,
+                status.phase,
                 netuid
             );
 

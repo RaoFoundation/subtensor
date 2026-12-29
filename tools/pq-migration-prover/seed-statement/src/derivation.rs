@@ -81,6 +81,7 @@ impl LedgerXprv {
             self.kl[byte] = sum as u8;
             carry = sum >> 8;
         }
+        #[allow(clippy::needless_range_loop)]
         for byte in 28..32 {
             let sum = u16::from(self.kl[byte]) + carry;
             self.kl[byte] = sum as u8;

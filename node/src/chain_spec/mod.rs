@@ -133,6 +133,7 @@ pub fn pq_authority_keys_from_seed(
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     #[test]
     fn ml_development_keys_are_distinct_and_scheme_tagged() {

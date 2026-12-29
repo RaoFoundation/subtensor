@@ -187,7 +187,7 @@ fn bip44_path(account: u32, index: u32) -> [u8; 20] {
         HARDENED | index,
     ];
     let mut out = [0u8; 20];
-    for (slot, element) in out.chunks_exact_mut(4).zip(elements) {
+    for (slot, element) in out.as_chunks_mut::<4>().0.iter_mut().zip(elements) {
         slot.copy_from_slice(&element.to_le_bytes());
     }
     out

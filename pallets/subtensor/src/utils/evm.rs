@@ -273,6 +273,7 @@ impl<T: Config> Pallet<T> {
         let mut ret_val = AssociatedUidsByEvmAddress::<T>::get(netuid, evm_key)
             .into_iter()
             .collect::<Vec<(u16, u64)>>();
+        #[allow(clippy::unnecessary_sort_by)]
         ret_val.sort_by(|(_, block1), (_, block2)| block1.cmp(block2));
         ret_val.truncate(limit as usize);
         ret_val

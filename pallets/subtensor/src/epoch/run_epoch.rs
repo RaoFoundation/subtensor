@@ -187,6 +187,7 @@ impl<T: Config> Pallet<T> {
     /// Calculates reward consensus and returns the emissions for uids/hotkeys in a given `netuid`.
     /// (Dense version used only for testing purposes.)
     #[allow(clippy::indexing_slicing)]
+    #[allow(clippy::useless_borrows_in_formatting)]
     pub fn epoch_dense_mechanism(
         netuid: NetUid,
         mecid: MechId,
@@ -670,6 +671,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The no-validator fallback may redirect local rewards, but never root rewards.
+    #[allow(clippy::useless_borrows_in_formatting)]
     pub(crate) fn epoch_mechanism_with_budgets(
         netuid: NetUid,
         mecid: MechId,
@@ -1257,7 +1259,7 @@ impl<T: Config> Pallet<T> {
             .map(|s| s.saturating_to_num::<u64>())
             .collect::<Vec<u64>>();
 
-        for (_hotkey, terms) in terms_map.iter_mut() {
+        for terms in terms_map.values_mut() {
             terms.dividend = cloned_dividends.get(terms.uid).copied().unwrap_or_default();
             terms.incentive = cloned_incentive.get(terms.uid).copied().unwrap_or_default();
             terms.validator_emission = validator_emission
@@ -1537,6 +1539,7 @@ impl<T: Config> Pallet<T> {
     ///
     /// # Returns
     /// A vector of EMA bonds.
+    #[allow(clippy::useless_borrows_in_formatting)]
     pub fn compute_bonds(
         netuid_index: NetUidStorageIndex,
         weights: &[Vec<I32F32>], // weights_for_bonds

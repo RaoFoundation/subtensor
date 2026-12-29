@@ -52,7 +52,7 @@ ignore = [
     # multiplication bug in the AVX-512 IFMA backend. That backend is compiled
     # only with `cfg(curve25519_dalek_backend = "simd")` on a nightly rustc
     # (src/backend/mod.rs `cfg(all(curve25519_dalek_backend = "simd", nightly))`);
-    # we build with stable 1.89 and set no backend cfg, so the serial/AVX2 code
+    # we build with stable 1.101.0 and set no backend cfg, so the serial/AVX2 code
     # runs. The fix is 5.1.0, a major bump pinned by sp-core/schnorrkel/ed25519.
     "RUSTSEC-2026-0620",
 ]

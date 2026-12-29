@@ -88,6 +88,7 @@ pub fn prove_ledger_statement(
 ) -> PublicInputs {
     assert_eq!(input.scheme, CLASSICAL_LEDGER_ED25519_BIP32);
     assert!(path.len() % 4 == 0, "invalid path encoding");
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     let path: Vec<u32> = path
         .chunks_exact(4)
         .map(|word| u32::from_le_bytes(word.try_into().expect("four bytes")))
@@ -113,6 +114,7 @@ pub fn prove_evm_statement(
 ) -> EvmPublicInputs {
     assert_eq!(input.scheme, CLASSICAL_EVM_SECP256K1_BIP32);
     assert!(path.len() % 4 == 0, "invalid path encoding");
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     let path: Vec<u32> = path
         .chunks_exact(4)
         .map(|word| u32::from_le_bytes(word.try_into().expect("four bytes")))

@@ -976,6 +976,7 @@ impl<T: Config> Pallet<T> {
                 .checked_div(total_alpha_value_u128)
                 .unwrap_or_default();
             if leftover > 0 {
+                #[allow(clippy::unnecessary_sort_by)]
                 portions.sort_by(|a, b| b.rem.cmp(&a.rem));
                 let give: usize = core::cmp::min(leftover, portions.len() as u128) as usize;
                 for p in portions.iter_mut().take(give) {

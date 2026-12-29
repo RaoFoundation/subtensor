@@ -1254,6 +1254,7 @@ fn test_update_registration_prices_for_networks_many_half_lives_over_thousands_o
             let next_block: u64 = System::block_number() + 1;
             // Root never runs an epoch; its interval counter resets once per root tempo.
             let root_tempo = u64::from(Tempo::<Test>::get(root));
+            #[allow(clippy::manual_is_multiple_of)]
             let root_should_reset_interval = root_tempo == 0 || next_block % root_tempo == 0;
 
             step_block(1);

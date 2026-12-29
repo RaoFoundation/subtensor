@@ -269,8 +269,8 @@ reads runtime fixtures from `sdk/python/tests/fixtures/`.
 Prerequisites:
 
 - **Node.js `>= 22`** (required by `package.json` `engines` and `BrowserChainClient`'s global `WebSocket`; older Node runtimes can pass `webSocketFactory`/`webSocketConstructor` or use HTTP endpoints).
-- **Pinned Rust toolchain (`1.89` / `rustc 1.89.0`)** from `rust-toolchain.toml`, with the `wasm32-unknown-unknown` target installed for browser WASM builds.
-- **`wasm-pack` `0.13.1`** (`cargo install --locked --version 0.13.1 wasm-pack`). Newer `wasm-pack` releases require `rustc >= 1.91` and fail to build against this repository's pinned `1.89` toolchain.
+- **Pinned Rust toolchain (`1.101.0` / `rustc 1.101.0`)** from `rust-toolchain.toml`, with the `wasm32-unknown-unknown` target installed for browser WASM builds.
+- **`wasm-pack` `0.13.1`** (`cargo install --locked --version 0.13.1 wasm-pack`).
 - Native build dependencies (on Linux: `build-essential`, `clang`, `pkg-config`, `libssl-dev`, `libudev-dev`, `protobuf-compiler`) plus Chromium/Chrome to run the browser smoke suite in `npm test`.
 
 From the repository root:
