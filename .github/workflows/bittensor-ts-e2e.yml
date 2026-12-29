@@ -203,8 +203,16 @@ jobs:
             echo "trusted E2E shard planner missing on the base revision; refusing to run PR-controlled bootstrap" >&2
             exit 1
           fi
+          manifest=.proposed-e2e-plan/ts-tests/e2e-shards.json
+          # A base planner that predates sharded dev rejects the new manifest key.
+          # Strip only `.suites.dev` during rollout so the trusted planner still
+          # expands evm/staking/shield and plans unsharded dev until merge.
+          if ! grep -Fq 'baseEnvironment: "dev"' "$builder"; then
+            manifest=$(mktemp)
+            jq 'del(.suites.dev)' .proposed-e2e-plan/ts-tests/e2e-shards.json > "$manifest"
+          fi
           node "$builder" plan \
-            .proposed-e2e-plan/ts-tests/e2e-shards.json \
+            "$manifest" \
             "$GITHUB_OUTPUT" \
             "$EVM" "$STAKING" "$COLDKEY_SWAP" "$DEV" "$SUBNETS" "$SHIELD"
 
@@ -689,7 +697,7 @@ jobs:
     if: needs.changes.outputs.release_state_count != '0' && needs.changes.outputs.plain_release != 'false'
     # The dev suite runs up to six test files in parallel, and each starts its own
     # node: about 11 s of CPU time, due within 30 s. One CPU is not enough.
-    runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
+    runs-on: ${{ (matrix.test == 'dev' || startsWith(matrix.test, 'dev_')) && 'ci-standard' || 'ci-light' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -818,7 +826,7 @@ jobs:
           github-token: ${{ github.token }}
 
   sharding-audit-release:
-    name: Audit canonical unsharded Shield
+    name: Audit canonical unsharded Shield and dev
     needs: [changes]
     if: needs.changes.outputs.topology_audit == 'true'
     runs-on: ci-standard
@@ -828,6 +836,8 @@ jobs:
       matrix:
         include:
           - test: zombienet_shield
+            binary: release
+          - test: dev
             binary: release
     steps:
       - name: Check-out repository
@@ -1092,7 +1102,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.release_state_count != '0'
     # See run-release-e2e-tests: the dev suite needs more than one CPU.
-    runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
+    runs-on: ${{ (matrix.test == 'dev' || startsWith(matrix.test, 'dev_')) && 'ci-standard' || 'ci-light' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false

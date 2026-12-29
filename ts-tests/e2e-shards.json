@@ -67,6 +67,44 @@
                 }
             ]
         },
+        "dev": {
+            "shards": [
+                {
+                    "name": "dev_a",
+                    "files": [
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-readable.ts",
+                        "suites/dev/subtensor/limit-orders/test-mevshield-execute-orders.ts",
+                        "suites/dev/subtensor/limit-orders/test-ledger-raw-sign-vector.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-stop-loss.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-take-profit.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-partial-fill.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-partial-fill.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-ed25519-wrapped.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-mixed-sell-dominant.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-limit-buy.ts",
+                        "suites/dev/subtensor/limit-orders/test-pallet-status.ts",
+                        "suites/dev/subtensor/staking/test-add-staking.ts"
+                    ]
+                },
+                {
+                    "name": "dev_b",
+                    "files": [
+                        "suites/dev/subtensor/staking/test-transfer-stake-rate-limit.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-skip-conditions.ts",
+                        "suites/dev/subtensor/limit-orders/test-readable-message-format.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-all-sells.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-mixed-buy-dominant.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-fees.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-fees.ts",
+                        "suites/dev/subtensor/limit-orders/test-cancel-order.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-hardfail.ts",
+                        "suites/dev/sdk/test-bittensor-ts.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-all-buys.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-sell-fees.ts"
+                    ]
+                }
+            ]
+        },
         "shield": {
             "shards": [
                 {

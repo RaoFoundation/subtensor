@@ -307,7 +307,7 @@ grep -Fq 'plain_release: ${{ steps.filter.outputs.plain_release }}' "$workflow"
 grep -Fq 'fast_build: ${{ steps.lanes.outputs.fast_build }}' "$workflow"
 grep -Fq 'release_build: ${{ steps.lanes.outputs.release_build }}' "$workflow"
 grep -Fxq '    name: Audit canonical unsharded EVM and staking' "$workflow"
-grep -Fxq '    name: Audit canonical unsharded Shield' "$workflow"
+grep -Fxq '    name: Audit canonical unsharded Shield and dev' "$workflow"
 grep -Fq 'EVM_SELECTED: ${{ needs.changes.outputs.evm }}' "$workflow"
 grep -Fq 'SHIELD_SELECTED: ${{ needs.changes.outputs.shield }}' "$workflow"
 # Hash-enabled lanes reuse the matching ordinary node instead of rebuilding it.
@@ -364,6 +364,13 @@ for name, job in workers:
     assert (expected in job) if expected else ("shield_suffix" not in job), name
 for artifact in ("node-subtensor-release", "node-subtensor-fast", "runtime-release-metadata-hash", "runtime-fast-metadata-hash", "bittensor-ts"):
     assert f"          name: {artifact}\n" in workflow, f"missing artifact {artifact!r}"
+assert "dev|dev_*) spec=specs/dev-chain-spec.json ;;" in action
+for name in ("run-release-e2e-tests", "run-release-metadata-hash-tests"):
+    release_job = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", workflow, re.M | re.S).group(1)
+    assert "startsWith(matrix.test, 'dev_')" in release_job, name
+audit_release_job = re.search(r"^  sharding-audit-release:\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", workflow, re.M | re.S).group(1)
+assert "          - test: zombienet_shield\n" in audit_release_job
+assert "          - test: dev\n" in audit_release_job
 assert "uses: ./.github/actions/typescript-e2e-dependencies" in action
 assert "ts-tests/node_modules/.bin" in dependencies
 # A dependency tree may only be reused for exactly the files it came from.
