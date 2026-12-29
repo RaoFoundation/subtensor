@@ -11660,6 +11660,7 @@ dependencies = [
  "sp-arithmetic",
  "sp-core",
  "sp-io",
+ "sp-keystore",
  "sp-runtime",
  "subtensor-hashed",
  "subtensor-macros",

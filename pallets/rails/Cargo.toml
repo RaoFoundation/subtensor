@@ -35,6 +35,7 @@ libsecp256k1 = { workspace = true, features = ["hmac", "static-context", "std"] 
 pallet-balances = { workspace = true, features = ["std"] }
 precompile-utils = { workspace = true, features = ["std"] }
 pallet-timestamp = { workspace = true, features = ["std"] }
+sp-keystore = { workspace = true, features = ["std"] }
 
 [features]
 default = ["std"]
