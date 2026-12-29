@@ -99,11 +99,13 @@ jobs:
       # Shard topology is data from the proposed revision. A generic builder
       # from the trusted base validates and expands it, so a new shard is
       # exercised by the PR that introduces it rather than only after merge.
+      # Take it from the tested merge commit, as the test jobs do. A pull
+      # request's own head can still have fewer shards than main, and the files
+      # of the missing ones would then run nowhere.
       - name: Check out proposed E2E shard manifest
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           sparse-checkout: |
             ts-tests/e2e-shards.json
             ts-tests/scripts/e2e-shard-plan.mjs
