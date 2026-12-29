@@ -226,7 +226,8 @@ contract Portal is
     /// @dev The hub's number of the message that gave each alpha token its current name.
     mapping(uint16 netuid => uint64) private _nameNonce;
     /// @notice The part of `owed` that is to be paid in each stablecoin, numbered as an
-    /// order numbers it (see `Wire.Destination`).
+    /// order numbers it (see `Wire.Destination`). A number that names no coin of the vault
+    /// counts as 0, the recipient's choice.
     mapping(address recipient => mapping(uint16 coin => uint256)) public owedIn;
     /// @notice The code that every basket token runs. Each basket token is a minimal proxy
     /// of it (EIP-1167) with balances, a name and a symbol of its own.
@@ -755,6 +756,7 @@ contract Portal is
 
     function _credit(Wire.Credit memory credit) private {
         _markProcessed(credit.nonce);
+        if (credit.asset == Wire.ASSET_STABLE) credit.netuid = _coin(credit.netuid);
         emit Credited(
             credit.nonce,
             credit.to,
@@ -788,17 +790,28 @@ contract Portal is
             }
             // The portal's own interest came back: it stays in the vault as surplus.
             if (credit.to == address(this)) return;
-            owed[credit.to] += amount;
-            owedIn[credit.to][credit.netuid] += amount;
-            totalOwed += amount;
             // A payment that the stablecoin refuses (a recipient on its blocklist, a coin
             // the vault cannot swap to now) must not hold the hub's message: the queue of
             // the hub would fill with answers that never leave it. The debt stays on
             // record, and `claim` pays it when the stablecoin takes it.
-            _pay(credit.to, credit.netuid);
+            _owe(credit.to, credit.netuid, amount);
         } else if (!listed) {
             _mint(credit.asset, credit.netuid, credit.to, credit.amount, credit.rate, credit.nonce);
         }
+    }
+
+    /// @dev The number that a payment in `coin` is kept under: 0, the recipient's choice,
+    /// for a number that names no coin of the vault, which pays it so (`Vault.payoutIn`).
+    function _coin(uint16 coin) private view returns (uint16) {
+        return coin > vault.tokenCount() ? 0 : coin;
+    }
+
+    /// @dev Puts `amount` on record as owed to `to` in `coin`, and pays what can be paid now.
+    function _owe(address to, uint16 coin, uint256 amount) private {
+        owed[to] += amount;
+        owedIn[to][coin] += amount;
+        totalOwed += amount;
+        _pay(to, coin);
     }
 
     /// @dev Mints `amount` of the canonical token of `asset` and `netuid` to `to`.
@@ -878,10 +891,7 @@ contract Portal is
         if (asset == Wire.ASSET_STABLE) {
             // The dollars stay among the liabilities: frozen before, owed now.
             totalFrozen -= amount;
-            owed[to] += amount;
-            owedIn[to][netuid] += amount;
-            totalOwed += amount;
-            _pay(to, netuid);
+            _owe(to, _coin(netuid), amount);
         } else {
             _mint(asset, netuid, to, amount, 0, 0);
         }

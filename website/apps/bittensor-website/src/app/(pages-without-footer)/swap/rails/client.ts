@@ -649,11 +649,22 @@ export async function claim(rails: Rails, signer: Signer): Promise<void> {
   const portal = rails.portal.connect(signer) as Contract;
   const to = await signer.getAddress();
   const coins = [0, ...stablesOf(rails.config).map((_, i) => i + 1)];
-  const owed = (await Promise.all(
-    coins.map((coin) => (rails.portal.owedIn(to, coin) as Promise<bigint>).catch(() => ZERO)),
-  )) as bigint[];
+  const [total, ...read] = (await Promise.all([
+    (rails.portal.owed(to) as Promise<bigint>).catch(() => null),
+    ...coins.map((coin) => (rails.portal.owedIn(to, coin) as Promise<bigint>).catch(() => null)),
+  ])) as (bigint | null)[];
   for (const [i, coin] of coins.entries()) {
-    if (owed[i] > ZERO) await (await portal.claim(to, coin)).wait();
+    if ((read[i] ?? ZERO) > ZERO) await (await portal.claim(to, coin)).wait();
+  }
+  // An older portal can keep a debt under a number that names none of the vault's coins.
+  // A read that failed says nothing about it.
+  const known = read.reduce<bigint>((sum, part) => sum + (part ?? ZERO), ZERO);
+  if (total !== null && !read.includes(null) && total > known) {
+    throw new Error(
+      'The vault still owes you a payment under a coin number that this page does not know. ' +
+        'Collect it with `btcli bridge claim --coin-number`: the number is the `netuid` of the ' +
+        "portal's `Credited` event for your address.",
+    );
   }
 }
 

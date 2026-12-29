@@ -968,6 +968,14 @@ def claim(
     to: Optional[str] = typer.Option(
         None, "--to", help="The address that is owed. Defaults to the EVM key's address."
     ),
+    coin_number: Optional[int] = typer.Option(
+        None,
+        "--coin-number",
+        min=0,
+        max=65535,
+        help="Also collect what is owed under this coin number: the `netuid` of the "
+        "portal's `Credited` event. Needed only when this command says so.",
+    ),
     key: Optional[str] = typer.Option(None, "--evm-key", help=EVM_KEY_HELP),
     spoke_name: Optional[str] = SPOKE_OPTION,
     manifest: Optional[str] = MANIFEST_OPTION,
@@ -980,6 +988,10 @@ def claim(
     after the allowance refilled. This asks, for each coin that something is
     owed in. The stablecoin goes to the address that is owed, whoever calls.
     The EVM key pays the gas on the spoke.
+
+    An older portal can keep a debt under a number that names none of the
+    vault's coins, if the order carried such a number. This says how much is
+    owed so, and `--coin-number` collects it.
     """
     app_ctx = ctx_of(ctx)
     spoke = _spoke(app_ctx, spoke_name, manifest)
@@ -991,9 +1003,19 @@ def claim(
         read = {"to": spoke.portal, "data": rails.encode_owed_in(owner, coin)}
         return _run_evm(app_ctx, lambda: rails.decode_uint(rpc.eth_call(read)))
 
+    def owed_in_all() -> int:
+        read = {"to": spoke.portal, "data": rails.encode_owed(owner)}
+        return _run_evm(app_ctx, lambda: rails.decode_uint(rpc.eth_call(read)))
+
     # 0 is the coin that the address chose at the vault; 1.. the vault's coins.
-    numbers = [0, *(coin.number for coin in spoke.coins)]
-    before = {number: owed_in(number) for number in numbers}
+    symbols = {0: "its chosen coin", **{coin.number: coin.symbol for coin in spoke.coins}}
+    if coin_number is not None:
+        # The vault pays a number that names none of its coins in the address's choice.
+        symbols.setdefault(coin_number, f"its chosen coin (number {coin_number})")
+    before = {number: owed_in(number) for number in symbols}
+    # What the portal keeps under a number that is none of these.
+    other = max(0, owed_in_all() - sum(before.values()))
+    total = sum(before.values()) + other
     # A claim for a listed address pays nothing: the portal freezes the debt, and only its
     # owner can release it. Its debt leaves `owedIn` then, so it must not read as paid.
     listed = _run_evm(
@@ -1002,45 +1024,56 @@ def claim(
             rpc.eth_call({"to": spoke.portal, "data": rails.encode_is_sanctioned(owner)})
         ),
     )
-    if listed and any(before.values()):
+    if listed and total:
         app_ctx.output.detail(
             None,
             {
                 "address": owner,
                 "paid": "$0",
-                "frozen": f"${sum(before.values()) / scale}: an AML oracle lists the address; "
+                "frozen": f"${total / scale}: an AML oracle lists the address; "
                 "a claim would freeze it, and only the portal's owner can release it",
             },
-            {"address": owner, "paid": 0, "frozen": sum(before.values()), "tx_hashes": []},
+            {"address": owner, "paid": 0, "frozen": total, "tx_hashes": []},
         )
         return
     hashes = []
     for number, owed in before.items():
         if owed == 0:
             continue
-        name = "its chosen coin" if number == 0 else spoke.coins[number - 1].symbol
         result = _submit_evm_tx(
             app_ctx,
             key,
             spoke.portal,
             data=rails.encode_claim(owner, number),
-            summary=f"collect ${owed / scale} that the vault owes {owner} in {name}",
+            summary=f"collect ${owed / scale} that the vault owes {owner} in {symbols[number]}",
             rpc_url=spoke.rpc_url,
             fee_unit="ETH",
             report=False,
         )
         if result is not None:
             hashes.append(result["tx_hash"])
-    total = sum(before.values())
-    left = sum(owed_in(number) for number in numbers) if hashes else total
+    left = sum(owed_in(number) for number in before) + other if hashes else total
+    rows = {
+        "address": owner,
+        "paid": f"${(total - left) / scale}",
+        "still owed": f"${left / scale}",
+    }
+    if other:
+        rows["other numbers"] = (
+            f"${other / scale} of it is kept under a number that names none of the vault's "
+            "coins. Collect it with `--coin-number` and the `netuid` of the portal's "
+            f"`Credited` event for the address (portal {spoke.portal})"
+        )
     app_ctx.output.detail(
         None,
+        rows,
         {
             "address": owner,
-            "paid": f"${(total - left) / scale}",
-            "still owed": f"${left / scale}",
+            "paid": total - left,
+            "owed": left,
+            "other_numbers": other,
+            "tx_hashes": hashes,
         },
-        {"address": owner, "paid": total - left, "owed": left, "tx_hashes": hashes},
     )
 
 
