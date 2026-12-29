@@ -267,6 +267,7 @@ export const CHAIN_ERROR_CODES = {
   "ColdkeySwapDestinationReserved": "already_exists",
   "ColdkeySwapDestinationReservationNotFound": "not_found",
   "ColdkeySwapDestinationHasLendingPositions": "already_exists",
+  "ColdkeySwapDestinationNotAllowed": "not_authorized",
   "LendingSwapNotFilled": "insufficient_liquidity",
   "TooManyCalls": "limit_exceeded",
   "InvalidDerivedAccount": "invalid_argument",
@@ -2296,7 +2297,7 @@ export const CHAIN_ERROR_CATALOG = [
     "errorIndex": 188,
     "pallet": "SubtensorModule",
     "name": "ColdkeySwapDestinationReserved",
-    "docs": "This account is reserved as the destination of an in-flight coldkey-swap announcement, so it cannot be registered as a hotkey (and another coldkey cannot announce to it) until that announcement is executed, cleared, released by the destination, reset, or the reservation TTL expires. Prevents recovery-delay griefing after announce reveals the dest."
+    "docs": "This account is reserved as the destination of an in-flight coldkey-swap announcement or has granted coldkey-swap consent via `allow_coldkey_swap_from`, so it cannot be registered as a hotkey (and another coldkey cannot announce to it) until the announcement is executed, cleared, released by the destination, reset, its TTL expires, or consent is revoked via `allow_coldkey_swap_from(None)`."
   },
   {
     "palletIndex": 7,
@@ -2505,12 +2506,19 @@ export const CHAIN_ERROR_CATALOG = [
     "palletIndex": 7,
     "errorIndex": 218,
     "pallet": "SubtensorModule",
+    "name": "ColdkeySwapDestinationNotAllowed",
+    "docs": "The destination coldkey of a coldkey swap already exists on chain and has not granted consent via `allow_coldkey_swap_from(Some(source_coldkey))`."
+  },
+  {
+    "palletIndex": 7,
+    "errorIndex": 219,
+    "pallet": "SubtensorModule",
     "name": "TooManyIndexSubnets",
     "docs": "No more subnets can have an index hotkey."
   },
   {
     "palletIndex": 7,
-    "errorIndex": 219,
+    "errorIndex": 220,
     "pallet": "SubtensorModule",
     "name": "ParentKeysTooLong",
     "docs": "The chain has a list of parents that is longer than an index hotkey can read, or its lists were not measured yet, so no index can open."
@@ -5019,7 +5027,7 @@ export const CHAIN_ERROR_CATALOG = [
     "errorIndex": 41,
     "pallet": "Rails",
     "name": "HarvestTooSmall",
-    "docs": "The claim would use up what the basket earned at the validator and bring less than the least for a harvest. Too much of it would stay with the validator's other stakers. The harvest waits until the basket has earned more there."
+    "docs": "The claim would use up what the basket earned at the validator, or the TAO vault at its hotkey, and bring less than the least for a harvest. Too much of it would stay with the other stakers there. The harvest waits until more is earned."
   },
   {
     "palletIndex": 39,

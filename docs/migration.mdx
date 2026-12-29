@@ -541,6 +541,10 @@ the upgrade. See the release notes for
   batched staking needs NonTransfer. See [Proxies](/docs/guides/proxies).
 - **One-call coldkey swap.** `swap_coldkey` is now a signed call that swaps
   the signing coldkey immediately and recycles the 0.1 TAO key swap cost.
+  Swapping into an already-existing destination (other than a blank hashed
+  account registered by the signing coldkey, fresh pure proxy, or an account
+  controlled by the signing coldkey via an immediate `Any` proxy) requires
+  one-shot consent from the destination via `allow_coldkey_swap_from`.
   `announce_coldkey_swap` and `announce_coldkey_swap_v2` always fail with
   `Deprecated`. A swap announced before the upgrade can still be executed with
   `swap_coldkey_announced`, disputed, or cleared; while an announcement is

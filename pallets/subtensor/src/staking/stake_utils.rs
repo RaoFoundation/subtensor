@@ -1724,6 +1724,10 @@ impl<T: Config> Pallet<T> {
         alpha: AlphaBalance,
         purpose: StakeTransferPurpose,
     ) -> Result<TaoBalance, DispatchError> {
+        ensure!(
+            netuid.is_root() || Self::if_subnet_exist(netuid),
+            Error::<T>::SubnetNotExists
+        );
         // Root stake moves claimant base on both hotkeys: settle queued basket deposits
         // on each side first (see `stake_into_subnet` / `unstake_from_subnet`).
         if netuid.is_root() {
@@ -2439,11 +2443,12 @@ impl<T: Config> Pallet<T> {
             Self::ensure_beta_basket_seed_idle()?;
         }
 
-        // The beta escrow is protocol-owned custody for basket holdings. Allowing user stake
-        // transitions into it would create holdings without matching basket shares and can block
-        // legitimate claims, particularly for same-subnet transfers that have no minimum amount.
+        // Protocol/pallet accounts (beta escrow, limit-orders custody, subnet pots, etc.)
+        // must never receive unsolicited user stake transitions. An account of the hub of
+        // the rails stakes for itself only: a gift would add positions that the hub does not
+        // count, and that a swap of the hotkey could leave behind.
         ensure!(
-            *destination_coldkey != Self::get_beta_escrow_account_id(),
+            !Self::is_system_account(destination_coldkey),
             Error::<T>::CannotUseSystemAccount
         );
 

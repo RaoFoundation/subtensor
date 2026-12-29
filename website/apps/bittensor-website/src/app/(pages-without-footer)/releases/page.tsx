@@ -23,13 +23,22 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
-    tag: 'v604',
+    tag: 'v605',
     date: 'Proposed',
     title: 'Canonical Rails',
     summary:
       'Adds tUSD, the TAO/tUSD Liquidity Book pool, validator baskets and the canonical bridge to Base and Ethereum (USDC, USDS). The bridge ships disabled. ' +
-      'Raises the runtime spec from 603 to 604 and pairs Python SDK 11.3.19 / bittensor-core 0.1.26.',
+      'Raises the runtime spec from 604 to 605 and pairs Python SDK 11.3.20 / bittensor-core 0.1.27.',
     href: '/releases/canonical-rails',
+  },
+  {
+    tag: 'v604',
+    date: 'Proposed',
+    title: 'Coldkey swap consent, protocol account safeguards, and lending hardening',
+    summary:
+      'Requires one-shot destination consent via allow_coldkey_swap_from (call index 201) when swapping into an existing coldkey, blocks protocol accounts from swap/stake/hotkey targets, restricts create_pure/create_safe_pure to Any proxies, and tightens lending, hotkey-swap, crowdloan, precompile, EVM, and RPC safeguards. ' +
+      'Raises the runtime spec from 603 to 604 and pairs Python SDK 11.3.19 / bittensor-core 0.1.26.',
+    href: '/releases/v604-upgrade',
   },
   {
     tag: 'v603',

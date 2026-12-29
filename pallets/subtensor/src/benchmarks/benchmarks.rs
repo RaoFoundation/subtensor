@@ -778,6 +778,7 @@ mod pallet_benchmarks {
         }
 
         helpers::seed_coldkey_swap_leases::<T>(netuid, &old_coldkey, &new_coldkey);
+        ColdkeySwapAllowedFrom::<T>::insert(&new_coldkey, &old_coldkey);
 
         #[extrinsic_call]
         _(RawOrigin::Signed(old_coldkey.clone()), new_coldkey);
@@ -4176,6 +4177,15 @@ mod pallet_benchmarks {
         assert!(Subtensor::<T>::account_rejects_staking_hotkey_growth(
             &coldkey
         ));
+    }
+
+    #[benchmark]
+    fn allow_coldkey_swap_from() {
+        let dest: T::AccountId = whitelisted_caller();
+        let source: T::AccountId = account("swap_source", 0, 0);
+        #[extrinsic_call]
+        _(RawOrigin::Signed(dest.clone()), Some(source.clone()));
+        assert_eq!(ColdkeySwapAllowedFrom::<T>::get(&dest), Some(source));
     }
 
     #[benchmark]

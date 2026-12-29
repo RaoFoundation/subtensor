@@ -1958,3 +1958,10 @@ pub fn run_destroy_alpha_in_out_stakes_full_pipeline(netuid: NetUid) {
         "destroy_alpha_in_out_stakes incomplete"
     );
 }
+
+pub fn allow_coldkey_swap(dest: U256, source: U256) {
+    assert_ok!(SubtensorModule::allow_coldkey_swap_from(
+        RuntimeOrigin::signed(dest),
+        Some(source),
+    ));
+}

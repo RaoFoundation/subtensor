@@ -776,6 +776,7 @@ impl<T: Config> Pallet<T> {
             weight_meter.consume(r);
 
             if this_netuid != netuid {
+                last_completed_key = Some(TotalHotkeyAlpha::<T>::hashed_key_for(&hot, this_netuid));
                 continue;
             }
 
@@ -868,6 +869,7 @@ impl<T: Config> Pallet<T> {
             weight_meter.consume(r);
 
             if this_netuid != netuid {
+                last_completed_key = Some(TotalHotkeyAlpha::<T>::hashed_key_for(&hot, this_netuid));
                 continue;
             }
             hotkeys_in_subnet.push(hot.clone());
@@ -1004,16 +1006,22 @@ impl<T: Config> Pallet<T> {
                 }
             }
 
-            // Credit each share directly to coldkey free balance.
-            for transfer in transfer_map.iter() {
-                // Cannot fail the whole transaction if this transfer fails
-                distributed_tao_value_u128 = distributed_tao_value_u128
-                    .saturating_add(transfer.1.to_u128().unwrap_or(0_u128));
-                let paid = Self::transfer_tao_from_subnet(netuid, transfer.0, *transfer.1);
-                if paid.is_ok() && subtensor_runtime_common::rails::is_alpha_vault(transfer.0) {
-                    RailsDissolvedTao::<T>::mutate(netuid, |tao| {
-                        *tao = tao.saturating_add(*transfer.1)
-                    });
+            // Credit each share directly to coldkey free balance, clamping to the subnet
+            // account's remaining balance so a 1-rao rounding overshoot (e.g. from a
+            // coldkey merge between cleanup passes) never drops a staker's entire payout.
+            let subnet_account = Self::get_subnet_account_id(netuid);
+            for (coldkey, amount) in transfer_map.iter() {
+                let payout = subnet_account.as_ref().map_or(*amount, |acct| {
+                    (*amount).min(Self::get_coldkey_balance(acct))
+                });
+                if payout.is_zero() {
+                    continue;
+                }
+                distributed_tao_value_u128 =
+                    distributed_tao_value_u128.saturating_add(payout.to_u128().unwrap_or(0_u128));
+                let paid = Self::transfer_tao_from_subnet(netuid, coldkey, payout);
+                if paid.is_ok() && subtensor_runtime_common::rails::is_alpha_vault(coldkey) {
+                    RailsDissolvedTao::<T>::mutate(netuid, |tao| *tao = tao.saturating_add(payout));
                 }
             }
         }
@@ -1053,6 +1061,7 @@ impl<T: Config> Pallet<T> {
             weight_meter.consume(r);
 
             if this_netuid != netuid {
+                last_completed_key = Some(TotalHotkeyAlpha::<T>::hashed_key_for(&hot, this_netuid));
                 continue;
             }
 
@@ -1178,8 +1187,8 @@ impl<T: Config> Pallet<T> {
 
         (
             read_all,
-            last_item.map(|((coldkey, _, hotkey), _)| {
-                Lock::<T>::hashed_key_for((&coldkey, netuid, &hotkey))
+            last_item.map(|((coldkey, nu, hotkey), _)| {
+                Lock::<T>::hashed_key_for((&coldkey, nu, &hotkey))
             }),
         )
     }

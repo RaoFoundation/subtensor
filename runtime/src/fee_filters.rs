@@ -36,10 +36,22 @@ call_filter_group!(
 
 impl ColdkeyFeeCallFilter<RuntimeCall> for Runtime {
     fn charges_coldkey(call: &RuntimeCall) -> bool {
-        ColdkeyPaysFeeCalls::contains(crate::hashed_extrinsic::unwrap_deposit_guarded_call(call))
+        // Every call in `ColdkeyPaysFeeCalls` is `Pays::No`, so a deposit guard is never
+        // stripped for it; match `call` directly.
+        ColdkeyPaysFeeCalls::contains(call)
     }
 
     fn unwrap_deposit_guard(call: &RuntimeCall) -> &RuntimeCall {
-        crate::hashed_extrinsic::unwrap_deposit_guarded_call(call)
+        use frame_support::dispatch::{GetDispatchInfo, Pays};
+
+        let unwrapped = crate::hashed_extrinsic::unwrap_deposit_guarded_call(call);
+        // Never strip a deposit guard for fee sponsorship when the inner call is `Pays::No`:
+        // `batch_all` flips `pays_fee` to `Pays::Yes`, bypassing fee-free call guards
+        // (`CheckWeights`/`CheckRateLimits`) and billing unbounded failed weight onto the
+        // coldkey or `real` account.
+        if !core::ptr::eq(unwrapped, call) && unwrapped.get_dispatch_info().pays_fee == Pays::No {
+            return call;
+        }
+        unwrapped
     }
 }

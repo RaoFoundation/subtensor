@@ -108,6 +108,7 @@
     "ColdkeySwapAnnouncementNotFound",
     "ColdkeySwapClearTooEarly",
     "ColdkeySwapDestinationHasLendingPositions",
+    "ColdkeySwapDestinationNotAllowed",
     "ColdkeySwapDestinationReservationNotFound",
     "ColdkeySwapDestinationReserved",
     "ColdkeySwapDisputed",

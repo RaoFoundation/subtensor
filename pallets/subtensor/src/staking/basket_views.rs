@@ -25,18 +25,17 @@ impl<T: Config> Pallet<T> {
             .unwrap_or(0)
     }
 
-    /// Fallible money-moving valuation. `Ok(None)` means the pool is terminally too shallow to
-    /// realize even one atomic unit and the holding may be explicitly written off. Unknown or
-    /// accounting failures remain `Err`; callers must not silently mark them to zero.
-    pub(crate) fn try_realizable_tao_for_alpha(
+    /// Like [`Self::try_realizable_tao_for_alpha`], also reporting whether the full `alpha`
+    /// input was consumed (`fully_sold`).
+    pub(crate) fn try_realizable_tao_for_alpha_detailed(
         netuid: NetUid,
         alpha: u64,
-    ) -> Result<Option<u64>, DispatchError> {
+    ) -> Result<Option<(u64, bool)>, DispatchError> {
         if alpha == 0 {
-            return Ok(Some(0));
+            return Ok(Some((0, true)));
         }
         if netuid.is_root() || SubnetMechanism::<T>::get(netuid) != 1 {
-            return Ok(Some(alpha));
+            return Ok(Some((alpha, true)));
         }
         #[cfg(test)]
         crate::tests::mock::inc_basket_quote_ops();
@@ -53,25 +52,44 @@ impl<T: Config> Pallet<T> {
                 true,
                 true,
             )
-            .map(|result| result.amount_paid_out)
+            .map(|result| {
+                let consumed = result
+                    .amount_paid_in
+                    .to_u64()
+                    .saturating_add(result.fee_paid.to_u64());
+                (result.amount_paid_out, consumed >= alpha)
+            })
         } else {
             with_transaction(|| {
-                TransactionOutcome::Rollback(Self::swap_basket_alpha_for_tao_chunks(
-                    netuid,
-                    alpha.into(),
-                ))
+                TransactionOutcome::Rollback(
+                    Self::swap_basket_alpha_for_tao_chunks(netuid, alpha.into())
+                        .map(|(tao, unsold)| (tao, unsold.is_zero())),
+                )
             })
         };
         match quote {
-            Ok(tao) => Ok(Some(tao.to_u64())),
-            Err(err)
-                if T::SwapInterface::classify_failure(&err)
-                    == subtensor_swap_interface::SwapFailureKind::TerminalLiquidity =>
-            {
-                Ok(None)
-            }
-            Err(err) => Err(err),
+            Ok((tao, fully_sold)) => Ok(Some((tao.to_u64(), fully_sold))),
+            Err(err) => match T::SwapInterface::classify_failure(&err) {
+                subtensor_swap_interface::SwapFailureKind::TerminalLiquidity => Ok(None),
+                subtensor_swap_interface::SwapFailureKind::ZeroOutput => Ok(Some((0, false))),
+                subtensor_swap_interface::SwapFailureKind::PriceLimit
+                    if !NetworksAdded::<T>::get(netuid) =>
+                {
+                    Ok(Some((0, false)))
+                }
+                _ => Err(err),
+            },
         }
+    }
+
+    /// Fallible money-moving valuation. `Ok(None)` means the pool is terminally too shallow to
+    /// realize even one atomic unit and the holding may be explicitly written off. Unknown or
+    /// accounting failures remain `Err`; callers must not silently mark them to zero.
+    pub(crate) fn try_realizable_tao_for_alpha(
+        netuid: NetUid,
+        alpha: u64,
+    ) -> Result<Option<u64>, DispatchError> {
+        Ok(Self::try_realizable_tao_for_alpha_detailed(netuid, alpha)?.map(|(tao, _)| tao))
     }
 
     /// Every escrow holding with its realizable TAO value: `(netuid, alpha, value)`. One

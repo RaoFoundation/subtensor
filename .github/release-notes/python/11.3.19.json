@@ -10,11 +10,12 @@
       "version": "0.1.26"
     }
   ],
-  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/canonical-rails/page.tsx",
-  "public_path": "/releases/canonical-rails",
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v604-upgrade/page.tsx",
+  "public_path": "/releases/v604-upgrade",
   "audiences": [
     "Python SDK users",
-    "btcli users"
+    "wallets and indexers",
+    "validators"
   ],
-  "summary": "Bittensor 11.3.19 and bittensor-core 0.1.26 ship the paired Python SDK release for runtime spec 604. btcli bridge deposits, sells and exits with a choice of stablecoin (USDC or USDS), sets the payout coin, claims what a vault owes in each coin, lists markets, baskets, tokens and limits, and follows an order to its payout on either chain. btcli pool swaps and adds or removes liquidity in the Liquidity Book bins of the canonical pool. The EVM RPC client sends a User-Agent and reads logs in spans that public endpoints serve."
+  "summary": "Bittensor 11.3.19 and bittensor-core 0.1.26 pair with runtime spec 604, update generated bindings for SubtensorModule::allow_coldkey_swap_from, and chunk state_queryStorageAt batch reads at 1,000 keys pinned to one block hash (older SDK versions fail against v604 nodes on batches over 1,000 keys)."
 }

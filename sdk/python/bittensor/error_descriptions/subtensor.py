@@ -215,9 +215,10 @@ DESCRIPTIONS: dict[str, str] = {
         "alpha you want to recycle or burn."
     ),
     "CannotUseSystemAccount": (
-        "The hotkey supplied for registration, hotkey swap, or subnet-owner-hotkey assignment "
-        "is a reserved subnet system account. Use a regular user-generated hotkey instead; "
-        "system accounts are derived per-subnet and rejected by `is_subnet_account_id`."
+        "The account supplied for registration, hotkey swap, coldkey swap, stake transfer, "
+        "or subnet-owner-hotkey assignment is a reserved protocol account (`modl*`, including "
+        "subnet and pallet custody accounts, or a vault or the TAO hotkey of the canonical "
+        "bridge's hub). Use a regular user-generated account instead."
     ),
     "ChildParentInconsistency": (
         "A `set_children` or parent-delegation call would make the same hotkey appear as both a "
@@ -1185,13 +1186,14 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "ColdkeySwapDestinationReserved": (
         "This account is reserved as the destination of an in-flight coldkey-swap "
-        "announcement, so it cannot be registered as a hotkey and another coldkey cannot "
-        "swap into it until that announcement is executed, cleared, released by the "
-        "destination, reset by root, or the reservation TTL expires. Wait for the "
-        "reservation to clear, have the destination call "
-        "`release_own_coldkey_swap_destination_reservation`, or choose a different account. A "
-        "gamma transfer that would open a deposit for such a coldkey fails the same way; send to "
-        "its balance or an open deposit."
+        "announcement or has granted coldkey-swap consent via `allow_coldkey_swap_from`, so it "
+        "cannot be registered as a hotkey and another coldkey cannot swap into it until the "
+        "announcement is executed, cleared, released by the destination, reset by root, its TTL "
+        "expires, or consent is revoked with `allow_coldkey_swap_from(None)`. Wait for the "
+        "reservation to clear, revoke consent with `allow_coldkey_swap_from(None)`, have the "
+        "destination call `release_own_coldkey_swap_destination_reservation`, or choose a "
+        "different account. A gamma transfer that would open a deposit for such a coldkey fails "
+        "the same way; send to its balance or an open deposit."
     ),
     "ColdkeySwapDestinationReservationNotFound": (
         "No live coldkey-swap destination reservation exists for this account, so "
@@ -1205,6 +1207,12 @@ DESCRIPTIONS: dict[str, str] = {
         "carried out, where the whole swap reverts and nothing moves. Read "
         "`Lending.HolderPositions` for the destination. Close the destination's positions, "
         "or choose a destination that holds none."
+    ),
+    "ColdkeySwapDestinationNotAllowed": (
+        "The destination coldkey of a coldkey swap already exists on chain and has not "
+        "granted consent for this source coldkey. Call "
+        "`allow_coldkey_swap_from(Some(source_coldkey))` from the destination coldkey "
+        "first, or swap onto a fresh unused destination."
     ),
     "LendingSwapNotFilled": (
         "A lending trade (the sale of an open or the buy-back of a close) was filled only in "

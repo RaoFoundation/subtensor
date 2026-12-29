@@ -152,11 +152,55 @@ fn exists(state: &Value, query: &Value) -> Result<Option<bool>> {
 fn result(address: Value, drops: bool) -> Value {
     json!({"kind":"result","address":address,"dropsTip":drops})
 }
+fn proxy_sponsorship_denied_call(call: &Value, depth: usize) -> bool {
+    if depth > 4 {
+        return true;
+    }
+    let Ok(call) = decoded(call) else {
+        return false;
+    };
+    let call_name = name(&call);
+    if matches!(
+        call_name.as_str(),
+        "Utility.with_weight" | "Utility.dispatch_as" | "Utility.dispatch_as_fallible"
+    ) {
+        return true;
+    }
+    if ["Utility.batch", "Utility.batch_all", "Utility.force_batch"].contains(&call_name.as_str()) {
+        return call["params"]["calls"].as_array().is_some_and(|calls| {
+            calls
+                .iter()
+                .any(|c| proxy_sponsorship_denied_call(c, depth + 1))
+        });
+    }
+    if [
+        "Utility.as_derivative",
+        "Utility.as_safe_derivative",
+        "Utility.as_protected_derivative",
+        "Proxy.proxy",
+        "Proxy.proxy_announced",
+    ]
+    .contains(&call_name.as_str())
+    {
+        return !call["params"]["call"].is_null()
+            && proxy_sponsorship_denied_call(&call["params"]["call"], depth + 1);
+    }
+    if call_name == "Utility.if_else" {
+        return (!call["params"]["main"].is_null()
+            && proxy_sponsorship_denied_call(&call["params"]["main"], depth + 1))
+            || (!call["params"]["fallback"].is_null()
+                && proxy_sponsorship_denied_call(&call["params"]["fallback"], depth + 1));
+    }
+    false
+}
 fn payer(input: &Value) -> Result<Value> {
     let call = decoded(&input["call"])?;
     let signer = input["signer"].clone();
     let state = &input["state"];
     if let Some((mut real, mut inner)) = proxy(&call) {
+        if proxy_sponsorship_denied_call(&inner, 0) {
+            return Ok(result(signer, false));
+        }
         let query = request(
             "exists",
             "Proxy",

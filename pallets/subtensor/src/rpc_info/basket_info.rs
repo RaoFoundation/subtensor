@@ -468,7 +468,9 @@ impl<T: Config> Pallet<T> {
         let dust_rows = rows.iter().filter(|row| row.dust).count() as u32;
         let basket_accrued = Self::basket_payout_from(owed_shares, nav, shares_total);
         let basket_redeemable = Self::basket_payout_from(owed_shares, redeemable_nav, shares_total);
-        let has_terminal_garbage = rows.iter().any(|row| row.terminal_garbage);
+        let has_terminal_garbage = rows
+            .iter()
+            .any(|row| row.terminal_garbage && !NetworksAdded::<T>::get(row.netuid));
         let basket_redeems =
             Self::basket_claim_redeems(basket_redeemable, has_terminal_garbage, false);
         let (basket_redeemable, forfeited, rows_to_sell, dust_rows) = if basket_redeems {

@@ -220,6 +220,12 @@ pub trait WeightInfo {
 		Self::set_reject_locked_alpha()
 	}
 
+	/// Single-map insert/remove on `ColdkeySwapAllowedFrom`; aliases `set_reject_locked_alpha`
+	/// until reference CI benchmarks measure it directly.
+	fn allow_coldkey_swap_from() -> Weight {
+		Self::set_reject_locked_alpha()
+	}
+
 	fn block_step_burn_recycle() -> Weight;
 }
 

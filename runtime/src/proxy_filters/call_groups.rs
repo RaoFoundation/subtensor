@@ -382,20 +382,14 @@ call_filter_group!(
     ]
 );
 
-// Proxy calls broad restricted grants may execute. `announce` is deliberately inventory-only:
-// the proxy pallet rejects it for every non-Any proxy because a hash cannot prove the deferred
-// payload satisfies the current origin filter.
+// Proxy calls broad restricted grants may execute. `announce`, `remove_proxies`, and
+// pure-proxy lifecycle calls stay `Any`-only (`AnyOnlyProxyCalls`).
 call_filter_group!(
     RestrictedProxyCalls,
     [
         RuntimeCall::Proxy(ProxyCall::proxy),
         RuntimeCall::Proxy(ProxyCall::add_proxy),
         RuntimeCall::Proxy(ProxyCall::remove_proxy),
-        RuntimeCall::Proxy(ProxyCall::remove_proxies),
-        RuntimeCall::Proxy(ProxyCall::create_pure),
-        RuntimeCall::Proxy(ProxyCall::kill_pure),
-        RuntimeCall::Proxy(ProxyCall::create_safe_pure),
-        RuntimeCall::Proxy(ProxyCall::kill_safe_pure),
         RuntimeCall::Proxy(ProxyCall::remove_announcement),
         RuntimeCall::Proxy(ProxyCall::reject_announcement),
         RuntimeCall::Proxy(ProxyCall::proxy_announced),
@@ -405,13 +399,20 @@ call_filter_group!(
 );
 
 call_filter_group!(
-    ProxyAnnouncementCalls,
-    [RuntimeCall::Proxy(ProxyCall::announce),]
+    AnyOnlyProxyCalls,
+    [
+        RuntimeCall::Proxy(ProxyCall::announce),
+        RuntimeCall::Proxy(ProxyCall::remove_proxies),
+        RuntimeCall::Proxy(ProxyCall::create_pure),
+        RuntimeCall::Proxy(ProxyCall::kill_pure),
+        RuntimeCall::Proxy(ProxyCall::create_safe_pure),
+        RuntimeCall::Proxy(ProxyCall::kill_safe_pure),
+    ]
 );
 
 /// Complete proxy-pallet inventory for deny proofs and metadata coverage.
 #[cfg(test)]
-pub(super) type ProxyCalls = (RestrictedProxyCalls, ProxyAnnouncementCalls);
+pub(super) type ProxyCalls = (RestrictedProxyCalls, AnyOnlyProxyCalls);
 
 // A neuron publishing its own commitment. Deposit-free on this runtime
 // (`CommitmentInitialDeposit` / `CommitmentFieldDeposit` are zero), so it
@@ -546,6 +547,7 @@ call_filter_group!(
     [
         RuntimeCall::SubtensorModule(SubtensorCall::schedule_swap_coldkey),
         RuntimeCall::SubtensorModule(SubtensorCall::swap_coldkey),
+        RuntimeCall::SubtensorModule(SubtensorCall::allow_coldkey_swap_from),
         RuntimeCall::SubtensorModule(SubtensorCall::announce_coldkey_swap),
         RuntimeCall::SubtensorModule(SubtensorCall::announce_coldkey_swap_v2),
         RuntimeCall::SubtensorModule(SubtensorCall::swap_coldkey_announced),
@@ -1143,7 +1145,7 @@ type CanonicalRailsCalls = (TusdCalls, LiquidityBookCalls, RailsCalls);
 // Pallets every granting proxy grants in full.
 type WholesalePalletCalls = (
     InfraCommonCalls,
-    ProxyAnnouncementCalls,
+    AnyOnlyProxyCalls,
     HashedAccountsCalls,
     HashedAccountChecks,
     SudoCalls,

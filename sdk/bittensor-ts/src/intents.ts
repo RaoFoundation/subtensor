@@ -494,7 +494,7 @@ async function prepare(intent: Intent, reader: IntentReader, context: IntentCont
       plan.warnings = [
         'irreversible: balance, stake, and subnet ownership move to the new coldkey',
         'make sure you control the new coldkey and have its mnemonic backed up',
-        'if the destination already holds assets, the swap merges into it',
+        'if the destination already exists on chain, it must first grant consent via allow_coldkey_swap_from',
       ]
       break
     }
@@ -516,6 +516,13 @@ async function prepare(intent: Intent, reader: IntentReader, context: IntentCont
     }
     case 'swap_coldkey_announced': plan.call = simpleCall(op, a); plan.warnings = ['irreversible: all balance, stake, and subnet ownership move to the announced destination']; break
     case 'clear_coldkey_swap_announcement': case 'dispute_coldkey_swap': case 'release_own_coldkey_swap_destination_reservation': plan.call = simpleCall(op, a); break
+    case 'allow_coldkey_swap_from': {
+      plan.call = sub('allow_coldkey_swap_from', { source_coldkey: a.source_coldkey_ss58 ?? null })
+      if (a.source_coldkey_ss58 != null) {
+        plan.warnings = [`permits ${String(a.source_coldkey_ss58)} to merge its coldkey state into this account once`]
+      }
+      break
+    }
     case 'trim_subnet': plan.call = simpleCall(op, a); break
     case 'trim_null_subnet_batch': plan.call = simpleCall(op, a); plan.warnings = ['a successful batch may only clean pending commits; read NullPruningTarget and SubnetworkN before continuing']; break
     case 'set_mechanism_count': plan.call = simpleCall(op, a); break

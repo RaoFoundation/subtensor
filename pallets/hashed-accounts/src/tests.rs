@@ -680,3 +680,25 @@ fn migrate_classical_in_place_binds_arbitrary_account_and_rotates() {
         assert_eq!(Accounts::<Test>::get(&permanent).unwrap().commitment, next1);
     });
 }
+
+#[test]
+fn registration_sponsor_is_recorded_and_cleared_on_first_rotation() {
+    new_test_ext().execute_with(|| {
+        let (pair0, descriptor, account) = fixture();
+        let payer = sponsor();
+        assert_ok!(HashedAccounts::register(
+            RuntimeOrigin::signed(payer.clone()),
+            descriptor.into(),
+        ));
+        assert_eq!(RegistrationSponsor::<Test>::get(&account), Some(payer));
+
+        let pub0 = pair0.public().0;
+        let pub1 = sp_core::sr25519::Pair::from_seed(&[3; 32]).public().0;
+        let next1 = subtensor_hashed::key_commitment(Scheme::Sr25519, &pub1);
+        let validated =
+            HashedAccounts::check_authorization(&account, Scheme::Sr25519, &pub0, 0, next1)
+                .unwrap();
+        assert_ok!(HashedAccounts::advance(&validated));
+        assert!(!RegistrationSponsor::<Test>::contains_key(&account));
+    });
+}

@@ -270,11 +270,6 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Whether `hotkey` is an account of the protocol that no coldkey may register or swap to.
-    pub fn is_system_hotkey(hotkey: &T::AccountId) -> bool {
-        Self::is_subnet_account_id(hotkey).is_some() || Self::is_index_hotkey(hotkey)
-    }
-
     /// Whether `hotkey` takes the root share of the dividends that its stake earns: a
     /// hotkey registered on root, or the TAO hotkey of the rails. The TAO hotkey holds root
     /// stake only and validates nothing, so it has no root uid; it earns as a parent of the

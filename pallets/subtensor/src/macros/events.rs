@@ -1211,6 +1211,13 @@ mod events {
             /// Holder's remaining owed shares on this validator after redemption.
             remaining_shares: u64,
         },
+        /// A destination coldkey updated which source coldkey is permitted to swap into it.
+        ColdkeySwapAllowedFromSet {
+            /// Destination coldkey granting or revoking consent.
+            destination_coldkey: T::AccountId,
+            /// Permitted source coldkey, or `None` when revoked.
+            source_coldkey: Option<T::AccountId>,
+        },
         /// A payer spent gamma at a service; the gamma is burned. The payer is a hotkey
         /// that spent from its deposit, which also emits `GammaSpent`, or an identity of
         /// another chain that paid through a bridge, which emits this event alone. The

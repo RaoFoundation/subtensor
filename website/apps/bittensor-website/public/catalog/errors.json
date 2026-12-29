@@ -105,8 +105,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1187,
-          "url": "/code/pallets/rails/src/lib.rs#L1187",
+          "line": 1188,
+          "url": "/code/pallets/rails/src/lib.rs#L1188",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -312,8 +312,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 402,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L402",
+          "line": 408,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L408",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -474,8 +474,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1273,
-          "url": "/code/pallets/rails/src/lib.rs#L1273",
+          "line": 1274,
+          "url": "/code/pallets/rails/src/lib.rs#L1274",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -492,8 +492,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1245,
-          "url": "/code/pallets/rails/src/lib.rs#L1245",
+          "line": 1246,
+          "url": "/code/pallets/rails/src/lib.rs#L1246",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -535,8 +535,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1147,
-          "url": "/code/pallets/rails/src/lib.rs#L1147",
+          "line": 1148,
+          "url": "/code/pallets/rails/src/lib.rs#L1148",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -607,8 +607,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 404,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L404",
+          "line": 410,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L410",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -625,8 +625,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1237,
-          "url": "/code/pallets/rails/src/lib.rs#L1237",
+          "line": 1238,
+          "url": "/code/pallets/rails/src/lib.rs#L1238",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -643,8 +643,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1239,
-          "url": "/code/pallets/rails/src/lib.rs#L1239",
+          "line": 1240,
+          "url": "/code/pallets/rails/src/lib.rs#L1240",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -688,8 +688,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/shield/src/lib.rs#L279",
+          "line": 280,
+          "url": "/code/pallets/shield/src/lib.rs#L280",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -733,8 +733,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1229,
-          "url": "/code/pallets/rails/src/lib.rs#L1229",
+          "line": 1230,
+          "url": "/code/pallets/rails/src/lib.rs#L1230",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -751,8 +751,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1217,
-          "url": "/code/pallets/rails/src/lib.rs#L1217",
+          "line": 1218,
+          "url": "/code/pallets/rails/src/lib.rs#L1218",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -769,8 +769,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1256,
-          "url": "/code/pallets/rails/src/lib.rs#L1256",
+          "line": 1257,
+          "url": "/code/pallets/rails/src/lib.rs#L1257",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -823,8 +823,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1206,
-          "url": "/code/pallets/rails/src/lib.rs#L1206",
+          "line": 1207,
+          "url": "/code/pallets/rails/src/lib.rs#L1207",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -841,8 +841,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1214,
-          "url": "/code/pallets/rails/src/lib.rs#L1214",
+          "line": 1215,
+          "url": "/code/pallets/rails/src/lib.rs#L1215",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -877,8 +877,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1226,
-          "url": "/code/pallets/rails/src/lib.rs#L1226",
+          "line": 1227,
+          "url": "/code/pallets/rails/src/lib.rs#L1227",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -1039,8 +1039,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1204,
-          "url": "/code/pallets/rails/src/lib.rs#L1204",
+          "line": 1205,
+          "url": "/code/pallets/rails/src/lib.rs#L1205",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -1093,8 +1093,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1202,
-          "url": "/code/pallets/rails/src/lib.rs#L1202",
+          "line": 1203,
+          "url": "/code/pallets/rails/src/lib.rs#L1203",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -1245,8 +1245,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1136,
-          "url": "/code/pallets/rails/src/lib.rs#L1136",
+          "line": 1137,
+          "url": "/code/pallets/rails/src/lib.rs#L1137",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -1514,7 +1514,7 @@
     },
     "CannotUseSystemAccount": {
       "code": "not_authorized",
-      "description": "The hotkey supplied for registration, hotkey swap, or subnet-owner-hotkey assignment is a reserved subnet system account. Use a regular user-generated hotkey instead; system accounts are derived per-subnet and rejected by `is_subnet_account_id`.",
+      "description": "The account supplied for registration, hotkey swap, coldkey swap, stake transfer, or subnet-owner-hotkey assignment is a reserved protocol account (`modl*`, including subnet and pallet custody accounts, or a vault or the TAO hotkey of the canonical bridge's hub). Use a regular user-generated account instead.",
       "docs_url": "/docs/errors/chain/CannotUseSystemAccount",
       "markdown_url": "/llms.mdx/docs/errors/chain/CannotUseSystemAccount/content.md",
       "pallets": [
@@ -1854,6 +1854,24 @@
         }
       ]
     },
+    "ColdkeySwapDestinationNotAllowed": {
+      "code": "not_authorized",
+      "description": "The destination coldkey of a coldkey swap already exists on chain and has not granted consent for this source coldkey. Call `allow_coldkey_swap_from(Some(source_coldkey))` from the destination coldkey first, or swap onto a fresh unused destination.",
+      "docs_url": "/docs/errors/chain/ColdkeySwapDestinationNotAllowed",
+      "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapDestinationNotAllowed/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 538,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L538",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
     "ColdkeySwapDestinationReservationNotFound": {
       "code": "not_found",
       "description": "No live coldkey-swap destination reservation exists for this account, so `release_own_coldkey_swap_destination_reservation` has nothing to free. Confirm the account is the reserved destination of an in-flight announcement.",
@@ -1874,7 +1892,7 @@
     },
     "ColdkeySwapDestinationReserved": {
       "code": "already_exists",
-      "description": "This account is reserved as the destination of an in-flight coldkey-swap announcement, so it cannot be registered as a hotkey and another coldkey cannot swap into it until that announcement is executed, cleared, released by the destination, reset by root, or the reservation TTL expires. Wait for the reservation to clear, have the destination call `release_own_coldkey_swap_destination_reservation`, or choose a different account. A gamma transfer that would open a deposit for such a coldkey fails the same way; send to its balance or an open deposit.",
+      "description": "This account is reserved as the destination of an in-flight coldkey-swap announcement or has granted coldkey-swap consent via `allow_coldkey_swap_from`, so it cannot be registered as a hotkey and another coldkey cannot swap into it until the announcement is executed, cleared, released by the destination, reset by root, its TTL expires, or consent is revoked with `allow_coldkey_swap_from(None)`. Wait for the reservation to clear, revoke consent with `allow_coldkey_swap_from(None)`, have the destination call `release_own_coldkey_swap_destination_reservation`, or choose a different account. A gamma transfer that would open a deposit for such a coldkey fails the same way; send to its balance or an open deposit.",
       "docs_url": "/docs/errors/chain/ColdkeySwapDestinationReserved",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapDestinationReserved/content.md",
       "pallets": [
@@ -2395,8 +2413,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 408,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L408",
+          "line": 414,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L414",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2413,8 +2431,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 388,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L388",
+          "line": 394,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L394",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2431,8 +2449,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 384,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L384",
+          "line": 390,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L390",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2773,8 +2791,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1193,
-          "url": "/code/pallets/rails/src/lib.rs#L1193",
+          "line": 1194,
+          "url": "/code/pallets/rails/src/lib.rs#L1194",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -2881,8 +2899,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1143,
-          "url": "/code/pallets/rails/src/lib.rs#L1143",
+          "line": 1144,
+          "url": "/code/pallets/rails/src/lib.rs#L1144",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -3241,8 +3259,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 398,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L398",
+          "line": 404,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L404",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3277,8 +3295,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1233,
-          "url": "/code/pallets/rails/src/lib.rs#L1233",
+          "line": 1234,
+          "url": "/code/pallets/rails/src/lib.rs#L1234",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -3295,8 +3313,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1263,
-          "url": "/code/pallets/rails/src/lib.rs#L1263",
+          "line": 1264,
+          "url": "/code/pallets/rails/src/lib.rs#L1264",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -3805,8 +3823,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1250,
-          "url": "/code/pallets/rails/src/lib.rs#L1250",
+          "line": 1251,
+          "url": "/code/pallets/rails/src/lib.rs#L1251",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -3823,8 +3841,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1275,
-          "url": "/code/pallets/rails/src/lib.rs#L1275",
+          "line": 1276,
+          "url": "/code/pallets/rails/src/lib.rs#L1276",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -3859,8 +3877,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1210,
-          "url": "/code/pallets/rails/src/lib.rs#L1210",
+          "line": 1211,
+          "url": "/code/pallets/rails/src/lib.rs#L1211",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -4021,8 +4039,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 406,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L406",
+          "line": 412,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L412",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -4075,8 +4093,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1280,
-          "url": "/code/pallets/rails/src/lib.rs#L1280",
+          "line": 1281,
+          "url": "/code/pallets/rails/src/lib.rs#L1281",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -4246,8 +4264,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 396,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L396",
+          "line": 402,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L402",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -4480,8 +4498,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1141,
-          "url": "/code/pallets/rails/src/lib.rs#L1141",
+          "line": 1142,
+          "url": "/code/pallets/rails/src/lib.rs#L1142",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -4544,8 +4562,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 400,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L400",
+          "line": 406,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L406",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -4589,8 +4607,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1235,
-          "url": "/code/pallets/rails/src/lib.rs#L1235",
+          "line": 1236,
+          "url": "/code/pallets/rails/src/lib.rs#L1236",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -4714,8 +4732,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1259,
-          "url": "/code/pallets/rails/src/lib.rs#L1259",
+          "line": 1260,
+          "url": "/code/pallets/rails/src/lib.rs#L1260",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -4993,8 +5011,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1200,
-          "url": "/code/pallets/rails/src/lib.rs#L1200",
+          "line": 1201,
+          "url": "/code/pallets/rails/src/lib.rs#L1201",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5083,8 +5101,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1168,
-          "url": "/code/pallets/rails/src/lib.rs#L1168",
+          "line": 1169,
+          "url": "/code/pallets/rails/src/lib.rs#L1169",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5101,8 +5119,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1161,
-          "url": "/code/pallets/rails/src/lib.rs#L1161",
+          "line": 1162,
+          "url": "/code/pallets/rails/src/lib.rs#L1162",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5119,8 +5137,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1159,
-          "url": "/code/pallets/rails/src/lib.rs#L1159",
+          "line": 1160,
+          "url": "/code/pallets/rails/src/lib.rs#L1160",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5137,8 +5155,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1164,
-          "url": "/code/pallets/rails/src/lib.rs#L1164",
+          "line": 1165,
+          "url": "/code/pallets/rails/src/lib.rs#L1165",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5155,8 +5173,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1166,
-          "url": "/code/pallets/rails/src/lib.rs#L1166",
+          "line": 1167,
+          "url": "/code/pallets/rails/src/lib.rs#L1167",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5173,8 +5191,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1157,
-          "url": "/code/pallets/rails/src/lib.rs#L1157",
+          "line": 1158,
+          "url": "/code/pallets/rails/src/lib.rs#L1158",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5747,8 +5765,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1261,
-          "url": "/code/pallets/rails/src/lib.rs#L1261",
+          "line": 1262,
+          "url": "/code/pallets/rails/src/lib.rs#L1262",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5855,8 +5873,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1268,
-          "url": "/code/pallets/rails/src/lib.rs#L1268",
+          "line": 1269,
+          "url": "/code/pallets/rails/src/lib.rs#L1269",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5972,8 +5990,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1181,
-          "url": "/code/pallets/rails/src/lib.rs#L1181",
+          "line": 1182,
+          "url": "/code/pallets/rails/src/lib.rs#L1182",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -6071,8 +6089,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1212,
-          "url": "/code/pallets/rails/src/lib.rs#L1212",
+          "line": 1213,
+          "url": "/code/pallets/rails/src/lib.rs#L1213",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -6098,8 +6116,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1252,
-          "url": "/code/pallets/rails/src/lib.rs#L1252",
+          "line": 1253,
+          "url": "/code/pallets/rails/src/lib.rs#L1253",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -6406,8 +6424,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 390,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L390",
+          "line": 396,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L396",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -6640,8 +6658,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1139,
-          "url": "/code/pallets/rails/src/lib.rs#L1139",
+          "line": 1140,
+          "url": "/code/pallets/rails/src/lib.rs#L1140",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -6703,8 +6721,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1175,
-          "url": "/code/pallets/rails/src/lib.rs#L1175",
+          "line": 1176,
+          "url": "/code/pallets/rails/src/lib.rs#L1176",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -6762,8 +6780,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1177,
-          "url": "/code/pallets/rails/src/lib.rs#L1177",
+          "line": 1178,
+          "url": "/code/pallets/rails/src/lib.rs#L1178",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -6834,8 +6852,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 540,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L540",
+          "line": 543,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L543",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -6915,8 +6933,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1132,
-          "url": "/code/pallets/rails/src/lib.rs#L1132",
+          "line": 1133,
+          "url": "/code/pallets/rails/src/lib.rs#L1133",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7104,8 +7122,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1266,
-          "url": "/code/pallets/rails/src/lib.rs#L1266",
+          "line": 1267,
+          "url": "/code/pallets/rails/src/lib.rs#L1267",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7203,8 +7221,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1196,
-          "url": "/code/pallets/rails/src/lib.rs#L1196",
+          "line": 1197,
+          "url": "/code/pallets/rails/src/lib.rs#L1197",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7266,8 +7284,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1190,
-          "url": "/code/pallets/rails/src/lib.rs#L1190",
+          "line": 1191,
+          "url": "/code/pallets/rails/src/lib.rs#L1191",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7284,8 +7302,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1221,
-          "url": "/code/pallets/rails/src/lib.rs#L1221",
+          "line": 1222,
+          "url": "/code/pallets/rails/src/lib.rs#L1222",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7302,8 +7320,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1219,
-          "url": "/code/pallets/rails/src/lib.rs#L1219",
+          "line": 1220,
+          "url": "/code/pallets/rails/src/lib.rs#L1220",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7374,8 +7392,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 410,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L410",
+          "line": 416,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L416",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7500,8 +7518,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1155,
-          "url": "/code/pallets/rails/src/lib.rs#L1155",
+          "line": 1156,
+          "url": "/code/pallets/rails/src/lib.rs#L1156",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7869,8 +7887,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1271,
-          "url": "/code/pallets/rails/src/lib.rs#L1271",
+          "line": 1272,
+          "url": "/code/pallets/rails/src/lib.rs#L1272",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7966,8 +7984,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1145,
-          "url": "/code/pallets/rails/src/lib.rs#L1145",
+          "line": 1146,
+          "url": "/code/pallets/rails/src/lib.rs#L1146",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8290,8 +8308,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1170,
-          "url": "/code/pallets/rails/src/lib.rs#L1170",
+          "line": 1171,
+          "url": "/code/pallets/rails/src/lib.rs#L1171",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8460,8 +8478,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1153,
-          "url": "/code/pallets/rails/src/lib.rs#L1153",
+          "line": 1154,
+          "url": "/code/pallets/rails/src/lib.rs#L1154",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8478,8 +8496,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1247,
-          "url": "/code/pallets/rails/src/lib.rs#L1247",
+          "line": 1248,
+          "url": "/code/pallets/rails/src/lib.rs#L1248",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8586,8 +8604,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1151,
-          "url": "/code/pallets/rails/src/lib.rs#L1151",
+          "line": 1152,
+          "url": "/code/pallets/rails/src/lib.rs#L1152",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8686,8 +8704,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1241,
-          "url": "/code/pallets/rails/src/lib.rs#L1241",
+          "line": 1242,
+          "url": "/code/pallets/rails/src/lib.rs#L1242",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8830,8 +8848,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 537,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L537",
+          "line": 540,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L540",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -8848,8 +8866,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1185,
-          "url": "/code/pallets/rails/src/lib.rs#L1185",
+          "line": 1186,
+          "url": "/code/pallets/rails/src/lib.rs#L1186",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8866,8 +8884,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/shield/src/lib.rs#L283",
+          "line": 284,
+          "url": "/code/pallets/shield/src/lib.rs#L284",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -8884,8 +8902,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1198,
-          "url": "/code/pallets/rails/src/lib.rs#L1198",
+          "line": 1199,
+          "url": "/code/pallets/rails/src/lib.rs#L1199",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8992,8 +9010,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1278,
-          "url": "/code/pallets/rails/src/lib.rs#L1278",
+          "line": 1279,
+          "url": "/code/pallets/rails/src/lib.rs#L1279",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -9136,8 +9154,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1243,
-          "url": "/code/pallets/rails/src/lib.rs#L1243",
+          "line": 1244,
+          "url": "/code/pallets/rails/src/lib.rs#L1244",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -9172,8 +9190,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1172,
-          "url": "/code/pallets/rails/src/lib.rs#L1172",
+          "line": 1173,
+          "url": "/code/pallets/rails/src/lib.rs#L1173",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -9335,8 +9353,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1149,
-          "url": "/code/pallets/rails/src/lib.rs#L1149",
+          "line": 1150,
+          "url": "/code/pallets/rails/src/lib.rs#L1150",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -9416,8 +9434,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1134,
-          "url": "/code/pallets/rails/src/lib.rs#L1134",
+          "line": 1135,
+          "url": "/code/pallets/rails/src/lib.rs#L1135",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -9470,8 +9488,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/shield/src/lib.rs#L281",
+          "line": 282,
+          "url": "/code/pallets/shield/src/lib.rs#L282",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -9488,8 +9506,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 386,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L386",
+          "line": 392,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L392",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -9641,8 +9659,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/shield/src/lib.rs#L285",
+          "line": 286,
+          "url": "/code/pallets/shield/src/lib.rs#L286",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -9704,8 +9722,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 394,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L394",
+          "line": 400,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L400",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -9722,8 +9740,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 392,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L392",
+          "line": 398,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L398",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]

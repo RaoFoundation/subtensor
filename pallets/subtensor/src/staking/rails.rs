@@ -331,7 +331,7 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
         let hotkey: T::AccountId = pallet.into_sub_account_truncating((*b"rtv/", index));
         let coldkey: T::AccountId = pallet.into_sub_account_truncating((*b"rtc/", index));
         if !Uids::<T>::contains_key(NetUid::ROOT, &hotkey) {
-            let _ = Self::create_account_if_non_existent(&coldkey, &hotkey);
+            let _ = Self::create_protocol_hotkey_account(&coldkey, &hotkey);
             Self::append_neuron(NetUid::ROOT, &hotkey, Self::get_current_block_as_u64());
         }
         hotkey

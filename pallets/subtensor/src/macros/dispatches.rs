@@ -1069,7 +1069,7 @@ mod dispatches {
         #[pallet::call_index(59)]
         #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::register_network().saturating_add(Pallet::<T>::hotkey_owner_policy_weight().saturating_mul(2)))]
         pub fn register_network(origin: OriginFor<T>, hotkey: T::AccountId) -> DispatchResult {
-            Self::do_register_network(origin, &hotkey, 1, None)
+            Self::do_register_network(origin, &hotkey, 1, None).map(|_| ())
         }
 
         /// Facility extrinsic for user to get taken from faucet
@@ -1253,7 +1253,7 @@ mod dispatches {
             hotkey: T::AccountId,
             identity: Option<SubnetIdentityOfV3>,
         ) -> DispatchResult {
-            Self::do_register_network(origin, &hotkey, 1, identity)
+            Self::do_register_network(origin, &hotkey, 1, identity).map(|_| ())
         }
 
         /// The implementation for the extrinsic unstake_all: Removes all stake from a hotkey account across all subnets and adds it onto a coldkey.
@@ -3548,6 +3548,19 @@ mod dispatches {
         ) -> DispatchResultWithPostInfo {
             let coldkey: T::AccountId = ensure_signed(origin)?;
             Self::do_redeem_basket(coldkey, hotkey, shares, min_tao_out)
+        }
+
+        /// Grants or revokes one-shot permission for `source_coldkey` to merge into the
+        /// caller via `swap_coldkey`. Required only when the destination already exists on
+        /// chain; fresh unused destinations still accept `swap_coldkey` in a single call.
+        #[pallet::call_index(201)]
+        #[pallet::weight((<T as Config>::WeightInfo::allow_coldkey_swap_from(), DispatchClass::Normal, Pays::Yes))]
+        pub fn allow_coldkey_swap_from(
+            origin: OriginFor<T>,
+            source_coldkey: Option<T::AccountId>,
+        ) -> DispatchResult {
+            let destination_coldkey = ensure_signed(origin)?;
+            Self::do_allow_coldkey_swap_from(&destination_coldkey, source_coldkey)
         }
     }
 }

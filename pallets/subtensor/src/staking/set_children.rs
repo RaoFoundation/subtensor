@@ -658,11 +658,15 @@ impl<T: Config> Pallet<T> {
                         log::debug!(
                             "Dropping pending children of {hotkey:?} on {netuid:?}: a pending child was disassociated after scheduling"
                         );
-                    } else if children.iter().any(|(_, child)| Self::is_system_hotkey(child)) {
-                        // A hotkey of the protocol is nobody's child. A runtime before the
-                        // index hotkeys let a validator name one; that schedule is dropped.
+                    } else if children.iter().any(|(_, child)| {
+                        Self::is_subnet_account_id(child).is_some() || Self::is_index_hotkey(child)
+                    }) {
+                        // An index hotkey, or the account of a subnet, is nobody's child. A
+                        // runtime before the index hotkeys let a validator name one; that
+                        // schedule is dropped. The hotkey of a lease is a system account too
+                        // (`is_system_account`), and may still be a child.
                         log::debug!(
-                            "Dropping pending children of {hotkey:?} on {netuid:?}: a pending child is a system hotkey"
+                            "Dropping pending children of {hotkey:?} on {netuid:?}: a pending child is an index hotkey or a subnet account"
                         );
                     } else if children.is_empty()
                         || Self::hotkey_meets_childkey_threshold(&hotkey, netuid)

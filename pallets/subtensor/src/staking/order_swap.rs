@@ -238,7 +238,7 @@ impl<T: Config> OrderSwapInterface<T::AccountId> for Pallet<T> {
     }
 
     fn register_pallet_hotkey(coldkey: &T::AccountId, hotkey: &T::AccountId) -> DispatchResult {
-        Self::create_account_if_non_existent(coldkey, hotkey)
+        Self::create_protocol_hotkey_account(coldkey, hotkey)
     }
 
     fn pallet_hotkey_registered(coldkey: &T::AccountId, hotkey: &T::AccountId) -> bool {

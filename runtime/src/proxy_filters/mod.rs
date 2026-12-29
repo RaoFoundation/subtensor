@@ -741,7 +741,7 @@ mod tests {
                 GammaDepositAuthorityCalls,
                 ServiceCalls,
             )>();
-        let denied = &denied | &group_calls::<ProxyAnnouncementCalls>();
+        let denied = &denied | &group_calls::<AnyOnlyProxyCalls>();
         let denied = &denied
             | &group_calls::<(
                 MevShieldStoreEncryptedCalls,
@@ -781,7 +781,7 @@ mod tests {
                 GammaDepositAuthorityCalls,
                 ServiceCalls,
             )>();
-        let denied = &denied | &group_calls::<ProxyAnnouncementCalls>();
+        let denied = &denied | &group_calls::<AnyOnlyProxyCalls>();
         let denied = &denied
             | &group_calls::<(
                 MevShieldStoreEncryptedCalls,
@@ -1066,14 +1066,25 @@ mod tests {
         for call in calls {
             let metadata = call.get_call_metadata();
             let name = format!("{}::{}", metadata.pallet_name, metadata.function_name);
+            let is_pure = matches!(
+                call,
+                RuntimeCall::Proxy(
+                    pallet_subtensor_proxy::Call::create_safe_pure { .. }
+                        | pallet_subtensor_proxy::Call::kill_safe_pure { .. }
+                )
+            );
             for proxy_type in all_proxy_types() {
-                let expected = matches!(
-                    proxy_type,
-                    ProxyType::Any
-                        | ProxyType::NonTransfer
-                        | ProxyType::NonFungible
-                        | ProxyType::NonCritical
-                );
+                let expected = if is_pure {
+                    matches!(proxy_type, ProxyType::Any)
+                } else {
+                    matches!(
+                        proxy_type,
+                        ProxyType::Any
+                            | ProxyType::NonTransfer
+                            | ProxyType::NonFungible
+                            | ProxyType::NonCritical
+                    )
+                };
                 assert_eq!(proxy_type.filter(&call), expected, "{proxy_type:?}: {name}");
                 assert_eq!(allowed_calls(proxy_type).contains(&name), expected);
             }
@@ -1087,7 +1098,7 @@ mod tests {
             | &group_calls::<ColdkeySwapCalls>();
         let denied = &denied | &group_calls::<(EvmCalls, CrowdloanCalls, MultisigCalls)>();
         let denied = &denied | &group_calls::<(BasketTradingCalls, GammaSpendCalls)>();
-        let denied = &denied | &group_calls::<ProxyAnnouncementCalls>();
+        let denied = &denied | &group_calls::<AnyOnlyProxyCalls>();
         let denied = &denied
             | &group_calls::<(
                 MevShieldStoreEncryptedCalls,

@@ -959,14 +959,15 @@ the length of the list of a vault is a part of the weight of those calls.
 
 - **No other account can make the list longer.** An account that has a key can refuse
   stake that others send to it at a new hotkey. An account of the hub has no key. So
-  the staking pallet refuses for it. It knows an account of the hub by its first
-  bytes (`is_hub_account`). It takes no transfer of stake to such an account at a
-  hotkey that is not in the list. And it takes no swap of a coldkey into such an
-  account: a swap would hand over hotkeys and subnets, and what those earn is staked
-  for their owner with no check. Nor into an account of the tUSD/TAO pool
-  (`is_pool_account`): a swap moves the source's tUSD and pool shares, and nobody could
-  take them out of the pool's own accounts. A gift at a hotkey where the vault stakes already
-  adds no hotkey, and stays allowed.
+  the staking pallet refuses for it. It treats the accounts of the hub as it treats
+  every account of the protocol (`is_system_account`): the accounts that a pallet
+  derives, by their first bytes, and the two vaults and the TAO hotkey of the hub by
+  name. It takes no transfer of stake to such an account, at any hotkey: a gift would
+  be a position that the hub does not count. And it takes no swap of a coldkey into
+  such an account: a swap would hand over hotkeys and subnets, and what those earn is
+  staked for their owner with no check. The accounts of the tUSD/TAO pool are the
+  protocol's too: a swap moves the source's tUSD and pool shares, and nobody could take
+  them out of the pool's own accounts.
 - **The weight counts the list as it is.** The benchmarks measure a vault that stakes
   only where the hub put its stake for them. The list can be longer. A validator that
   left a basket can stay in it: the staking pallet keeps a hotkey while a rounding

@@ -350,10 +350,7 @@ impl<T: Config> CheckWeights<T> {
         reveal_round: u64,
         cr_version: u16,
     ) -> Result<(), Error<T>> {
-        ensure!(
-            reveal_round >= pallet_drand::LastStoredRound::<T>::get(),
-            Error::<T>::InvalidRevealRound
-        );
+        Pallet::<T>::ensure_valid_reveal_round(reveal_round)?;
         ensure!(
             cr_version == Pallet::<T>::get_commit_reveal_weights_version(),
             Error::<T>::IncorrectCommitRevealVersion
@@ -496,10 +493,8 @@ impl<T: Config> CheckWeights<T> {
                 reveal_round,
                 ..
             } => Self::check_timelocked_commit(*netuid, commit.len(), *reveal_round, 4),
-            Call::commit_timelocked_mechanism_weights_for { reveal_round, .. }
-                if *reveal_round < pallet_drand::LastStoredRound::<T>::get() =>
-            {
-                Err(Error::<T>::InvalidRevealRound)
+            Call::commit_timelocked_mechanism_weights_for { reveal_round, .. } => {
+                Pallet::<T>::ensure_valid_reveal_round(*reveal_round)
             }
             // Plain weight setting always fails at dispatch on a commit-reveal subnet and
             // the call is `Pays::No`; refuse it before it takes block space.

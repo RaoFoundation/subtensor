@@ -10,6 +10,7 @@ from .base import Intent
 from .batch import Batch
 from .children import DecreaseTake, IncreaseTake, SetChildkeyTake, SetChildren, SetTake
 from .coldkey import (
+    AllowColdkeySwapFrom,
     ClearColdkeySwapAnnouncement,
     DisputeColdkeySwap,
     SwapColdkey,
@@ -148,6 +149,7 @@ __all__ = [
     "AddProxy",
     "AddStake",
     "AddStakeLimit",
+    "AllowColdkeySwapFrom",
     "AnnounceProxyCall",
     "AssociateEvmKey",
     "AssociateHotkey",

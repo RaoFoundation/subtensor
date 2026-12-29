@@ -173,6 +173,7 @@ INTENT_SAMPLES: dict[str, dict] = {
     "clear_coldkey_swap_announcement": {},
     "release_own_coldkey_swap_destination_reservation": {},
     "dispute_coldkey_swap": {},
+    "allow_coldkey_swap_from": {"source_coldkey_ss58": BOB},
     "set_hyperparameter": {"netuid": 1, "name": "immunity_period", "value": 42},
     "set_subnet_emission_weights": {
         "netuid": 1,

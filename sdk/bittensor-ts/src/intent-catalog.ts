@@ -334,6 +334,39 @@ export const INTENT_CATALOG = [
     ]
   },
   {
+    "name": "allow_coldkey_swap_from",
+    "summary": "Grant or revoke one-shot consent for another coldkey to swap into this coldkey.",
+    "description": "Grant or revoke one-shot consent for another coldkey to swap into this coldkey.\n\nSigned by the **destination** coldkey before `swap_coldkey` when the\ndestination already exists on chain. Pass `source_coldkey_ss58` to allow\nthat source coldkey to merge into this account once (consumed atomically on\nswap), or omit it / pass `None` to revoke any pending consent.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "SubtensorModule",
+        "allow_coldkey_swap_from"
+      ]
+    ],
+    "docs_url": "https://www.bittensor.com/docs/tx/allow-coldkey-swap-from",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "source_coldkey_ss58": {
+          "type": "string",
+          "description": "Source coldkey permitted to swap into this coldkey once; omit to revoke."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "mev_shield_default": false,
+    "mev_shield_required": false,
+    "all_amount_fields": [],
+    "defaults": {
+      "source_coldkey_ss58": null
+    },
+    "money_fields": []
+  },
+  {
     "name": "announce_proxy_call",
     "summary": "Commit the hash of a future proxy call (delayed-proxy announce step).",
     "description": "Commit the hash of a future proxy call (delayed-proxy announce step).\n\nA delegate whose grant has `delay` > 0 must publish the call hash here\nand wait before `execute_proxy_announced` can reveal and run it. The\nchain stores only the hash; keep the plaintext locally (the CLI's\nprotected-account store does this). The deposit reserved for the\nannouncement is returned when the call is executed, removed, or rejected.",
@@ -6080,7 +6113,7 @@ export const INTENT_CATALOG = [
   {
     "name": "swap_coldkey",
     "summary": "Swap this coldkey to a new coldkey, immediately.",
-    "description": "Swap this coldkey to a new coldkey, immediately.\n\nMoves the signing coldkey's transferable TAO, stake, locks, subnet\nownership, and hotkeys to `new_coldkey_ss58`, merging with any assets\nthe destination already holds. Reserved TAO, such as proxy deposits, and\nproxy grants stay with the old coldkey. The destination must differ from the\nsigning coldkey, must not be a hotkey, must not hold active locks or keep a\ndifferent lock mode on a subnet where the signing coldkey holds a lock, and\nthe combined swap work must fit one call.\nOnly a completed swap is charged the key-swap cost (0.1 TAO, recycled).\nIrreversible once included. Before swapping, be certain you control the\nnew coldkey and have its mnemonic backed up.",
+    "description": "Swap this coldkey to a new coldkey, immediately.\n\nMoves the signing coldkey's transferable TAO, stake, locks, subnet\nownership, and hotkeys to `new_coldkey_ss58`, merging with any assets\nthe destination already holds. If the destination already exists on chain\n(other than a blank hashed account registered by the signing coldkey, fresh\npure proxy, or an account controlled by the signing coldkey via an immediate\n`Any` proxy), the destination must first grant one-shot consent via\n`SubtensorModule::allow_coldkey_swap_from`. Reserved TAO, such as proxy\ndeposits, and proxy grants stay with the old coldkey. The destination must\ndiffer from the signing coldkey, must not be a hotkey or protocol account,\nmust not hold active locks or keep a different lock mode on a subnet where\nthe signing coldkey holds a lock, and the combined swap work must fit one\ncall.\nOnly a completed swap is charged the key-swap cost (0.1 TAO, recycled).\nIrreversible once included. Before swapping, be certain you control the\nnew coldkey and have its mnemonic backed up.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,

@@ -1468,6 +1468,27 @@ impl<T: Config> Pallet<T> {
             return Weight::zero();
         }
 
+        // System hotkeys may only take over a subnet they actively lease; unrelated,
+        // expired, or terminated protocol hotkeys are rejected.
+        let mut lease_check_weight = Weight::zero();
+        if Self::is_system_account(&king_hotkey) {
+            lease_check_weight = T::DbWeight::get().reads(4);
+            let now_block = frame_system::Pallet::<T>::block_number();
+            let active_lease = crate::SubnetUidToLeaseId::<T>::get(netuid)
+                .and_then(|lease_id| {
+                    crate::SubnetLeases::<T>::get(lease_id).map(|lease| (lease_id, lease))
+                })
+                .is_some_and(|(lease_id, lease)| {
+                    lease.coldkey == new_owner_coldkey
+                        && lease.hotkey == king_hotkey
+                        && !Self::lease_has_terminated(lease_id, &lease)
+                        && lease.end_block.is_none_or(|end| now_block < end)
+                });
+            if !active_lease {
+                return lease_check_weight;
+            }
+        }
+
         // Wrap neuron registration + owner handover transactionally so a failed handover
         // can never leak neuron evictions or return zero weight after doing work.
         frame_support::storage::with_transaction(|| {
@@ -1477,9 +1498,10 @@ impl<T: Config> Pallet<T> {
                     Self::register_neuron(netuid, &king_hotkey)?;
                 }
 
-                // Reassign subnet owner hotkey and owner coldkey.
-                let locks_weight = Self::set_subnet_owner_hotkey_weighing(netuid, &king_hotkey)?;
+                // Reassign subnet owner coldkey before owner hotkey so protocol-owned
+                // hotkeys (e.g. lease keys) pass the owner-binding guard.
                 SubnetOwner::<T>::insert(netuid, new_owner_coldkey.clone());
+                let locks_weight = Self::set_subnet_owner_hotkey_weighing(netuid, &king_hotkey)?;
                 Self::deposit_event(Event::SubnetOwnerChanged {
                     netuid,
                     old_coldkey: current_owner_coldkey.clone(),
@@ -1493,6 +1515,7 @@ impl<T: Config> Pallet<T> {
             }
         })
         .unwrap_or_else(|_| T::DbWeight::get().reads(10))
+        .saturating_add(lease_check_weight)
     }
 
     /// Ensure the coldkey does not have a blocking lock on any subnet.
@@ -1900,6 +1923,9 @@ impl<T: Config> Pallet<T> {
                 || new_is_owner_hotkey
                 || has_hotkey_lock
                 || has_decaying_hotkey_lock
+                || LockingColdkeys::<T>::iter_key_prefix((netuid, old_hotkey))
+                    .next()
+                    .is_some()
             {
                 netuids_to_transfer.push((
                     netuid,
@@ -1907,7 +1933,7 @@ impl<T: Config> Pallet<T> {
                     old_is_owner_hotkey || new_is_owner_hotkey,
                 ));
             }
-            reads = reads.saturating_add(5);
+            reads = reads.saturating_add(6);
         }
 
         // Build a concrete transfer list from the hotkey-to-coldkey index.
@@ -1948,9 +1974,15 @@ impl<T: Config> Pallet<T> {
                         lending_weight
                             .saturating_accrue(T::Lending::lock_move_weight(&coldkey, *netuid));
                         T::Lending::on_lock_move(&coldkey, old_hotkey, new_hotkey, *netuid);
-                        Self::add_locking_coldkey(new_hotkey, *netuid, &coldkey);
+                        reads = reads.saturating_add(1);
+                        if T::Lending::buy_long_lock_hotkey(&coldkey, *netuid).as_ref()
+                            == Some(new_hotkey)
+                        {
+                            Self::add_locking_coldkey(new_hotkey, *netuid, &coldkey);
+                            writes = writes.saturating_add(1);
+                        }
                         Self::maybe_remove_locking_coldkey(old_hotkey, *netuid, &coldkey);
-                        writes = writes.saturating_add(2);
+                        writes = writes.saturating_add(1);
                     }
                 } else {
                     Self::maybe_remove_locking_coldkey(old_hotkey, *netuid, &coldkey);
@@ -2536,8 +2568,8 @@ impl<T: Config> Pallet<T> {
 
         (
             read_all,
-            last_item.map(|((coldkey, _, hotkey), _)| {
-                Lock::<T>::hashed_key_for((&coldkey, netuid, &hotkey))
+            last_item.map(|((coldkey, nu, hotkey), _)| {
+                Lock::<T>::hashed_key_for((&coldkey, nu, &hotkey))
             }),
         )
     }

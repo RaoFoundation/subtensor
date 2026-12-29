@@ -1,5 +1,6 @@
 #![allow(clippy::arithmetic_side_effects, clippy::unwrap_used)]
 
+use codec::Decode;
 use frame_support::{assert_err, assert_noop, assert_ok, weights::Weight};
 use sp_core::{H160, U256};
 use sp_runtime::traits::{AccountIdConversion, Hash};
@@ -7,8 +8,9 @@ use substrate_fixed::types::I96F32;
 use subtensor_runtime_common::{
     AlphaBalance, NetUid, TaoBalance, Token,
     rails::{
-        BASKET_ACCOUNT_TAG, BASKET_MAX_STAKING_HOTKEYS, BridgedPayment, HUB_PALLET_ID,
-        LIQUIDITY_BOOK_PALLET_ID, OriginChain, Payer, RailsStaking, SubnetStatus, is_pool_account,
+        ALPHA_VAULT_ACCOUNT, BASKET_ACCOUNT_TAG, BASKET_MAX_STAKING_HOTKEYS, BridgedPayment,
+        HUB_PALLET_ID, LIQUIDITY_BOOK_PALLET_ID, OriginChain, Payer, RailsStaking, SubnetStatus,
+        TAO_HOTKEY_ACCOUNT, TAO_VAULT_ACCOUNT, is_pool_account,
     },
 };
 
@@ -724,6 +726,66 @@ fn no_coldkey_is_swapped_into_an_account_of_the_pool() {
         assert!(!is_pool_account(&other));
         assert!(!is_pool_account(&basket_account(7)));
         assert!(!is_pool_account(&U256::from(8_601)));
+    });
+}
+
+/// The two vaults of the hub and the TAO hotkey are hashes, not accounts that a pallet
+/// derives, and they are the protocol's all the same: no coldkey is swapped into them,
+/// sends them stake or takes them as its hotkey. And another pallet, which may own a
+/// derived hotkey, gets no index hotkey.
+#[test]
+fn the_hashed_accounts_of_the_hub_are_accounts_of_the_protocol() {
+    new_test_ext(1).execute_with(|| {
+        let known = |bytes: [u8; 32]| U256::decode(&mut &bytes[..]).unwrap();
+        let tao_hotkey = known(TAO_HOTKEY_ACCOUNT);
+        let validator = root_validator(8_001, 0);
+        let source = U256::from(8_900);
+        let cost = SubtensorModule::get_key_swap_cost();
+        add_balance_to_coldkey_account(&source, cost + ExistentialDeposit::get());
+
+        for account in [
+            known(TAO_VAULT_ACCOUNT),
+            known(ALPHA_VAULT_ACCOUNT),
+            tao_hotkey,
+        ] {
+            assert!(SubtensorModule::is_system_account(&account));
+            assert_err!(
+                SubtensorModule::do_swap_coldkey(&source, &account),
+                Error::<Test>::CannotUseSystemAccount
+            );
+            assert_eq!(
+                send_root_stake(&source, &account, &validator, TAO),
+                Err(Error::<Test>::CannotUseSystemAccount.into())
+            );
+            assert_noop!(
+                SubtensorModule::try_associate_hotkey(RuntimeOrigin::signed(source), account),
+                Error::<Test>::CannotUseSystemAccount
+            );
+        }
+
+        let pallet: U256 = frame_support::PalletId(*b"bt/other").into_account_truncating();
+        let derived: U256 =
+            frame_support::PalletId(*b"bt/other").into_sub_account_truncating(*b"hkey");
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &pallet, &derived
+        ));
+        for index in [SubtensorModule::index_hotkey(NetUid::from(1)), tao_hotkey] {
+            assert_noop!(
+                SubtensorModule::create_account_if_non_existent(&pallet, &index),
+                Error::<Test>::CannotUseSystemAccount
+            );
+            // Nor does a coldkey that claimed it before the upgrade register it.
+            Owner::<Test>::insert(index, source);
+            assert_err!(
+                SubtensorModule::do_register_network(
+                    RuntimeOrigin::signed(source),
+                    &index,
+                    1,
+                    None
+                ),
+                Error::<Test>::CannotUseSystemAccount
+            );
+        }
     });
 }
 

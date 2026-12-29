@@ -2621,34 +2621,43 @@ impl Client {
                 key_hex.push(hex);
             }
         }
-        let mut params = vec![json!(key_hex)];
-        if let Some(hash) = block_hash {
-            params.push(JsonValue::String(hash.to_string()));
-        }
-        let value = self.rpc_value("state_queryStorageAt", JsonValue::Array(params))?;
-        let sets = value
-            .as_array()
-            .ok_or_else(|| CoreError::Rpc("state_queryStorageAt returned a non-array".into()))?;
-        let changes = sets
-            .first()
-            .and_then(JsonValue::as_object)
-            .and_then(|set| set.get("changes"))
-            .and_then(JsonValue::as_array)
-            .ok_or_else(|| CoreError::Rpc("state_queryStorageAt omitted changes".into()))?;
+        let chunk_size = usize::try_from(STORAGE_PAGE_SIZE).unwrap_or(1_000);
+        let pinned_head = match block_hash {
+            Some(_) => None,
+            None if key_hex.len() > chunk_size => Some(self.block_hash(None)?),
+            None => None,
+        };
+        let effective_hash = block_hash.or(pinned_head.as_deref());
         let mut by_key: HashMap<String, Option<String>> = HashMap::new();
-        for change in changes {
-            let pair = change
-                .as_array()
-                .ok_or_else(|| CoreError::Rpc("storage change is not a pair".into()))?;
-            let key = pair
+        for chunk in key_hex.chunks(chunk_size) {
+            let mut params = vec![json!(chunk)];
+            if let Some(hash) = effective_hash {
+                params.push(JsonValue::String(hash.to_string()));
+            }
+            let value = self.rpc_value("state_queryStorageAt", JsonValue::Array(params))?;
+            let sets = value.as_array().ok_or_else(|| {
+                CoreError::Rpc("state_queryStorageAt returned a non-array".into())
+            })?;
+            let changes = sets
                 .first()
-                .and_then(JsonValue::as_str)
-                .ok_or_else(|| CoreError::Rpc("storage change has no key".into()))?;
-            let raw = pair
-                .get(1)
-                .and_then(JsonValue::as_str)
-                .map(ToString::to_string);
-            by_key.insert(key.to_ascii_lowercase(), raw);
+                .and_then(JsonValue::as_object)
+                .and_then(|set| set.get("changes"))
+                .and_then(JsonValue::as_array)
+                .ok_or_else(|| CoreError::Rpc("state_queryStorageAt omitted changes".into()))?;
+            for change in changes {
+                let pair = change
+                    .as_array()
+                    .ok_or_else(|| CoreError::Rpc("storage change is not a pair".into()))?;
+                let key = pair
+                    .first()
+                    .and_then(JsonValue::as_str)
+                    .ok_or_else(|| CoreError::Rpc("storage change has no key".into()))?;
+                let raw = pair
+                    .get(1)
+                    .and_then(JsonValue::as_str)
+                    .map(ToString::to_string);
+                by_key.insert(key.to_ascii_lowercase(), raw);
+            }
         }
         Ok(keys
             .iter()

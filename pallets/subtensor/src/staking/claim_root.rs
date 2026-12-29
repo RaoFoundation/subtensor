@@ -811,7 +811,9 @@ impl<T: Config> Pallet<T> {
             .saturating_add(u32::try_from(holdings.len()).unwrap_or(u32::MAX));
         let valued_holdings = Self::plan_basket_claim_rows(holdings, owed_shares, shares_total)?;
 
-        let has_terminal_garbage = valued_holdings.iter().any(|row| row.terminal_garbage);
+        let has_terminal_garbage = valued_holdings
+            .iter()
+            .any(|row| row.terminal_garbage && !NetworksAdded::<T>::get(row.netuid));
         // Threshold check against the payout the claim can actually make: the owed fraction
         // of the redeemed (non-dust) rows' realizable value. A claim that would sell nothing
         // is a no-op that burns nothing.
@@ -920,60 +922,79 @@ impl<T: Config> Pallet<T> {
 
                 *realized = realized.saturating_add(1);
 
-                let debited = Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
-                    hotkey,
-                    &escrow,
-                    *netuid,
-                    take.into(),
-                );
-                if debited.is_zero() {
-                    continue;
-                }
-                if !netuid.is_root() {
-                    // Settle + shrink live total by the exact debited alpha.
-                    Self::note_basket_holding_decrease(hotkey, *netuid, debited.to_u64());
-                }
-
                 if netuid.is_root() {
-                    // Root slot: already TAO (1:1), reassigned or transferred out below.
-                    root_slot_tao = root_slot_tao.saturating_add(debited.to_u64());
+                    let debited = Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
+                        hotkey,
+                        &escrow,
+                        *netuid,
+                        take.into(),
+                    );
+                    if !debited.is_zero() {
+                        // Root slot: already TAO (1:1), reassigned or transferred out below.
+                        root_slot_tao = root_slot_tao.saturating_add(debited.to_u64());
+                    }
                     continue;
                 }
 
                 if *terminal_garbage {
-                    Self::flow_burn(*netuid, debited);
-                    Self::burn_subnet_alpha(*netuid, debited);
-                    Self::deposit_event(Event::BasketAlphaWrittenOff {
-                        hotkey: hotkey.clone(),
-                        netuid: *netuid,
-                        alpha: debited,
-                    });
-                    written_off = written_off.saturating_add(1);
+                    let debited = Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
+                        hotkey,
+                        &escrow,
+                        *netuid,
+                        take.into(),
+                    );
+                    if !debited.is_zero() {
+                        Self::note_basket_holding_decrease(hotkey, *netuid, debited.to_u64());
+                        Self::write_off_basket_alpha(hotkey, *netuid, debited);
+                        written_off = written_off.saturating_add(1);
+                    }
                     continue;
                 }
 
-                // Sell the slice to TAO.
-                let tao = match Self::sell_basket_alpha_for_root_tao(*netuid, debited) {
-                    Ok(tao) => tao,
-                    Err(err)
-                        if T::SwapInterface::classify_failure(&err)
-                            == SwapFailureKind::TerminalLiquidity =>
-                    {
-                        // The sale helper rolls back all of its chunks on failure. The stake
-                        // decrease above remains in this outer transaction, so the exact slice
-                        // can be written off without disturbing any healthy slot.
-                        Self::flow_burn(*netuid, debited);
-                        Self::burn_subnet_alpha(*netuid, debited);
-                        Self::deposit_event(Event::BasketAlphaWrittenOff {
-                            hotkey: hotkey.clone(),
-                            netuid: *netuid,
-                            alpha: debited,
-                        });
-                        written_off = written_off.saturating_add(1);
-                        continue;
-                    }
+                // Debit and sell the slice inside a per-holding storage layer so a live
+                // zero-output/zero-consumed fill rolls back cleanly without round-tripping
+                // escrow through the share pool.
+                let outcome: Result<Option<(TaoBalance, bool)>, DispatchError> =
+                    with_transaction(|| {
+                        let debited = Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
+                            hotkey,
+                            &escrow,
+                            *netuid,
+                            take.into(),
+                        );
+                        if debited.is_zero() {
+                            return TransactionOutcome::Rollback(Ok(None));
+                        }
+                        Self::note_basket_holding_decrease(hotkey, *netuid, debited.to_u64());
+                        let (tao, unsold) =
+                            match Self::sell_basket_alpha_for_root_tao(*netuid, debited) {
+                                Ok(res) => res,
+                                Err(err)
+                                    if T::SwapInterface::classify_failure(&err)
+                                        == SwapFailureKind::ZeroOutput =>
+                                {
+                                    return TransactionOutcome::Rollback(Ok(None));
+                                }
+                                Err(err) => return TransactionOutcome::Rollback(Err(err)),
+                            };
+                        let wrote_off =
+                            Self::settle_unsold_basket_alpha(hotkey, &escrow, *netuid, unsold);
+                        if tao.is_zero() && !wrote_off {
+                            return TransactionOutcome::Rollback(Ok(None));
+                        }
+                        TransactionOutcome::Commit(Ok(Some((tao, wrote_off))))
+                    });
+                let (tao, wrote_off) = match outcome {
+                    Ok(Some(res)) => res,
+                    Ok(None) => continue,
                     Err(err) => return TransactionOutcome::Rollback(Err(err)),
                 };
+                if tao.is_zero() {
+                    if wrote_off {
+                        written_off = written_off.saturating_add(1);
+                    }
+                    continue;
+                }
 
                 // Record root sell (reduces protocol cost) and the fund's extraction.
                 SubnetRootSellTao::<T>::mutate(*netuid, |total| {
@@ -1282,7 +1303,8 @@ impl<T: Config> Pallet<T> {
     /// forever — a claim's pro-rata take floors to zero whenever `slot_alpha < P / owed`, so
     /// tiny holdings are never redeemed, yet every claim charges weight per holding row.
     ///
-    /// The rule is keyed off the actual holdings alone; there is no exempt set. A holding
+    /// The rule is keyed off the actual holdings alone, except live-subnet holdings that
+    /// currently realize zero or lack a quote (which remain in place without burning). A holding
     /// below the claim threshold is by definition too small to pay any claimant, so nothing
     /// deliberate is lost by cashing it: a position bought with `swap_basket` is at least
     /// `DefaultMinStake` at entry, far above the threshold, and only reaches it after its
@@ -1311,23 +1333,21 @@ impl<T: Config> Pallet<T> {
             if netuid.is_root() {
                 continue;
             }
-            match Self::try_realizable_tao_for_alpha(netuid, alpha.to_u64()) {
-                Ok(Some(value)) if value < threshold => {
-                    // Dust consolidation is exempt from the inflation-matched sell cap:
-                    // proceeds stay in the fund's root cash slot (fund hygiene), and the
-                    // amounts are below the claim threshold by definition.
+            match Self::try_realizable_tao_for_alpha_detailed(netuid, alpha.to_u64()) {
+                // Convert fully-sellable non-zero sub-threshold holdings, or sub-threshold /
+                // terminally illiquid holdings once dissolved (live partial or 0-output rows
+                // are skipped before conversion so consolidation never performs uncharged
+                // conversion rollbacks).
+                Ok(value)
+                    if value.map_or(!NetworksAdded::<T>::get(netuid), |(v, fully_sold)| {
+                        v < threshold && ((v > 0 && fully_sold) || !NetworksAdded::<T>::get(netuid))
+                    }) =>
+                {
                     if Self::convert_basket_holding_to_root(hotkey, &escrow, netuid) {
                         swept = swept.saturating_add(1);
                     }
                 }
-                // A terminally shallow pool cannot recover merely by retrying this sell.
-                // Convert the row through the same explicit write-off path used by claims.
-                Ok(None) => {
-                    if Self::convert_basket_holding_to_root(hotkey, &escrow, netuid) {
-                        swept = swept.saturating_add(1);
-                    }
-                }
-                Ok(Some(_)) => {}
+                Ok(_) => {}
                 Err(err) => {
                     // Unknown failures remain retryable: do not silently value or delete the
                     // holding as zero.
@@ -2448,7 +2468,7 @@ impl<T: Config> Pallet<T> {
     /// dust proceeds stay in the fund's root cash (hygiene, not a claimant extraction).
     /// Neither path debits [`BasketSellAllowance`] during the sale; callers clear sell-cap
     /// rows after conversion so a reused netuid cannot inherit stale unlock state.
-    fn convert_basket_holding_to_root(
+    pub(crate) fn convert_basket_holding_to_root(
         hotkey: &T::AccountId,
         escrow: &T::AccountId,
         netuid: NetUid,
@@ -2461,21 +2481,9 @@ impl<T: Config> Pallet<T> {
             return false;
         }
 
-        let terminal_garbage =
-            match Self::try_realizable_tao_for_alpha(netuid, holding_alpha.to_u64()) {
-                Ok(Some(_)) => false,
-                Ok(None) => true,
-                Err(err) => {
-                    log::error!("Error valuing basket holding before conversion: {err:?}");
-                    return false;
-                }
-            };
-
         with_transaction(|| {
             // Settle + shrink live total before the escrow debit (dust / dissolution).
             Self::note_basket_holding_decrease(hotkey, netuid, holding_alpha.to_u64());
-            // Drop banked allowance / R_last / live watermark so netuid reuse starts clean.
-            Self::clear_basket_sell_cap_for_fund(hotkey, netuid);
             Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
                 hotkey,
                 escrow,
@@ -2483,68 +2491,102 @@ impl<T: Config> Pallet<T> {
                 holding_alpha,
             );
 
-            if terminal_garbage {
-                // The position is economically unusable and no executable sale exists. Remove
-                // it explicitly instead of allowing one bad subnet to pin claim/dissolution
-                // progress forever. This is a proportional loss to the fund as a whole.
-                Self::flow_burn(netuid, holding_alpha);
-                Self::burn_subnet_alpha(netuid, holding_alpha);
-                Self::deposit_event(Event::BasketAlphaWrittenOff {
-                    hotkey: hotkey.clone(),
-                    netuid,
-                    alpha: holding_alpha,
-                });
-                return TransactionOutcome::Commit(Ok::<(), DispatchError>(()));
-            }
-
-            let tao = match Self::sell_basket_alpha_for_root_tao(netuid, holding_alpha) {
-                Ok(tao) => tao,
-                Err(err)
-                    if T::SwapInterface::classify_failure(&err)
-                        == SwapFailureKind::TerminalLiquidity =>
-                {
-                    // A late shallow-pool failure is safe to write off because the sale
-                    // helper atomically rolled back every attempted chunk.
-                    Self::flow_burn(netuid, holding_alpha);
-                    Self::burn_subnet_alpha(netuid, holding_alpha);
-                    Self::deposit_event(Event::BasketAlphaWrittenOff {
-                        hotkey: hotkey.clone(),
-                        netuid,
-                        alpha: holding_alpha,
-                    });
-                    return TransactionOutcome::Commit(Ok::<(), DispatchError>(()));
-                }
+            let (tao, unsold) = match Self::sell_basket_alpha_for_root_tao(netuid, holding_alpha) {
+                Ok(res) => res,
                 Err(err) => {
                     log::error!("Error converting basket holding to root: {err:?}");
                     return TransactionOutcome::Rollback(Err(err));
                 }
             };
 
-            // Hold the realized TAO as the fund's root-slot (cash) position.
-            Self::credit_root_slot(hotkey, escrow, tao);
+            let wrote_off = Self::settle_unsold_basket_alpha(hotkey, escrow, netuid, unsold);
+            if !unsold.is_zero() && !wrote_off {
+                return TransactionOutcome::Rollback(Err(Error::<T>::AmountTooLow.into()));
+            }
+            Self::clear_basket_sell_cap_for_fund(hotkey, netuid);
 
-            Self::deposit_event(Event::BasketHoldingConverted {
-                hotkey: hotkey.clone(),
-                netuid,
-                tao,
-            });
+            if !tao.is_zero() {
+                // Hold the realized TAO as the fund's root-slot (cash) position.
+                Self::credit_root_slot(hotkey, escrow, tao);
+
+                Self::deposit_event(Event::BasketHoldingConverted {
+                    hotkey: hotkey.clone(),
+                    netuid,
+                    tao,
+                });
+            }
 
             TransactionOutcome::Commit(Ok::<(), DispatchError>(()))
         })
         .is_ok()
     }
 
+    pub(super) fn is_unsellable_basket_swap_error(err: &DispatchError) -> bool {
+        matches!(
+            T::SwapInterface::classify_failure(err),
+            SwapFailureKind::TerminalLiquidity
+                | SwapFailureKind::ZeroOutput
+                | SwapFailureKind::PriceLimit
+        )
+    }
+
+    pub(super) fn write_off_basket_alpha(
+        hotkey: &T::AccountId,
+        netuid: NetUid,
+        alpha: AlphaBalance,
+    ) {
+        if alpha.is_zero() {
+            return;
+        }
+        Self::flow_burn(netuid, alpha);
+        Self::burn_subnet_alpha(netuid, alpha);
+        Self::deposit_event(Event::BasketAlphaWrittenOff {
+            hotkey: hotkey.clone(),
+            netuid,
+            alpha,
+        });
+    }
+
+    /// Settles leftover `unsold` alpha from [`Self::sell_basket_alpha_for_root_tao`]: writes it
+    /// off on a dissolved subnet (returning `true`), or re-credits escrow on a live subnet.
+    pub(super) fn settle_unsold_basket_alpha(
+        hotkey: &T::AccountId,
+        escrow: &T::AccountId,
+        netuid: NetUid,
+        unsold: AlphaBalance,
+    ) -> bool {
+        if unsold.is_zero() {
+            return false;
+        }
+        if !NetworksAdded::<T>::get(netuid) {
+            Self::write_off_basket_alpha(hotkey, netuid, unsold);
+            return true;
+        }
+        Self::increase_stake_for_hotkey_and_coldkey_on_subnet(hotkey, escrow, netuid, unsold);
+        Self::note_basket_holding_increase(hotkey, netuid, unsold.to_u64());
+        false
+    }
+
     /// Sells basket `alpha` on `netuid` for TAO and lands it in the root subnet account, booking
-    /// the protocol outflow. The alpha must already have been removed from the escrow position.
-    /// Shared by claim redemption, wallet redemption, and dissolution conversion; callers stay
-    /// transactional.
+    /// the protocol outflow. Returns `(realized_tao, unsold_alpha)`; on a dissolved subnet an
+    /// unsellable error returns `Ok((0, alpha))` so callers settle it via
+    /// [`Self::settle_unsold_basket_alpha`].
     pub(super) fn sell_basket_alpha_for_root_tao(
         netuid: NetUid,
         alpha: AlphaBalance,
-    ) -> Result<TaoBalance, DispatchError> {
-        let total_stake_before_sale = (!NetworksAdded::<T>::get(netuid)).then(TotalStake::<T>::get);
-        let tao = Self::swap_basket_alpha_for_tao_chunks(netuid, alpha)
-            .inspect_err(|err| log::warn!("Unable to swap basket alpha for TAO: {err:?}"))?;
+    ) -> Result<(TaoBalance, AlphaBalance), DispatchError> {
+        let dissolved = !NetworksAdded::<T>::get(netuid);
+        let total_stake_before_sale = dissolved.then(TotalStake::<T>::get);
+        let (tao, unsold) = match Self::swap_basket_alpha_for_tao_chunks(netuid, alpha) {
+            Ok(res) => res,
+            Err(err) if dissolved && Self::is_unsellable_basket_swap_error(&err) => {
+                return Ok((TaoBalance::ZERO, alpha));
+            }
+            Err(err) => {
+                log::warn!("Unable to swap basket alpha for TAO: {err:?}");
+                return Err(err);
+            }
+        };
 
         // On a dissolved subnet the whole `SubnetTAO` already left `TotalStake` when the
         // network was removed (`do_dissolve_network`), so the sale's own `TotalStake`
@@ -2558,29 +2600,32 @@ impl<T: Config> Pallet<T> {
             TotalStake::<T>::put(total_stake_before_sale);
         }
 
-        let root_subnet_account_id =
-            Self::get_subnet_account_id(NetUid::ROOT).ok_or(Error::<T>::RootNetworkDoesNotExist)?;
+        if !tao.is_zero() {
+            let root_subnet_account_id = Self::get_subnet_account_id(NetUid::ROOT)
+                .ok_or(Error::<T>::RootNetworkDoesNotExist)?;
 
-        Self::transfer_tao_from_subnet(netuid, &root_subnet_account_id, tao.into())
-            .inspect_err(|err| log::error!("Error transferring basket TAO from subnet: {err:?}"))?;
+            Self::transfer_tao_from_subnet(netuid, &root_subnet_account_id, tao.into())
+                .inspect_err(|err| {
+                    log::error!("Error transferring basket TAO from subnet: {err:?}")
+                })?;
 
-        Self::flow_sell(netuid, tao);
-        Self::record_protocol_outflow(netuid, tao);
+            Self::flow_sell(netuid, tao);
+            Self::record_protocol_outflow(netuid, tao);
+        }
 
-        Ok(tao)
+        Ok((tao, unsold))
     }
 
-    /// Execute a fee-free protocol alpha sale in reserve-bounded chunks. This is both the
-    /// money-moving implementation and the engine used under a rollback overlay for NAV quotes,
-    /// so an oversized full holding is valued exactly as it would be liquidated.
+    /// Execute a fee-free protocol alpha sale in reserve-bounded chunks. Returns
+    /// `(realized_tao, unsold_alpha)` without burning; callers settle any `unsold_alpha`.
     pub(crate) fn swap_basket_alpha_for_tao_chunks(
         netuid: NetUid,
         alpha: AlphaBalance,
-    ) -> Result<TaoBalance, DispatchError> {
+    ) -> Result<(TaoBalance, AlphaBalance), DispatchError> {
         with_transaction(|| {
             let result = (|| {
                 if alpha.is_zero() {
-                    return Ok(TaoBalance::ZERO);
+                    return Ok((TaoBalance::ZERO, AlphaBalance::ZERO));
                 }
                 if SubnetMechanism::<T>::get(netuid) != 1 {
                     return Self::swap_alpha_for_tao(
@@ -2589,7 +2634,7 @@ impl<T: Config> Pallet<T> {
                         T::SwapInterface::min_price::<TaoBalance>(),
                         true,
                     )
-                    .map(|out| out.amount_paid_out);
+                    .map(|out| (out.amount_paid_out, AlphaBalance::ZERO));
                 }
 
                 let mut remaining = alpha.to_u64();
@@ -2603,24 +2648,34 @@ impl<T: Config> Pallet<T> {
                     } else {
                         remaining.min(maximum)
                     };
-                    let out = Self::swap_alpha_for_tao(
+                    let out = match Self::swap_alpha_for_tao(
                         netuid,
                         chunk.into(),
                         T::SwapInterface::min_price::<TaoBalance>(),
                         true,
-                    )?;
+                    ) {
+                        Ok(out) => out,
+                        Err(err)
+                            if total_tao > 0 && Self::is_unsellable_basket_swap_error(&err) =>
+                        {
+                            break;
+                        }
+                        Err(err) => return Err(err),
+                    };
                     let consumed = out
                         .amount_paid_in
                         .to_u64()
                         .saturating_add(out.fee_paid.to_u64());
-                    ensure!(consumed > 0, Error::<T>::AmountTooLow);
+                    if consumed == 0 {
+                        break;
+                    }
                     remaining = remaining.saturating_sub(consumed);
                     total_tao = total_tao.saturating_add(out.amount_paid_out.to_u64());
                 }
-                Ok(total_tao.into())
+                Ok((total_tao.into(), remaining.into()))
             })();
             match result {
-                Ok(tao) => TransactionOutcome::Commit(Ok(tao)),
+                Ok(res) => TransactionOutcome::Commit(Ok(res)),
                 Err(err) => TransactionOutcome::Rollback(Err(err)),
             }
         })

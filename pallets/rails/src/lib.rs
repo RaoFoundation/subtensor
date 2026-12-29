@@ -331,13 +331,14 @@ pub mod pallet {
         #[pallet::constant]
         type BasketPeriod: Get<u32>;
 
-        /// The least TAO that a harvest at a validator of a basket's list must bring.
+        /// The least TAO that a harvest must bring: at a validator of a basket's list, and
+        /// at the TAO hotkey while the TAO vault has stake there.
         ///
         /// A claim of the staking pallet uses up all that the claimant earned at the
-        /// validator, and pays nothing for the parts of it that are too small to sell:
-        /// those stay in the validator's fund, for its other stakers. The smaller the
-        /// claim, the larger that part. Anyone can send a harvest, so the hub takes
-        /// none that uses up what a basket earned and brings less than this.
+        /// hotkey, and pays nothing for the parts of it that are too small to sell: those
+        /// stay in the hotkey's fund, for its other stakers. The smaller the claim, the
+        /// larger that part. Anyone can send a harvest, so the hub takes none that uses up
+        /// what a basket or the TAO vault earned and brings less than this.
         #[pallet::constant]
         type MinHarvest: Get<TaoBalance>;
 
@@ -1227,9 +1228,9 @@ pub mod pallet {
         /// The account of a basket with this number stakes somewhere already: someone
         /// sent stake to it. The basket opens under another number.
         BasketAccountInUse,
-        /// The claim would use up what the basket earned at the validator and bring less
-        /// than the least for a harvest. Too much of it would stay with the validator's
-        /// other stakers. The harvest waits until the basket has earned more there.
+        /// The claim would use up what the basket earned at the validator, or the TAO vault
+        /// at its hotkey, and bring less than the least for a harvest. Too much of it would
+        /// stay with the other stakers there. The harvest waits until more is earned.
         HarvestTooSmall,
         /// The threshold must be at least one and at most the number of bridge validators.
         InvalidThreshold,
@@ -2245,6 +2246,11 @@ pub mod pallet {
         /// least [`MIN_TAO_HARVEST_GAP`] blocks after the last harvest: each harvest
         /// sends every bridge a message and locks what it brought for a basket period,
         /// so a harvest in every block would fill the queues and hold the yield back.
+        ///
+        /// While the vault has stake, a claim that would bring less than
+        /// [`Config::MinHarvest`] fails with [`Error::HarvestTooSmall`] and changes
+        /// nothing. A claim that the staking pallet does not carry out uses up nothing:
+        /// the harvest succeeds and brings nothing.
         #[pallet::call_index(39)]
         #[pallet::weight(Pallet::<T>::harvest_tao_weight())]
         pub fn harvest_tao(origin: OriginFor<T>) -> DispatchResultWithPostInfo {

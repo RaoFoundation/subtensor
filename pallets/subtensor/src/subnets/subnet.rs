@@ -6,7 +6,7 @@ use safe_math::FixedExt;
 use sp_core::Get;
 use sp_runtime::{SaturatedConversion, traits::AccountIdConversion};
 use substrate_fixed::types::U64F64;
-use subtensor_runtime_common::{NetUid, TaoBalance};
+use subtensor_runtime_common::{NetUid, TaoBalance, rails};
 
 /// Data structure for a pending network registration in the execution queue.
 #[crate::freeze_struct("c47fe93995c89025")]
@@ -218,7 +218,7 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         mechid: u16,
         identity: Option<SubnetIdentityOfV3>,
-    ) -> DispatchResult {
+    ) -> Result<Option<NetUid>, DispatchError> {
         // --- 1. Ensure the caller is a signed user.
         let coldkey = ensure_signed(origin)?;
 
@@ -228,9 +228,9 @@ impl<T: Config> Pallet<T> {
             Error::<T>::NonAssociatedColdKey
         );
 
-        // Ensure that hotkey is not a special account
+        // Reject system accounts unless already bound to this protocol coldkey (e.g. lease keys).
         ensure!(
-            !Self::is_system_hotkey(hotkey),
+            !Self::is_system_account(hotkey) || Self::is_bound_protocol_hotkey(&coldkey, hotkey),
             Error::<T>::CannotUseSystemAccount
         );
 
@@ -334,11 +334,11 @@ impl<T: Config> Pallet<T> {
                 median_subnet_alpha_price,
                 registration_block: current_block,
             });
-            return Ok(());
+            return Ok(None);
         }
 
         // --- 8. Set the new network state.
-        Self::set_new_network_state(
+        let (_, netuid) = Self::set_new_network_state(
             &coldkey,
             hotkey,
             mechid,
@@ -346,9 +346,8 @@ impl<T: Config> Pallet<T> {
             lock_amount,
             Self::get_median_subnet_alpha_price(),
             None,
-        )
-        .map(|_| ())
-        .map_err(|e| e.error)
+        )?;
+        Ok(Some(netuid))
     }
 
     #[frame_support::transactional]
@@ -360,7 +359,7 @@ impl<T: Config> Pallet<T> {
         lock_amount: TaoBalance,
         median_subnet_alpha_price: U64F64,
         lock_id: Option<u32>,
-    ) -> DispatchResultWithPostInfo {
+    ) -> Result<(Weight, NetUid), DispatchError> {
         let db_weight = T::DbWeight::get();
         let mut weight = Weight::from_parts(0, 0);
 
@@ -536,7 +535,7 @@ impl<T: Config> Pallet<T> {
         Self::deposit_event(Event::NetworkAdded(netuid_to_register, mechid));
 
         // --- 12. Return success.
-        Ok(Some(weight).into())
+        Ok((weight, netuid_to_register))
     }
 
     /// Sets initial and custom parameters for a new network.
@@ -758,6 +757,26 @@ impl<T: Config> Pallet<T> {
             Some((decoded_pallet_id, netuid)) if decoded_pallet_id == pallet_id => Some(netuid),
             _ => None,
         }
+    }
+
+    /// True when `account` is a protocol-owned pallet account or sub-account (`modl*`)
+    /// that must never receive unsolicited coldkey swaps, stake transitions, or user ownership.
+    ///
+    /// The index hotkeys, the validator baskets of the hub of the rails and the tUSD/TAO pool
+    /// are such sub-accounts. The two vaults of the hub and the TAO hotkey are the protocol's
+    /// too, but they are hashes, so they are named here one by one.
+    pub fn is_system_account(account: &T::AccountId) -> bool {
+        account.using_encoded(|bytes| bytes.starts_with(b"modl"))
+            || rails::is_hub_account(account)
+            || rails::is_tao_hotkey(account)
+    }
+
+    /// True when `hotkey` is bound to `coldkey` already, so that `coldkey` may use it even
+    /// if it is a system account (e.g. lease keys). Never for an index hotkey: the hub of
+    /// the rails opens it (`do_open_index`, `do_open_tao_index`), and takes it from whoever
+    /// claimed it before the upgrade that brought it. It is registered nowhere.
+    pub(crate) fn is_bound_protocol_hotkey(coldkey: &T::AccountId, hotkey: &T::AccountId) -> bool {
+        !Self::is_index_hotkey(hotkey) && Self::coldkey_owns_hotkey(coldkey, hotkey)
     }
 
     /// Returns whether owner cut auto-locking is enabled for the given subnet.

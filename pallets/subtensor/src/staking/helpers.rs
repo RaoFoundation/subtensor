@@ -132,16 +132,63 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
     ) -> DispatchResult {
         Self::ensure_hotkey_owner_policy(coldkey, hotkey)?;
-        // Only allow to register non-system hotkeys
+        // Only allow registering non-system hotkeys unless the caller is an unforgeable
+        // zero-padded `PalletId::into_account_truncating` account (`b"modl"` + 8-byte id +
+        // 20 zero bytes) or already owns the hotkey. Neither gets an index hotkey here: the
+        // hub of the rails alone opens it (`do_open_index`, `do_open_tao_index`).
+        let is_pallet_root_account = coldkey.using_encoded(|bytes| {
+            bytes.len() == 32
+                && bytes.starts_with(b"modl")
+                && bytes
+                    .get(12..)
+                    .is_some_and(|tail| tail.iter().all(|&b| b == 0))
+        });
         ensure!(
-            !Self::is_system_hotkey(hotkey),
+            !Self::is_system_account(hotkey)
+                || (is_pallet_root_account && !Self::is_index_hotkey(hotkey))
+                || Self::is_bound_protocol_hotkey(coldkey, hotkey),
             Error::<T>::CannotUseSystemAccount
         );
         // An in-flight coldkey-swap announcement reserves its destination so a
         // third party cannot register that address as a hotkey during the delay
         // and force NewColdKeyIsHotkey at execute (recovery-denial griefing).
         Self::ensure_account_not_reserved_as_coldkey_swap_destination(hotkey)?;
+        Self::ensure_hotkey_claimable(coldkey, hotkey)?;
+        Self::insert_hotkey_account(coldkey, hotkey)
+    }
 
+    /// Internal-only registration for pallet-derived protocol accounts (leases, limit orders)
+    /// binding their own protocol hotkey. Callers always supply pallet-derived addresses.
+    pub(crate) fn create_protocol_hotkey_account(
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+    ) -> DispatchResult {
+        ensure!(
+            Self::is_system_account(coldkey),
+            Error::<T>::CannotUseSystemAccount
+        );
+        Self::ensure_hotkey_owner_policy(coldkey, hotkey)?;
+        Self::ensure_account_not_reserved_as_coldkey_swap_destination(hotkey)?;
+        Self::ensure_hotkey_claimable(coldkey, hotkey)?;
+        Self::insert_hotkey_account(coldkey, hotkey)
+    }
+
+    /// Reject claiming a coldkey that has granted coldkey-swap consent as another
+    /// party's hotkey (which would otherwise force `NewColdKeyIsHotkey` before execute).
+    pub(crate) fn ensure_hotkey_claimable(
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+    ) -> DispatchResult {
+        if coldkey != hotkey && !Self::hotkey_account_exists(hotkey) {
+            ensure!(
+                !ColdkeySwapAllowedFrom::<T>::contains_key(hotkey),
+                Error::<T>::ColdkeySwapDestinationReserved
+            );
+        }
+        Ok(())
+    }
+
+    fn insert_hotkey_account(coldkey: &T::AccountId, hotkey: &T::AccountId) -> DispatchResult {
         if !Self::hotkey_account_exists(hotkey) {
             Self::ensure_staking_hotkeys_can_grow(coldkey, hotkey)?;
             Owner::<T>::insert(hotkey, coldkey);
@@ -151,7 +198,6 @@ impl<T: Config> Pallet<T> {
                 hotkeys.push(hotkey.clone());
                 OwnedHotkeys::<T>::insert(coldkey, hotkeys);
             }
-
             // Update StakingHotkeys map
             let mut staking_hotkeys = StakingHotkeys::<T>::get(coldkey);
             if !staking_hotkeys.contains(hotkey) {
@@ -166,12 +212,13 @@ impl<T: Config> Pallet<T> {
         Self::ensure_hotkey_owner_policy(coldkey, hotkey)?;
         // Only allow to register non-system hotkeys
         ensure!(
-            !Self::is_system_hotkey(hotkey),
+            !Self::is_system_account(hotkey),
             Error::<T>::CannotUseSystemAccount
         );
         // Same reservation guard as create_account: hotkey-swap must not assign
         // Owner to a reserved coldkey-swap destination during the announce delay.
         Self::ensure_account_not_reserved_as_coldkey_swap_destination(hotkey)?;
+        Self::ensure_hotkey_claimable(coldkey, hotkey)?;
         Owner::<T>::insert(hotkey, coldkey);
         Ok(())
     }

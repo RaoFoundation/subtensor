@@ -667,16 +667,15 @@ test `invariant_TheVaultCoversEveryDollarOwed`.
   `test_SharesAreNotTradedForATokenOrForCredits`.
 - **I70.** No account but the hub's own adds a hotkey to the list of the hotkeys that
   an account of the hub stakes at (`StakingHotkeys`). The staking pallet knows an
-  account of the hub by its first bytes (`is_hub_account`).
-  - It refuses a transfer of stake to such an account at a hotkey that is not in its
-    list, also at a hotkey that the account owns
+  account of the hub as one of the protocol's accounts (`is_system_account`).
+  - It refuses every transfer of stake to such an account, also at a hotkey of its list
+    or one that the account owns (`validate_stake_transition`, error
+    `CannotUseSystemAccount`). The list refuses a new hotkey too
     (`ensure_third_party_staking_hotkeys_can_grow`).
   - It refuses every swap of a coldkey into such an account
     (`check_coldkey_swap_destination`, error `CannotUseSystemAccount`). A swap hands
     over the hotkeys and the subnets that the source owns, and what those earn is
     staked for their owner with no check.
-  - A gift at a hotkey of the list adds no hotkey, and passes.
-
   - The list of the account of a basket grows no further than 64 hotkeys
     (`BASKET_MAX_STAKING_HOTKEYS`, `max_staking_hotkeys`), by the account's own
     stakes and claims. The staking pallet knows such an account by the bytes after

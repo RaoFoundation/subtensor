@@ -77,6 +77,7 @@
     "add-collateral",
     "add-stake",
     "add-stake-limit",
+    "allow-coldkey-swap-from",
     "associate-evm-key",
     "associate-hotkey",
     "burned-register",

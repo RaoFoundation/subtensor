@@ -6,15 +6,14 @@ use frame_support::weights::Weight;
 
 use super::*;
 use crate::migrations::migrate_alpha_v2::retired::Alpha;
+use crate::staking::stake_utils::HotkeyAlphaSharePoolDataOperations;
 use crate::subnets::leasing::LeaseId;
 use crate::weights::WeightInfo;
+use share_pool::{SafeFloat, SharePoolDataOperations};
 use sp_core::Get;
 use sp_runtime::{Saturating, traits::Hash};
 use sp_std::collections::btree_set::BTreeSet;
-use subtensor_runtime_common::{
-    TaoBalance,
-    rails::{is_hub_account, is_pool_account},
-};
+use subtensor_runtime_common::TaoBalance;
 
 #[derive(Clone, Copy, Decode, Default, Encode, MaxEncodedLen)]
 pub(crate) struct ColdkeySwapAnnouncementPolicy {
@@ -71,6 +70,12 @@ pub struct ColdkeySwapWork {
     pub destination_has_non_balance_policy_protection: bool,
     /// Destination presence prevents importing source policies.
     pub destination_rejects_unsolicited_policy_import: bool,
+    /// Destination owns at least one active subnet.
+    pub destination_owns_subnet: bool,
+    /// DB reads performed by the fresh-destination lease scan.
+    pub consent_lease_reads: u32,
+    /// Subnets owned by `old_coldkey` whose per-owner rate limits are migrated.
+    pub owned_subnets: u16,
 }
 
 /// How execution applies the destination state and the V2 announcement snapshot.
@@ -113,8 +118,8 @@ impl<T: Config> Pallet<T> {
         base.saturating_add(Self::hotkey_owner_policy_weight())
             // Flow collection checks on admission, execution and weight projection.
             .saturating_add(T::DbWeight::get().reads(4))
-            // Successor checks, reversal preferences, and lock consent (including pre-v492 swaps).
-            .saturating_add(T::DbWeight::get().reads(18))
+            // Successor checks, reversal preferences, consent lookup, lease probe, and lock consent.
+            .saturating_add(T::DbWeight::get().reads_writes(22, 2))
             .saturating_add(
                 <T as crate::pallet::Config>::WeightInfo::transfer_stake()
                     .saturating_mul(u64::from(work.positions)),
@@ -146,13 +151,20 @@ impl<T: Config> Pallet<T> {
                     .reads_writes(2, 3)
                     .saturating_mul(u64::from(work.gamma_deposits)),
             )
-            // Per subnet: the admission's gamma scan, then the balance merge and the source's
-            // deposit index.
+            // Per subnet: admission gamma/owner scans, then balance merge and deposit index.
             .saturating_add(
                 T::DbWeight::get()
                     // Flow presence at admission and execution.
                     .reads_writes(if tracking { 10 } else { 8 }, 2)
                     .saturating_mul(u64::from(subnets)),
+            )
+            // Fresh-destination lease scan reads when destination consent check runs.
+            .saturating_add(T::DbWeight::get().reads(u64::from(work.consent_lease_reads)))
+            // Per owned subnet: migrate `OWNER_SUBNET_RATE_LIMITS` cooldown stamps (up to 10r/10w).
+            .saturating_add(
+                T::DbWeight::get()
+                    .reads_writes(10, 10)
+                    .saturating_mul(u64::from(work.owned_subnets)),
             )
             // Only populated subnets require a full position transfer.
             .saturating_add(
@@ -181,6 +193,9 @@ impl<T: Config> Pallet<T> {
             destination_has_funds: true,
             destination_has_non_balance_policy_protection: true,
             destination_rejects_unsolicited_policy_import: true,
+            destination_owns_subnet: false,
+            consent_lease_reads: 0,
+            owned_subnets: 0,
         }
     }
 
@@ -391,6 +406,15 @@ impl<T: Config> Pallet<T> {
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
     ) -> ColdkeySwapWork {
+        Self::coldkey_swap_work_with_subnets(old_coldkey, new_coldkey).0
+    }
+
+    /// Count swap work plus owned subnets and destination gamma presence in a single
+    /// subnet scan once hotkey and position caps fit.
+    fn coldkey_swap_work_with_subnets(
+        old_coldkey: &T::AccountId,
+        new_coldkey: &T::AccountId,
+    ) -> (ColdkeySwapWork, Vec<NetUid>, bool) {
         let hotkey_limit = crate::MAX_COLDKEY_SWAP_HOTKEYS.saturating_add(1) as usize;
         let position_limit = crate::MAX_COLDKEY_SWAP_POSITIONS.saturating_add(1);
 
@@ -398,27 +422,39 @@ impl<T: Config> Pallet<T> {
         // associations cannot shrink the discovery budget and under-count the union.
         let old_hotkeys = Self::coldkey_swap_hotkeys_bounded(old_coldkey, hotkey_limit);
         if old_hotkeys.len() >= hotkey_limit {
-            return ColdkeySwapWork {
-                hotkeys: hotkey_limit as u32,
-                ..Default::default()
-            };
+            return (
+                ColdkeySwapWork {
+                    hotkeys: hotkey_limit as u32,
+                    ..Default::default()
+                },
+                Vec::new(),
+                false,
+            );
         }
         let mut combined = old_hotkeys.clone();
         if old_coldkey != new_coldkey {
             let new_hotkeys = Self::coldkey_swap_hotkeys_bounded(new_coldkey, hotkey_limit);
             if new_hotkeys.len() >= hotkey_limit {
-                return ColdkeySwapWork {
-                    hotkeys: hotkey_limit as u32,
-                    ..Default::default()
-                };
+                return (
+                    ColdkeySwapWork {
+                        hotkeys: hotkey_limit as u32,
+                        ..Default::default()
+                    },
+                    Vec::new(),
+                    false,
+                );
             }
             for hotkey in new_hotkeys {
                 combined.insert(hotkey);
                 if combined.len() >= hotkey_limit {
-                    return ColdkeySwapWork {
-                        hotkeys: hotkey_limit as u32,
-                        ..Default::default()
-                    };
+                    return (
+                        ColdkeySwapWork {
+                            hotkeys: hotkey_limit as u32,
+                            ..Default::default()
+                        },
+                        Vec::new(),
+                        false,
+                    );
                 }
             }
         }
@@ -438,7 +474,7 @@ impl<T: Config> Pallet<T> {
                     }
                     work.positions = work.positions.saturating_add(1);
                     if work.positions >= position_limit {
-                        return work;
+                        return (work, Vec::new(), false);
                     }
                 }
                 for (netuid, share) in AlphaV2::<T>::iter_prefix((hotkey, old_coldkey)) {
@@ -447,7 +483,7 @@ impl<T: Config> Pallet<T> {
                     }
                     work.positions = work.positions.saturating_add(1);
                     if work.positions >= position_limit {
-                        return work;
+                        return (work, Vec::new(), false);
                     }
                 }
                 continue;
@@ -459,11 +495,26 @@ impl<T: Config> Pallet<T> {
                 }
                 work.positions = work.positions.saturating_add(1);
                 if work.positions >= position_limit {
-                    return work;
+                    return (work, Vec::new(), false);
                 }
             }
         }
-        work
+        let mut owned_subnets = Vec::new();
+        let mut dest_has_gamma_balance = false;
+        for netuid in Self::get_all_subnet_netuids() {
+            if !dest_has_gamma_balance && !GammaBalances::<T>::get(netuid, new_coldkey).is_zero() {
+                dest_has_gamma_balance = true;
+            }
+            let owner = SubnetOwner::<T>::get(netuid);
+            if owner == *old_coldkey {
+                owned_subnets.push(netuid);
+                work.owned_subnets = work.owned_subnets.saturating_add(1);
+            }
+            if owner == *new_coldkey {
+                work.destination_owns_subnet = true;
+            }
+        }
+        (work, owned_subnets, dest_has_gamma_balance)
     }
 
     /// Include claim-only root-swap credits without appending them to the staking list.
@@ -530,10 +581,14 @@ impl<T: Config> Pallet<T> {
                 }))
     }
 
-    fn coldkey_has_non_lineage_presence(coldkey: &T::AccountId, has_gamma_deposits: bool) -> bool {
+    fn coldkey_has_non_proxy_presence(coldkey: &T::AccountId, has_gamma_deposits: bool) -> bool {
         Self::coldkey_already_in_use(coldkey)
             || IdentitiesV2::<T>::contains_key(coldkey)
             || has_gamma_deposits
+    }
+
+    fn coldkey_has_non_lineage_presence(coldkey: &T::AccountId, has_gamma_deposits: bool) -> bool {
+        Self::coldkey_has_non_proxy_presence(coldkey, has_gamma_deposits)
             || T::ProxyInterface::has_delegator_proxies(coldkey)
     }
 
@@ -580,7 +635,7 @@ impl<T: Config> Pallet<T> {
         announcer: &T::AccountId,
         new_coldkey: &T::AccountId,
     ) -> Result<(), Error<T>> {
-        let work = Self::check_coldkey_swap_destination(announcer, new_coldkey)
+        let (work, _) = Self::check_coldkey_swap_destination(announcer, new_coldkey, false)
             .map_err(|(_, error)| error)?;
         let policy = ColdkeySwapAnnouncementPolicy {
             import_source_policies: !work.destination_rejects_unsolicited_policy_import,
@@ -750,34 +805,30 @@ impl<T: Config> Pallet<T> {
     fn check_coldkey_swap_destination(
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
-    ) -> Result<ColdkeySwapWork, (Weight, Error<T>)> {
+        require_destination_consent: bool,
+    ) -> Result<(ColdkeySwapWork, Vec<NetUid>), (Weight, Error<T>)> {
         let precheck = || Self::coldkey_swap_failed_weight(None, false);
         if !T::HotkeyOwnerPolicy::allows_coldkey_swap(old_coldkey, new_coldkey) {
             return Err((precheck(), Error::<T>::HotkeyOwnerPolicyViolation));
         }
+        // Reservation lookup (maps + TTL) charged on every admission path.
+        let reservation_weight = T::DbWeight::get().reads(3);
+        Self::ensure_beta_basket_seed_idle().map_err(|e| (precheck(), e))?;
+        // Protocol/pallet accounts (beta escrow, limit-orders custody, lending/crowdloan
+        // accounts, subnet pots) must never be coldkey-swap destinations.
+        //
         // An account of the hub of the rails has no key. A swap into it would hand it the
         // source's hotkeys, stake, subnets and leases, and nobody could ever act on them.
         // What those hotkeys and subnets earn is staked for their owner with no check, so
         // it would add hotkeys to the list that every unstake of a vault reads
         // (`account_rejects_staking_hotkey_growth`). The check of the list further down
         // sees only the hotkeys that the source stakes at, not those that it owns.
-        if is_hub_account(new_coldkey) {
-            return Err((precheck(), Error::<T>::CannotUseSystemAccount));
-        }
+        //
         // The accounts of the tUSD/TAO pool have no key either. The swap moves the source's
         // tUSD and pool shares to the destination (`LendingInterface::on_coldkey_swap`):
         // in the pool's own accounts nobody could ever take them out, and the bins that
         // the shares hold would stay listed for good.
-        if is_pool_account(new_coldkey) {
-            return Err((precheck(), Error::<T>::CannotUseSystemAccount));
-        }
-        // Reservation lookup (maps + TTL) charged on every admission path.
-        let reservation_weight = T::DbWeight::get().reads(3);
-        Self::ensure_beta_basket_seed_idle().map_err(|e| (precheck(), e))?;
-        // The beta escrow is protocol-owned custody for basket holdings. Swapping a
-        // coldkey into it would create holdings without matching basket shares and
-        // leave the user without control of the moved assets.
-        if *new_coldkey == Self::get_beta_escrow_account_id() {
+        if Self::is_system_account(new_coldkey) {
             return Err((precheck(), Error::<T>::CannotUseSystemAccount));
         }
         if Self::hotkey_account_exists(new_coldkey) {
@@ -823,19 +874,9 @@ impl<T: Config> Pallet<T> {
             }
         };
 
-        // Bound the combined work first so opt-out walks never scan past the
-        // admission envelope (even when the destination already contains every
-        // source association and would not early-return).
-        let mut work = Self::coldkey_swap_work(old_coldkey, new_coldkey);
-        work.lending_positions = T::Lending::coldkey_swap_positions(old_coldkey, new_coldkey);
-        work.dest_locks = dest_locks;
         let tracking = FlowStartBlock::<T>::exists();
-        let (gamma_deposits, destination_gamma_deposits, gamma_deposits_fit, flows) =
-            Self::coldkey_swap_gamma_and_flow(old_coldkey, new_coldkey, tracking);
-        // Bound both kinds of work even if collateral left no live share row.
-        work.positions = work.positions.max(flows);
         // Per subnet: the subnet list and both coldkeys' index lengths, then the subnet list
-        // and the destination's gamma balance.
+        // with the destination's gamma balance and subnet ownership.
         let gamma_reads = |per_subnet: u64| {
             T::DbWeight::get().reads(
                 1u64.saturating_add(
@@ -844,31 +885,74 @@ impl<T: Config> Pallet<T> {
                 ),
             )
         };
-        work.gamma_deposits = gamma_deposits;
-        work.destination_gamma_deposits = destination_gamma_deposits;
-        if work.dest_locks > crate::MAX_COLDKEY_SWAP_DEST_LOCKS
-            || work.hotkeys > crate::MAX_COLDKEY_SWAP_HOTKEYS
-            || work.positions > crate::MAX_COLDKEY_SWAP_POSITIONS
+        if dest_locks > crate::MAX_COLDKEY_SWAP_DEST_LOCKS {
+            let scanned = ColdkeySwapWork {
+                dest_locks,
+                ..Default::default()
+            };
+            return Err((
+                Self::coldkey_swap_failed_weight(Some(scanned), false),
+                Error::<T>::ColdkeySwapTooHeavy,
+            ));
+        }
+        let (gamma_deposits, destination_gamma_deposits, gamma_deposits_fit, flows) =
+            Self::coldkey_swap_gamma_and_flow(old_coldkey, new_coldkey, tracking);
+        if flows > crate::MAX_COLDKEY_SWAP_POSITIONS
             // Counting the destination's deposits too keeps every coldkey within one swap.
-            || work
-                .gamma_deposits
-                .saturating_add(work.destination_gamma_deposits)
+            || gamma_deposits.saturating_add(destination_gamma_deposits)
                 > crate::MAX_COLDKEY_SWAP_GAMMA_DEPOSITS
         {
+            let scanned = ColdkeySwapWork {
+                dest_locks,
+                positions: flows,
+                gamma_deposits,
+                destination_gamma_deposits,
+                ..Default::default()
+            };
+            return Err((
+                Self::coldkey_swap_failed_weight(Some(scanned), false)
+                    .saturating_add(gamma_reads(3)),
+                Error::<T>::ColdkeySwapTooHeavy,
+            ));
+        }
+        if !gamma_deposits_fit {
+            let scanned = ColdkeySwapWork {
+                dest_locks,
+                positions: flows,
+                gamma_deposits,
+                destination_gamma_deposits,
+                ..Default::default()
+            };
+            return Err((
+                Self::coldkey_swap_failed_weight(Some(scanned), false)
+                    .saturating_add(gamma_reads(3)),
+                Error::<T>::TooManyGammaDeposits,
+            ));
+        }
+
+        // Bound the combined work first so opt-out walks never scan past the
+        // admission envelope (even when the destination already contains every
+        // source association and would not early-return).
+        let (mut work, owned_subnets, dest_has_gamma_balance) =
+            Self::coldkey_swap_work_with_subnets(old_coldkey, new_coldkey);
+        work.lending_positions = T::Lending::coldkey_swap_positions(old_coldkey, new_coldkey);
+        work.dest_locks = dest_locks;
+        // Bound both kinds of work even if collateral left no live share row.
+        work.positions = work.positions.max(flows);
+        work.gamma_deposits = gamma_deposits;
+        work.destination_gamma_deposits = destination_gamma_deposits;
+        if work.hotkeys > crate::MAX_COLDKEY_SWAP_HOTKEYS
+            || work.positions > crate::MAX_COLDKEY_SWAP_POSITIONS
+        {
             // Retain this scan — do not re-walk storage for the failure weight.
+            // The subnet walk inside `coldkey_swap_work_with_subnets` was skipped.
             return Err((
                 Self::coldkey_swap_failed_weight(Some(work), false).saturating_add(gamma_reads(3)),
                 Error::<T>::ColdkeySwapTooHeavy,
             ));
         }
-        if !gamma_deposits_fit {
-            return Err((
-                Self::coldkey_swap_failed_weight(Some(work), false).saturating_add(gamma_reads(3)),
-                Error::<T>::TooManyGammaDeposits,
-            ));
-        }
-        work.destination_has_funds = !Self::coldkey_total_balance(new_coldkey).is_zero()
-            || Self::coldkey_has_gamma_balance(new_coldkey);
+        work.destination_has_funds =
+            !Self::coldkey_total_balance(new_coldkey).is_zero() || dest_has_gamma_balance;
         work.destination_has_non_balance_policy_protection =
             Self::coldkey_has_non_balance_policy_protection_with_gamma(
                 new_coldkey,
@@ -895,18 +979,19 @@ impl<T: Config> Pallet<T> {
             || !Self::swap_coldkey_actual_weight(work).all_lte(Self::swap_coldkey_declared_weight())
         {
             return Err((
-                Self::coldkey_swap_failed_weight(Some(work), false).saturating_add(gamma_reads(5)),
+                Self::coldkey_swap_failed_weight(Some(work), false).saturating_add(gamma_reads(6)),
                 Error::<T>::ColdkeySwapTooHeavy,
             ));
         }
 
+        let mut opt_out_weight = Weight::zero();
         if Self::account_rejects_staking_hotkey_growth(new_coldkey) {
             let hotkey_limit = crate::MAX_COLDKEY_SWAP_HOTKEYS.saturating_add(1) as usize;
             let dest_staking: BTreeSet<_> = StakingHotkeys::<T>::get(new_coldkey)
                 .into_iter()
                 .take(hotkey_limit)
                 .collect();
-            let opt_out_reads = T::DbWeight::get()
+            opt_out_weight = T::DbWeight::get()
                 .reads(u64::from(work.hotkeys).saturating_add(1).saturating_mul(2));
             for hotkey in Self::coldkey_swap_hotkeys_bounded(old_coldkey, hotkey_limit) {
                 if dest_staking.contains(&hotkey) {
@@ -917,13 +1002,128 @@ impl<T: Config> Pallet<T> {
                 }
                 return Err((
                     Self::coldkey_swap_failed_weight(Some(work), true)
-                        .saturating_add(opt_out_reads),
+                        .saturating_add(opt_out_weight),
                     Error::<T>::AccountRejectsStakingHotkeyGrowth,
                 ));
             }
         }
 
-        Ok(work)
+        if require_destination_consent {
+            Self::ensure_destination_consent(
+                old_coldkey,
+                new_coldkey,
+                &mut work,
+                gamma_reads(6),
+                opt_out_weight,
+            )?;
+        }
+
+        Ok((work, owned_subnets))
+    }
+
+    /// Fresh, unused destinations (and sponsor-registered blank hashed accounts) allow
+    /// 1-call swaps without pre-approval. Any already-existing destination (funded account,
+    /// deployed contract, or account with Subtensor state/subnet/lease ownership) requires
+    /// explicit destination consent unless the source already holds an immediate Any proxy
+    /// (or a delayed Any proxy on an otherwise blank pure proxy).
+    fn ensure_destination_consent(
+        old_coldkey: &T::AccountId,
+        new_coldkey: &T::AccountId,
+        work: &mut ColdkeySwapWork,
+        gamma_scan_weight: Weight,
+        opt_out_weight: Weight,
+    ) -> Result<(), (Weight, Error<T>)> {
+        if old_coldkey == new_coldkey {
+            return Ok(());
+        }
+        let allowed_from = ColdkeySwapAllowedFrom::<T>::get(new_coldkey);
+        if allowed_from.as_ref() == Some(old_coldkey) {
+            return Ok(());
+        }
+        let any_proxy = T::ProxyInterface::any_proxy_is_immediate(new_coldkey, old_coldkey);
+        if any_proxy == Some(true)
+            && !ColdkeySwapAnnouncements::<T>::contains_key(new_coldkey)
+            && !ColdkeySwapDisputes::<T>::contains_key(new_coldkey)
+        {
+            return Ok(());
+        }
+        let system_in_use = (frame_system::Pallet::<T>::account_exists(new_coldkey)
+            || !frame_system::Pallet::<T>::account_nonce(new_coldkey).is_zero())
+            && !T::HotkeyOwnerPolicy::is_blank_hashed_registration(new_coldkey, old_coldkey);
+        let subtensor_in_use = if any_proxy == Some(false) {
+            work.destination_has_funds
+                || Self::coldkey_has_configured_account_flags(new_coldkey)
+                || Self::coldkey_has_non_proxy_presence(
+                    new_coldkey,
+                    work.destination_gamma_deposits != 0,
+                )
+                || Self::coldkey_has_established_lineage(new_coldkey)
+        } else {
+            work.destination_rejects_unsolicited_policy_import
+        };
+        let mut destination_in_use = system_in_use
+            || work.destination_owns_subnet
+            || T::HotkeyOwnerPolicy::has_external_account_state(new_coldkey)
+            || subtensor_in_use
+            || allowed_from.is_some()
+            || ColdkeySwapAnnouncements::<T>::contains_key(new_coldkey)
+            || ColdkeySwapDisputes::<T>::contains_key(new_coldkey)
+            || ColdkeySwapReservedDestination::<T>::contains_key(new_coldkey)
+            || Self::coldkey_pending_registrations_bounded(new_coldkey).0 > 0
+            || DecayingLock::<T>::iter_prefix(new_coldkey).next().is_some()
+            || AutoStakeDestination::<T>::iter_prefix(new_coldkey)
+                .next()
+                .is_some();
+        if !destination_in_use {
+            let mut lease_reads = 0u32;
+            for (_, lease_id) in SubnetUidToLeaseId::<T>::iter() {
+                lease_reads = lease_reads.saturating_add(4);
+                if SubnetLeaseShares::<T>::contains_key(lease_id, new_coldkey)
+                    || SubnetLeaseUnpaidDividends::<T>::contains_key(lease_id, new_coldkey)
+                    || SubnetLeases::<T>::get(lease_id)
+                        .is_some_and(|lease| lease.beneficiary == *new_coldkey)
+                {
+                    destination_in_use = true;
+                    break;
+                }
+            }
+            work.consent_lease_reads = work.consent_lease_reads.saturating_add(lease_reads);
+        }
+        let fail_weight = || {
+            Self::coldkey_swap_failed_weight(Some(*work), false)
+                .saturating_add(gamma_scan_weight)
+                .saturating_add(opt_out_weight)
+                .saturating_add(T::DbWeight::get().reads(10))
+        };
+        if destination_in_use {
+            return Err((fail_weight(), Error::<T>::ColdkeySwapDestinationNotAllowed));
+        }
+        if !Self::swap_coldkey_actual_weight(*work).all_lte(Self::swap_coldkey_declared_weight()) {
+            return Err((fail_weight(), Error::<T>::ColdkeySwapTooHeavy));
+        }
+        Ok(())
+    }
+
+    /// Grant or revoke permission for `source_coldkey` to merge into `destination_coldkey`
+    /// via `swap_coldkey`. One-shot: consumed atomically when the swap commits.
+    pub fn do_allow_coldkey_swap_from(
+        destination_coldkey: &T::AccountId,
+        source_coldkey: Option<T::AccountId>,
+    ) -> DispatchResult {
+        if let Some(ref source) = source_coldkey {
+            ensure!(
+                source != destination_coldkey,
+                Error::<T>::NewColdKeyIsSameWithOld
+            );
+            ColdkeySwapAllowedFrom::<T>::insert(destination_coldkey, source);
+        } else {
+            ColdkeySwapAllowedFrom::<T>::remove(destination_coldkey);
+        }
+        Self::deposit_event(Event::ColdkeySwapAllowedFromSet {
+            destination_coldkey: destination_coldkey.clone(),
+            source_coldkey,
+        });
+        Ok(())
     }
 
     /// Transfer all assets, stakes, subnet ownerships, and hotkey associations from `old_coldkey` to
@@ -956,6 +1156,7 @@ impl<T: Config> Pallet<T> {
                             .saturating_add(u64::from(work.positions))
                             .saturating_add(u64::from(work.dest_locks).saturating_mul(3))
                             .saturating_add(u64::from(work.registration_queue_scan))
+                            .saturating_add(u64::from(work.consent_lease_reads))
                             .saturating_add(2),
                     ),
                 )
@@ -975,13 +1176,15 @@ impl<T: Config> Pallet<T> {
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
     ) -> Result<ColdkeySwapWork, (Weight, DispatchError)> {
-        let work = Self::check_coldkey_swap_destination(old_coldkey, new_coldkey)
-            .map_err(|(done, error)| (done, DispatchError::from(error)))?;
+        let (work, owned_subnets) =
+            Self::check_coldkey_swap_destination(old_coldkey, new_coldkey, true)
+                .map_err(|(done, error)| (done, DispatchError::from(error)))?;
 
         Self::execute_swap_coldkey(
             old_coldkey,
             new_coldkey,
             work,
+            &owned_subnets,
             ColdkeySwapPolicyImportMode::Direct,
             true,
         )
@@ -997,13 +1200,15 @@ impl<T: Config> Pallet<T> {
         policy_import_mode: ColdkeySwapPolicyImportMode,
         is_v2: bool,
     ) -> Result<ColdkeySwapWork, (Weight, DispatchError)> {
-        let work = Self::check_coldkey_swap_destination(old_coldkey, new_coldkey)
-            .map_err(|(done, error)| (done, DispatchError::from(error)))?;
+        let (work, owned_subnets) =
+            Self::check_coldkey_swap_destination(old_coldkey, new_coldkey, false)
+                .map_err(|(done, error)| (done, DispatchError::from(error)))?;
 
         Self::execute_swap_coldkey(
             old_coldkey,
             new_coldkey,
             work,
+            &owned_subnets,
             policy_import_mode,
             is_v2
                 && !matches!(
@@ -1019,6 +1224,7 @@ impl<T: Config> Pallet<T> {
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
         work: ColdkeySwapWork,
+        owned_subnets: &[NetUid],
         policy_import_mode: ColdkeySwapPolicyImportMode,
         reject_conflicting_lock_modes: bool,
     ) -> Result<ColdkeySwapWork, DispatchError> {
@@ -1101,11 +1307,13 @@ impl<T: Config> Pallet<T> {
                 }
 
                 // Move stake by the coldkey's actual positions (not every subnet × every
-                // hotkey), then the per-subnet ownership, auto-stake, collateral and gamma
+                // hotkey), then owned subnets and the per-subnet auto-stake, collateral and gamma
                 // state.
                 Self::transfer_coldkey_positions(old_coldkey, new_coldkey)?;
-                for netuid in Self::get_all_subnet_netuids() {
+                for &netuid in owned_subnets {
                     Self::transfer_subnet_ownership(netuid, old_coldkey, new_coldkey);
+                }
+                for netuid in Self::get_all_subnet_netuids() {
                     Self::transfer_auto_stake_destination(
                         netuid,
                         old_coldkey,
@@ -1153,6 +1361,10 @@ impl<T: Config> Pallet<T> {
                 } else {
                     AccountFlags::<T>::remove(new_coldkey);
                 }
+
+                // Consume destination consent and drop any stale allowance on the retired source.
+                ColdkeySwapAllowedFrom::<T>::remove(new_coldkey);
+                ColdkeySwapAllowedFrom::<T>::remove(old_coldkey);
 
                 // Proxy grants, announcements, and RealPaysFee stay keyed by the old
                 // coldkey: a source-only swap never moves delegation authority.
@@ -1229,15 +1441,24 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Transfer the ownership of the subnet to the new coldkey if it is owned by the old coldkey.
+    /// Transfer ownership and per-owner subnet cooldown stamps of a subnet already
+    /// verified to be owned by `old_coldkey`.
     fn transfer_subnet_ownership(
         netuid: NetUid,
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
     ) {
-        let subnet_owner = SubnetOwner::<T>::get(netuid);
-        if subnet_owner == *old_coldkey {
-            SubnetOwner::<T>::insert(netuid, new_coldkey.clone());
+        SubnetOwner::<T>::insert(netuid, new_coldkey.clone());
+        for tx in TransactionType::OWNER_SUBNET_RATE_LIMITS {
+            let tx_type: u16 = tx.into();
+            let old_block = TransactionKeyLastBlock::<T>::take((old_coldkey, netuid, tx_type));
+            if old_block != 0 {
+                let new_block = TransactionKeyLastBlock::<T>::get((new_coldkey, netuid, tx_type));
+                TransactionKeyLastBlock::<T>::insert(
+                    (new_coldkey, netuid, tx_type),
+                    old_block.max(new_block),
+                );
+            }
         }
     }
 
@@ -1381,38 +1602,78 @@ impl<T: Config> Pallet<T> {
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
     ) -> DispatchResult {
+        let mut new_staking_hotkeys = StakingHotkeys::<T>::get(new_coldkey);
+        let mut added_staking_hotkey = false;
         for hotkey in Self::coldkey_swap_hotkeys(old_coldkey) {
             let netuids: BTreeSet<NetUid> = Self::alpha_iter_prefix((&hotkey, old_coldkey))
                 .map(|(netuid, _)| netuid)
                 .collect();
+            let mut moved_any = false;
+            let mut root_floor_delta: u64 = 0;
             for netuid in netuids {
-                let alpha_old =
-                    Self::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, old_coldkey, netuid);
-                if alpha_old.is_zero() {
+                // Move the member's exact share directly inside the same `(hotkey, netuid)`
+                // share pool so pool denominator and total alpha stay invariant without the
+                // 1-rao floor loss of `decrease_stake` + `increase_stake`.
+                let mut ops = HotkeyAlphaSharePoolDataOperations::<T>::new(hotkey.clone(), netuid);
+                let share = ops.get_share(old_coldkey);
+                if share.is_zero() || ops.get_denominator().is_zero() {
+                    ops.set_share(old_coldkey, SafeFloat::zero());
                     continue;
                 }
-                // Credit the new coldkey with exactly what left the old one.
-                let alpha_moved = Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
-                    &hotkey,
-                    old_coldkey,
-                    netuid,
-                    alpha_old,
-                );
-                Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
-                    &hotkey,
-                    new_coldkey,
-                    netuid,
-                    alpha_moved,
-                );
+                let root_before = netuid.is_root().then(|| {
+                    Self::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, old_coldkey, netuid)
+                        .to_u64()
+                        .saturating_add(
+                            Self::get_stake_for_hotkey_and_coldkey_on_subnet(
+                                &hotkey,
+                                new_coldkey,
+                                netuid,
+                            )
+                            .to_u64(),
+                        )
+                });
+                ops.set_share(old_coldkey, SafeFloat::zero());
+                let dest_share = ops.get_share(new_coldkey);
+                let merged = dest_share
+                    .add(&share)
+                    .ok_or(sp_runtime::ArithmeticError::Overflow)?;
+                ops.set_share(new_coldkey, merged);
+                if let Some(before) = root_before {
+                    let after = Self::get_stake_for_hotkey_and_coldkey_on_subnet(
+                        &hotkey,
+                        new_coldkey,
+                        netuid,
+                    )
+                    .to_u64();
+                    root_floor_delta =
+                        root_floor_delta.saturating_add(after.saturating_sub(before));
+                }
+                moved_any = true;
+            }
+            if moved_any && !new_staking_hotkeys.contains(&hotkey) {
+                new_staking_hotkeys.push(hotkey.clone());
+                added_staking_hotkey = true;
             }
 
             Self::transfer_basket_claimed_for_new_coldkey(&hotkey, old_coldkey, new_coldkey)?;
+            // Merging fractional root shares can round floor(s_old + s_new) up by +1 rao
+            // relative to floor(s_old) + floor(s_new); rebase watermarks so Σ owed stays bounded.
+            if root_floor_delta > 0 {
+                Self::add_stake_adjust_root_claimed_for_hotkey_and_coldkey(
+                    &hotkey,
+                    new_coldkey,
+                    root_floor_delta,
+                )?;
+            }
             Self::migrate_root_stake_age(old_coldkey, &hotkey, new_coldkey, &hotkey);
             if !Self::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, new_coldkey, NetUid::ROOT)
                 .is_zero()
             {
                 Self::maybe_add_coldkey_index(new_coldkey);
             }
+        }
+        if added_staking_hotkey {
+            StakingHotkeys::<T>::insert(new_coldkey, new_staking_hotkeys);
         }
 
         // All root stake has left the old coldkey; drop its auto-claim index entry.
@@ -1426,7 +1687,6 @@ impl<T: Config> Pallet<T> {
         let old_staking_hotkeys: Vec<T::AccountId> = StakingHotkeys::<T>::get(old_coldkey);
         let mut new_staking_hotkeys: Vec<T::AccountId> = StakingHotkeys::<T>::get(new_coldkey);
         for hotkey in old_staking_hotkeys {
-            // If the hotkey is not already in the new coldkey, add it.
             if !new_staking_hotkeys.contains(&hotkey) {
                 new_staking_hotkeys.push(hotkey);
             }
@@ -1464,7 +1724,7 @@ impl<T: Config> Pallet<T> {
         for owned_hotkey in old_owned_hotkeys.iter() {
             // Preserve the shared setter's existing system-account exclusion.
             ensure!(
-                Self::is_subnet_account_id(owned_hotkey).is_none(),
+                !Self::is_system_account(owned_hotkey),
                 Error::<T>::CannotUseSystemAccount
             );
             // The coldkey-swap policy was checked before entering this

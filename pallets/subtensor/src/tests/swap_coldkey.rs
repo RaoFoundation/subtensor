@@ -147,6 +147,7 @@ fn coldkey_swap_leaves_dissolving_locks_for_the_next_cleanup_page() {
             Some(lock.clone())
         );
 
+        allow_coldkey_swap(destination, source);
         assert_ok!(SubtensorModule::do_swap_coldkey(&source, &destination));
         assert_eq!(Lock::<Test>::get((source, netuid, hotkey)), Some(lock));
         assert!(!Lock::<Test>::contains_key((destination, netuid, hotkey)));
@@ -184,6 +185,7 @@ fn coldkey_swap_leaves_dissolving_source_locks_in_place() {
         Lock::<Test>::insert((source, netuid, hotkey), lock.clone());
 
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
+        allow_coldkey_swap(destination, source);
         assert_ok!(SubtensorModule::do_swap_coldkey(&source, &destination));
         assert_eq!(Lock::<Test>::get((source, netuid, hotkey)), Some(lock));
         assert!(!Lock::<Test>::contains_key((destination, netuid, hotkey)));
@@ -335,6 +337,9 @@ fn test_swap_coldkey_bounded_and_priced_per_position() {
                     destination_has_funds: false,
                     destination_has_non_balance_policy_protection: false,
                     destination_rejects_unsolicited_policy_import: false,
+                    destination_owns_subnet: false,
+                    consent_lease_reads: 0,
+                    owned_subnets: 1,
                 }
             )
         );
@@ -743,6 +748,7 @@ fn test_do_swap_coldkey_preserves_new_coldkey_identity() {
         };
         IdentitiesV2::<Test>::insert(new_coldkey, new_identity.clone());
 
+        allow_coldkey_swap(new_coldkey, who);
         assert_ok!(SubtensorModule::do_swap_coldkey(&who, &new_coldkey,));
 
         // Destination identity wins; source identity is cleared (no orphan on drained key).
@@ -1442,6 +1448,7 @@ fn test_do_swap_coldkey_effect_on_delegations() {
         ));
 
         // Perform the swap
+        allow_coldkey_swap(new_coldkey, coldkey);
         assert_ok!(SubtensorModule::do_swap_coldkey(&coldkey, &new_coldkey,));
 
         // Verify stake was moved for the delegate
@@ -1842,6 +1849,7 @@ fn coldkey_swap_keeps_active_lock_terms_for_a_blank_destination() {
             ));
             let swap_cost = SubtensorModule::get_key_swap_cost();
             add_balance_to_coldkey_account(&source, swap_cost + ExistentialDeposit::get());
+            allow_coldkey_swap(destination, source);
 
             if destination_sets_decay {
                 DecayingLock::<Test>::insert(destination, netuid, true);
@@ -2232,6 +2240,7 @@ fn gamma_only_destination_does_not_receive_source_policy_or_lineage() {
         assert!(SubtensorModule::coldkey_rejects_unsolicited_policy_import(
             &destination
         ));
+        allow_coldkey_swap(destination, source);
         assert_ok!(SubtensorModule::do_swap_coldkey(&source, &destination));
 
         assert!(AutoStakeDestination::<Test>::get(destination, netuid).is_none());
@@ -2264,6 +2273,7 @@ fn gamma_balance_only_destination_receives_source_flags_and_lineage() {
         assert!(SubtensorModule::coldkey_rejects_unsolicited_policy_import(
             &destination
         ));
+        allow_coldkey_swap(destination, source);
         assert_ok!(SubtensorModule::do_swap_coldkey(&source, &destination));
 
         assert!(AutoStakeDestination::<Test>::get(destination, netuid).is_none());
@@ -2292,6 +2302,7 @@ fn funded_non_staking_destination_receives_source_flags_and_lineage() {
         AccountFlags::<Test>::insert(source, ACCOUNT_FLAGS_REJECT_STAKING_HOTKEY_GROWTH);
 
         assert!(!SubtensorModule::coldkey_already_in_use(&destination));
+        allow_coldkey_swap(destination, source);
         assert_ok!(SubtensorModule::do_swap_coldkey(&source, &destination));
 
         assert_eq!(
@@ -2315,6 +2326,7 @@ fn coldkey_swap_preserves_retired_destination_lineage() {
         assert!(!ColdkeyRoot::<Test>::contains_key(retired));
         assert_eq!(ColdkeySuccessor::<Test>::get(retired), Some(successor));
 
+        allow_coldkey_swap(retired, source);
         assert_ok!(SubtensorModule::do_swap_coldkey(&source, &retired));
         assert_eq!(ColdkeySuccessor::<Test>::get(retired), Some(successor));
         assert_eq!(SubtensorModule::coldkey_root(&retired), retired);
@@ -2357,6 +2369,10 @@ fn same_lineage_reverse_swap_preserves_settings_and_active_locks() {
             true,
         ));
         let work = frame_support::storage::with_transaction(|| {
+            let _ = SubtensorModule::allow_coldkey_swap_from(
+                RuntimeOrigin::signed(original),
+                Some(successor),
+            );
             TransactionOutcome::Rollback(SubtensorModule::do_swap_coldkey(&successor, &original))
         })
         .expect("a matching mode permits the swap");
@@ -2418,6 +2434,7 @@ fn coldkey_swap_preserves_funded_destinations_default_lock_preference() {
         ));
         assert!(SubtensorModule::is_perpetual_lock(&source, netuid));
 
+        allow_coldkey_swap(destination, source);
         assert_ok!(SubtensorModule::do_swap_coldkey(&source, &destination));
         assert!(!SubtensorModule::is_perpetual_lock(&destination, netuid));
         assert!(!DecayingLock::<Test>::contains_key(source, netuid));
@@ -2480,6 +2497,7 @@ fn test_do_swap_coldkey_merges_gamma_deposits() {
         ColdkeyGammaHotkeys::<Test>::mutate(netuid, new_coldkey, |index| {
             index.retain(|hotkey| *hotkey != closed)
         });
+        allow_coldkey_swap(new_coldkey, old_coldkey);
         assert_ok!(SubtensorModule::do_swap_coldkey(&old_coldkey, &new_coldkey));
         assert_eq!(
             ColdkeyGammaHotkeys::<Test>::get(netuid, new_coldkey).into_inner(),
@@ -3062,6 +3080,7 @@ fn test_merge_swap_sums_overlapping_alpha_and_unions_hotkeys() {
         BasketClaimed::<Test>::insert(shared_hotkey, old, 40_i128);
         BasketClaimed::<Test>::insert(shared_hotkey, dest, 25_i128);
 
+        allow_coldkey_swap(dest, old);
         assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
 
         assert_eq!(
@@ -3122,6 +3141,7 @@ fn test_merge_swap_moves_subnet_ownership_and_keeps_dest_auto_stake() {
 
         assert_eq!(SubnetOwner::<Test>::get(netuid_owned), old);
 
+        allow_coldkey_swap(dest, old);
         assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
 
         assert_eq!(SubnetOwner::<Test>::get(netuid_owned), dest);
@@ -3156,6 +3176,7 @@ fn test_merge_swap_does_not_import_source_auto_stake_onto_unset_dest() {
         AutoStakeDestinationColdkeys::<Test>::insert(auto_old, netuid_auto, vec![old]);
         // Destination deliberately has no AutoStakeDestination row.
 
+        allow_coldkey_swap(dest, old);
         assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
 
         assert!(AutoStakeDestination::<Test>::get(old, netuid_auto).is_none());
@@ -3184,6 +3205,7 @@ fn test_funded_dest_without_staking_does_not_import_source_auto_stake() {
         AutoStakeDestination::<Test>::insert(old, netuid_auto, auto_old);
         AutoStakeDestinationColdkeys::<Test>::insert(auto_old, netuid_auto, vec![old]);
 
+        allow_coldkey_swap(dest, old);
         assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
 
         assert!(AutoStakeDestination::<Test>::get(old, netuid_auto).is_none());
@@ -3374,6 +3396,7 @@ fn test_locked_nonzero_total_dest_does_not_import_source_auto_stake() {
         AutoStakeDestination::<Test>::insert(old, netuid_auto, auto_old);
         AutoStakeDestinationColdkeys::<Test>::insert(auto_old, netuid_auto, vec![old]);
 
+        allow_coldkey_swap(dest, old);
         assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
 
         assert!(AutoStakeDestination::<Test>::get(old, netuid_auto).is_none());
@@ -3400,6 +3423,7 @@ fn test_merge_swap_destination_account_flags_win() {
         assert!(!SubtensorModule::account_rejects_locked_alpha(&old));
         assert!(SubtensorModule::coldkey_already_in_use(&dest));
 
+        allow_coldkey_swap(dest, old);
         assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
 
         assert!(AccountFlags::<Test>::get(old) == 0 || !AccountFlags::<Test>::contains_key(old));
@@ -3456,6 +3480,7 @@ fn test_merge_preserves_configured_dest_flags_without_staking_associations() {
             &dest
         ));
 
+        allow_coldkey_swap(dest, old);
         assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
 
         assert!(SubtensorModule::account_rejects_staking_hotkey_growth(
@@ -3637,6 +3662,7 @@ fn test_merge_purges_exhausted_destination_lock_rows() {
             },
         );
 
+        allow_coldkey_swap(dest, who);
         assert_ok!(SubtensorModule::do_swap_coldkey(&who, &dest));
         assert!(Lock::<Test>::get((dest, netuid, dest_hot)).is_none());
         assert_eq!(Lock::<Test>::iter_prefix((dest, netuid)).count(), 1);
@@ -3772,6 +3798,7 @@ fn test_merge_swap_root_stake_and_rate_limits() {
         LastRateLimitedBlock::<Test>::insert(RateLimitKey::LastTxBlock(old), 40u64);
         LastRateLimitedBlock::<Test>::insert(RateLimitKey::LastTxBlock(dest), 90u64);
 
+        allow_coldkey_swap(dest, old);
         assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
 
         assert_eq!(
@@ -3821,6 +3848,7 @@ fn test_merge_swap_preserves_dest_rejection_of_locked_payments() {
             },
         );
 
+        allow_coldkey_swap(dest, old);
         assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
         assert!(!Lock::<Test>::contains_key((old, netuid, old_hot)));
         assert_eq!(
@@ -4084,6 +4112,7 @@ fn tao_only_destination_accepts_locks_on_current_destination_swap_paths() {
 
             match path {
                 SwapPath::Root => {
+                    allow_coldkey_swap(dest, source);
                     assert_ok!(SubtensorModule::swap_coldkey(
                         RuntimeOrigin::signed(source),
                         dest,
@@ -4225,6 +4254,7 @@ fn test_merge_swap_basket_claimed_overflow_fails_closed() {
         BasketClaimed::<Test>::insert(fund_hot, old, i128::MAX);
         BasketClaimed::<Test>::insert(fund_hot, dest, 1_i128);
 
+        allow_coldkey_swap(dest, old);
         assert_err!(
             SubtensorModule::do_swap_coldkey(&old, &dest),
             DispatchError::Arithmetic(sp_runtime::ArithmeticError::Overflow)
@@ -4288,6 +4318,7 @@ fn test_merge_swap_rolls_source_locks_under_source_policy() {
         .0
         .locked_mass;
 
+        allow_coldkey_swap(dest, old);
         assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
 
         let moved = Lock::<Test>::get((dest, netuid, hotkey)).expect("lock on dest");
@@ -5002,6 +5033,7 @@ fn test_swap_weight_grows_with_destination_exhausted_locks() {
         ));
         SubtensorModule::set_accept_locked_alpha(&dest, true);
 
+        allow_coldkey_swap(dest, old);
         let light_work =
             SubtensorModule::do_swap_coldkey_tracked(&old, &dest).expect("light merge");
         assert_eq!(light_work.dest_locks, 0);
@@ -5025,6 +5057,7 @@ fn test_swap_weight_grows_with_destination_exhausted_locks() {
             LockingColdkeys::<Test>::insert((netuid, hot, dest), ());
         }
 
+        allow_coldkey_swap(dest, old2);
         let heavy_work =
             SubtensorModule::do_swap_coldkey_tracked(&old2, &dest).expect("heavy merge");
         assert_eq!(heavy_work.dest_locks, 2);
@@ -5436,6 +5469,458 @@ fn test_swap_coldkey_rejects_beta_escrow_destination() {
         assert_eq!(
             SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &escrow, netuid),
             AlphaBalance::ZERO
+        );
+    });
+}
+
+// PROTECTED_REGRESSION: existing coldkey destinations require explicit destination consent via allow_coldkey_swap_from; changes require explicit human approval.
+#[test]
+fn test_swap_coldkey_requires_consent_for_existing_destinations_only() {
+    new_test_ext(1).execute_with(|| {
+        let old = U256::from(10);
+        let fresh = U256::from(11);
+        let funded_dest = U256::from(12);
+        let owner_dest = U256::from(13);
+        let flagged_dest = U256::from(14);
+        let wrong_source = U256::from(15);
+        let hotkey = U256::from(20);
+        let netuid = add_dynamic_network(&hotkey, &old);
+        let stake = AlphaBalance::from(1_000_000_u64);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey, &old, netuid, stake,
+        );
+        let swap_cost = SubtensorModule::get_key_swap_cost();
+        add_balance_to_coldkey_account(
+            &old,
+            swap_cost * 3.into() + ExistentialDeposit::get() * 2.into(),
+        );
+
+        // Funded EOA, subnet owner, flags, standalone DecayingLock, and lease share all reject without consent.
+        let lock_dest = U256::from(16);
+        let lease_dest = U256::from(17);
+        add_balance_to_coldkey_account(&funded_dest, ExistentialDeposit::get() + 500.into());
+        NetworksAdded::<Test>::insert(NetUid::from(99), true);
+        SubnetOwner::<Test>::insert(NetUid::from(99), owner_dest);
+        AccountFlags::<Test>::insert(flagged_dest, 1u128);
+        DecayingLock::<Test>::insert(lock_dest, netuid, true);
+        SubnetUidToLeaseId::<Test>::insert(NetUid::from(99), 1u32);
+        SubnetLeaseShares::<Test>::insert(1u32, lease_dest, U64F64::from_num(0.5));
+
+        for dest in [funded_dest, owner_dest, flagged_dest, lock_dest, lease_dest] {
+            let old_bal_before = Balances::free_balance(old);
+            let (done, err) =
+                SubtensorModule::do_swap_coldkey_tracked(&old, &dest).expect_err("consent");
+            assert_eq!(err, Error::<Test>::ColdkeySwapDestinationNotAllowed.into());
+            // Refused before execution: must not charge per-position execution weight.
+            assert!(
+                done.ref_time() < <Test as crate::Config>::WeightInfo::transfer_stake().ref_time(),
+                "admission-only refusal must not charge execution transfer_stake weight: done={done:?}"
+            );
+            assert_noop_ignore_postinfo!(
+                SubtensorModule::swap_coldkey(RuntimeOrigin::signed(old), dest),
+                Error::<Test>::ColdkeySwapDestinationNotAllowed
+            );
+            assert_eq!(Balances::free_balance(old), old_bal_before);
+        }
+        SubnetUidToLeaseId::<Test>::remove(NetUid::from(99));
+        SubnetLeaseShares::<Test>::remove(1u32, lease_dest);
+
+        // Self-approval and mismatched source consent are rejected.
+        assert_noop!(
+            SubtensorModule::allow_coldkey_swap_from(
+                RuntimeOrigin::signed(funded_dest),
+                Some(funded_dest),
+            ),
+            Error::<Test>::NewColdKeyIsSameWithOld
+        );
+        allow_coldkey_swap(funded_dest, wrong_source);
+        assert_noop_ignore_postinfo!(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(old), funded_dest),
+            Error::<Test>::ColdkeySwapDestinationNotAllowed
+        );
+
+        // Consent sets storage + event and revokes cleanly via None.
+        allow_coldkey_swap(funded_dest, old);
+        assert_eq!(ColdkeySwapAllowedFrom::<Test>::get(funded_dest), Some(old));
+        assert!(System::events().iter().any(|r| matches!(
+            &r.event,
+            RuntimeEvent::SubtensorModule(Event::ColdkeySwapAllowedFromSet {
+                destination_coldkey,
+                source_coldkey,
+            }) if *destination_coldkey == funded_dest && *source_coldkey == Some(old)
+        )));
+        assert_ok!(SubtensorModule::allow_coldkey_swap_from(
+            RuntimeOrigin::signed(funded_dest),
+            None,
+        ));
+        assert_eq!(ColdkeySwapAllowedFrom::<Test>::get(funded_dest), None);
+        assert_noop_ignore_postinfo!(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(old), funded_dest),
+            Error::<Test>::ColdkeySwapDestinationNotAllowed
+        );
+
+        // Commit consumes destination consent (non-replayable), clears source allowance, and
+        // fresh unused destinations still succeed in one call with zero pre-approval.
+        allow_coldkey_swap(old, wrong_source);
+        allow_coldkey_swap(funded_dest, old);
+        assert_ok!(SubtensorModule::swap_coldkey(
+            RuntimeOrigin::signed(old),
+            funded_dest,
+        ));
+        assert_eq!(ColdkeySwapAllowedFrom::<Test>::get(funded_dest), None);
+        assert_eq!(ColdkeySwapAllowedFrom::<Test>::get(old), None);
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &funded_dest, netuid),
+            stake
+        );
+        add_balance_to_coldkey_account(&old, swap_cost + ExistentialDeposit::get());
+        assert_noop_ignore_postinfo!(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(old), funded_dest),
+            Error::<Test>::ColdkeySwapDestinationNotAllowed
+        );
+        assert_ok!(SubtensorModule::swap_coldkey(
+            RuntimeOrigin::signed(funded_dest),
+            fresh,
+        ));
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &fresh, netuid),
+            stake
+        );
+    });
+}
+
+#[test]
+fn test_swap_coldkey_direct_share_transfer_preserves_exact_stake_and_collateral() {
+    new_test_ext(1).execute_with(|| {
+        let old = U256::from(30);
+        let other = U256::from(31);
+        let fresh = U256::from(32);
+        let hotkey = U256::from(33);
+        let netuid = add_dynamic_network(&hotkey, &old);
+
+        // Build a shared pool where pool value != denominator (dividend inflation).
+        let base = AlphaBalance::from(1_000_000_000_u64);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey, &old, netuid, base,
+        );
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &other,
+            netuid,
+            AlphaBalance::from(2_000_000_000_u64),
+        );
+        SubtensorModule::increase_stake_for_hotkey_on_subnet(
+            &hotkey,
+            netuid,
+            AlphaBalance::from(7_777_777_u64),
+        );
+
+        let stake_before =
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &old, netuid);
+        let total_before = TotalHotkeyAlpha::<Test>::get(hotkey, netuid);
+        let denom_before = TotalHotkeySharesV2::<Test>::get(hotkey, netuid);
+        seed_collateral_row(
+            netuid,
+            hotkey,
+            old,
+            MinerCollateralState {
+                locked: stake_before,
+                drain_ratio: U64F64::from_num(1),
+                min_locked: AlphaBalance::ZERO,
+                earned: AlphaBalance::ZERO,
+            },
+        );
+        add_balance_to_coldkey_account(
+            &old,
+            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
+        );
+
+        assert_ok!(SubtensorModule::swap_coldkey(
+            RuntimeOrigin::signed(old),
+            fresh,
+        ));
+
+        let stake_after =
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &fresh, netuid);
+        assert_eq!(stake_after, stake_before);
+        assert_eq!(TotalHotkeyAlpha::<Test>::get(hotkey, netuid), total_before);
+        assert_eq!(
+            TotalHotkeySharesV2::<Test>::get(hotkey, netuid),
+            denom_before
+        );
+        assert_eq!(
+            AlphaV2::<Test>::get((&hotkey, &old, netuid)),
+            SafeFloat::zero()
+        );
+        assert!(StakingHotkeys::<Test>::get(fresh).contains(&hotkey));
+        let collateral = MinerCollateral::<Test>::get((netuid, hotkey, fresh)).expect("collateral");
+        assert!(collateral.locked <= stake_after);
+    });
+}
+
+#[test]
+fn test_system_accounts_rejected_across_swap_transfer_and_hotkey_associate() {
+    use sp_runtime::traits::AccountIdConversion;
+
+    new_test_ext(1).execute_with(|| {
+        let old = U256::from(40);
+        let hotkey = U256::from(41);
+        let netuid = add_dynamic_network(&hotkey, &old);
+        let stake = AlphaBalance::from(1_000_000_000_u64);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey, &old, netuid, stake,
+        );
+        add_balance_to_coldkey_account(
+            &old,
+            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get() * 2.into(),
+        );
+
+        let system_accounts = [
+            SubtensorModule::get_beta_escrow_account_id(),
+            <Test as crate::Config>::SubtensorPalletId::get().into_account_truncating(),
+            <Test as crate::Config>::BurnAccountId::get().into_account_truncating(),
+        ];
+
+        for sys in system_accounts {
+            assert_noop_ignore_postinfo!(
+                SubtensorModule::swap_coldkey(RuntimeOrigin::signed(old), sys),
+                Error::<Test>::CannotUseSystemAccount
+            );
+            assert_noop_ignore_postinfo!(
+                SubtensorModule::transfer_stake(
+                    RuntimeOrigin::signed(old),
+                    sys,
+                    hotkey,
+                    netuid,
+                    netuid,
+                    AlphaBalance::from(100_000_000_u64),
+                ),
+                Error::<Test>::CannotUseSystemAccount
+            );
+            assert_noop!(
+                SubtensorModule::try_associate_hotkey(RuntimeOrigin::signed(old), sys),
+                Error::<Test>::CannotUseSystemAccount
+            );
+        }
+    });
+}
+
+#[test]
+fn test_swap_coldkey_credit_only_hotkey_with_share_updates_destination_staking_hotkeys() {
+    new_test_ext(1).execute_with(|| {
+        let old = U256::from(50);
+        let fresh = U256::from(51);
+        let hotkey = U256::from(52);
+        let netuid = add_dynamic_network(&hotkey, &old);
+        let stake = AlphaBalance::from(1_000_000_000_u64);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey, &old, netuid, stake,
+        );
+        // Simulate a hotkey present via basket credits while absent from StakingHotkeys(old).
+        StakingHotkeys::<Test>::insert(old, Vec::<U256>::new());
+        HotkeySwapBasketCredits::<Test>::insert(old, hotkey, ());
+        add_balance_to_coldkey_account(
+            &old,
+            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
+        );
+
+        assert_ok!(SubtensorModule::swap_coldkey(
+            RuntimeOrigin::signed(old),
+            fresh,
+        ));
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &fresh, netuid),
+            stake
+        );
+        assert!(StakingHotkeys::<Test>::get(fresh).contains(&hotkey));
+    });
+}
+
+#[test]
+fn swap_coldkey_migrates_all_owner_subnet_rate_limits_via_max() {
+    new_test_ext(1).execute_with(|| {
+        let old = U256::from(60);
+        let dest = U256::from(61);
+        let hotkey = U256::from(62);
+        let netuid = add_dynamic_network(&hotkey, &old);
+        add_balance_to_coldkey_account(
+            &old,
+            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
+        );
+        for (idx, tx) in TransactionType::OWNER_SUBNET_RATE_LIMITS
+            .into_iter()
+            .enumerate()
+        {
+            let tx_type: u16 = tx.into();
+            TransactionKeyLastBlock::<Test>::insert((old, netuid, tx_type), 100 + idx as u64);
+        }
+        // Seed a newer stamp on `dest` for entry 0 to verify max-merge instead of overwrite.
+        let tx0: u16 = TransactionType::OWNER_SUBNET_RATE_LIMITS[0].into();
+        TransactionKeyLastBlock::<Test>::insert((dest, netuid, tx0), 500);
+        allow_coldkey_swap(dest, old);
+
+        assert_ok!(SubtensorModule::swap_coldkey(
+            RuntimeOrigin::signed(old),
+            dest,
+        ));
+        for (idx, tx) in TransactionType::OWNER_SUBNET_RATE_LIMITS
+            .into_iter()
+            .enumerate()
+        {
+            let tx_type: u16 = tx.into();
+            assert!(!TransactionKeyLastBlock::<Test>::contains_key((
+                old, netuid, tx_type
+            )));
+            let expected = if idx == 0 { 500 } else { 100 + idx as u64 };
+            assert_eq!(
+                TransactionKeyLastBlock::<Test>::get((dest, netuid, tx_type)),
+                expected
+            );
+        }
+    });
+}
+
+#[test]
+fn hotkey_creation_doors_reject_consented_swap_destination() {
+    new_test_ext(1).execute_with(|| {
+        let attacker = U256::from(70);
+        let victim_src = U256::from(71);
+        let victim_dest = U256::from(72);
+
+        allow_coldkey_swap(victim_dest, victim_src);
+        assert_noop!(
+            SubtensorModule::try_associate_hotkey(RuntimeOrigin::signed(attacker), victim_dest),
+            Error::<Test>::ColdkeySwapDestinationReserved
+        );
+
+        add_network(NetUid::ROOT, 1, 0);
+        let netuid = add_dynamic_network(&U256::from(75), &U256::from(76));
+        add_balance_to_coldkey_account(
+            &attacker,
+            SubtensorModule::get_network_lock_cost() + TaoBalance::from(100_000_000_000u64),
+        );
+        assert_noop!(
+            SubtensorModule::burned_register(RuntimeOrigin::signed(attacker), netuid, victim_dest)
+                .map(|_| ())
+                .map_err(|e| e.error),
+            Error::<Test>::ColdkeySwapDestinationReserved
+        );
+        assert_noop!(
+            SubtensorModule::do_root_register(RuntimeOrigin::signed(attacker), victim_dest),
+            Error::<Test>::ColdkeySwapDestinationReserved
+        );
+        assert_noop!(
+            SubtensorModule::register_network(RuntimeOrigin::signed(attacker), victim_dest),
+            Error::<Test>::ColdkeySwapDestinationReserved
+        );
+    });
+}
+
+#[test]
+fn swap_coldkey_root_share_merge_rebases_basket_watermark_for_floor_gain() {
+    new_test_ext(1).execute_with(|| {
+        let hotkey = U256::from(90);
+        let old = U256::from(91);
+        let dest = U256::from(92);
+        add_network(NetUid::ROOT, 1, 0);
+        SubtensorModule::create_account_if_non_existent(&old, &hotkey).unwrap();
+
+        // Seed fractional root shares: denom = 2, pot = 3 -> each 1.0 share floors to 1 rao,
+        // while merged 2.0 share equals 3 rao (+1 rao floor gain).
+        TotalHotkeyAlpha::<Test>::insert(hotkey, NetUid::ROOT, AlphaBalance::from(3u64));
+        TotalHotkeySharesV2::<Test>::insert(hotkey, NetUid::ROOT, SafeFloat::from(2u64));
+        AlphaV2::<Test>::insert((hotkey, old, NetUid::ROOT), SafeFloat::from(1u64));
+        AlphaV2::<Test>::insert((hotkey, dest, NetUid::ROOT), SafeFloat::from(1u64));
+        StakingHotkeys::<Test>::insert(old, vec![hotkey]);
+        StakingHotkeys::<Test>::insert(dest, vec![hotkey]);
+        crate::BasketRate::<Test>::insert(hotkey, substrate_fixed::types::I96F32::from_num(100));
+        crate::BasketShares::<Test>::insert(hotkey, 200u64);
+        let owed_before = SubtensorModule::get_basket_owed_shares(&hotkey, &old)
+            + SubtensorModule::get_basket_owed_shares(&hotkey, &dest);
+        assert_eq!(owed_before, 200);
+
+        add_balance_to_coldkey_account(
+            &old,
+            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
+        );
+        allow_coldkey_swap(dest, old);
+        assert_ok!(SubtensorModule::swap_coldkey(
+            RuntimeOrigin::signed(old),
+            dest,
+        ));
+
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+                &hotkey,
+                &dest,
+                NetUid::ROOT
+            ),
+            AlphaBalance::from(3u64)
+        );
+        // Watermark rebase absorbs the +1 rao floor gain so Σ owed never exceeds BasketShares.
+        assert_eq!(
+            SubtensorModule::get_basket_owed_shares(&hotkey, &dest),
+            owed_before
+        );
+    });
+}
+
+#[test]
+fn swap_coldkey_requires_consent_when_destination_has_swap_or_queued_registration_state() {
+    new_test_ext(1).execute_with(|| {
+        let src = U256::from(81);
+        let cost = SubtensorModule::get_key_swap_cost().to_u64() + 10_000_000_000;
+        add_balance_to_coldkey_account(&src, cost.into());
+
+        // 1. ColdkeySwapAnnouncements on destination requires consent.
+        let d_ann = U256::from(82);
+        ColdkeySwapAnnouncements::<Test>::insert(d_ann, (100u64, sp_core::H256::repeat_byte(1)));
+        assert_noop!(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(src), d_ann)
+                .map(|_| ())
+                .map_err(|e| e.error),
+            Error::<Test>::ColdkeySwapDestinationNotAllowed
+        );
+
+        // 2. ColdkeySwapDisputes on destination requires consent.
+        let d_disp = U256::from(83);
+        ColdkeySwapDisputes::<Test>::insert(d_disp, 100u64);
+        assert_noop!(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(src), d_disp)
+                .map(|_| ())
+                .map_err(|e| e.error),
+            Error::<Test>::ColdkeySwapDestinationNotAllowed
+        );
+
+        // 3. ColdkeySwapReservedDestination on destination requires consent.
+        let d_res = U256::from(84);
+        ColdkeySwapReservedDestination::<Test>::insert(d_res, U256::from(85));
+        assert_noop!(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(src), d_res)
+                .map(|_| ())
+                .map_err(|e| e.error),
+            Error::<Test>::ColdkeySwapDestinationNotAllowed
+        );
+
+        // 4. Queued network registration owned by destination requires consent.
+        let d_queued = U256::from(86);
+        NetworkRegistrationQueue::<Test>::put(vec![
+            crate::subnets::subnet::NetworkRegistrationInfo {
+                coldkey: d_queued,
+                hotkey: U256::from(87),
+                mechid: 1,
+                identity: None,
+                lock_amount: TaoBalance::from(1_000_000_000u64),
+                median_subnet_alpha_price: U64F64::from_num(1),
+                registration_block: 1,
+                lock_id: 1,
+            },
+        ]);
+        assert_noop!(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(src), d_queued)
+                .map(|_| ())
+                .map_err(|e| e.error),
+            Error::<Test>::ColdkeySwapDestinationNotAllowed
         );
     });
 }

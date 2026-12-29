@@ -142,6 +142,7 @@ export const storage = Object.freeze({
     ColdkeySwapDestinationReservations: ["SubtensorModule", "ColdkeySwapDestinationReservations"] as const,
     ColdkeySwapReservedDestination: ["SubtensorModule", "ColdkeySwapReservedDestination"] as const,
     ColdkeySwapDisputes: ["SubtensorModule", "ColdkeySwapDisputes"] as const,
+    ColdkeySwapAllowedFrom: ["SubtensorModule", "ColdkeySwapAllowedFrom"] as const,
     TotalHotkeyAlpha: ["SubtensorModule", "TotalHotkeyAlpha"] as const,
     TotalAlphaStaked: ["SubtensorModule", "TotalAlphaStaked"] as const,
     TotalHotkeyAlphaLastEpoch: ["SubtensorModule", "TotalHotkeyAlphaLastEpoch"] as const,
@@ -589,6 +590,7 @@ export const storage = Object.freeze({
     Accounts: ["HashedAccounts", "Accounts"] as const,
     EvmAliases: ["HashedAccounts", "EvmAliases"] as const,
     MlDsaAccounts: ["HashedAccounts", "MlDsaAccounts"] as const,
+    RegistrationSponsor: ["HashedAccounts", "RegistrationSponsor"] as const,
     DerivedAuthorities: ["HashedAccounts", "DerivedAuthorities"] as const,
     VerifiedDerivedPq: ["HashedAccounts", "VerifiedDerivedPq"] as const,
     DerivedPqVerification: ["HashedAccounts", "DerivedPqVerification"] as const,
@@ -1274,6 +1276,7 @@ export const calls = Object.freeze({
     add_stake_and_lock(hotkey: string | Uint8Array, netuid: number, amount_staked: bigint | number | string, limit_price: ScaleValue, allow_partial: boolean): GeneratedCall { return ["SubtensorModule", "add_stake_and_lock", { "hotkey": hotkey, "netuid": netuid, "amount_staked": amount_staked, "limit_price": limit_price, "allow_partial": allow_partial }] },
     add_stake_burn(hotkey: string | Uint8Array, netuid: number, amount: bigint | number | string, limit: ScaleValue): GeneratedCall { return ["SubtensorModule", "add_stake_burn", { "hotkey": hotkey, "netuid": netuid, "amount": amount, "limit": limit }] },
     add_stake_limit(hotkey: string | Uint8Array, netuid: number, amount_staked: bigint | number | string, limit_price: bigint | number | string, allow_partial: boolean): GeneratedCall { return ["SubtensorModule", "add_stake_limit", { "hotkey": hotkey, "netuid": netuid, "amount_staked": amount_staked, "limit_price": limit_price, "allow_partial": allow_partial }] },
+    allow_coldkey_swap_from(source_coldkey: ScaleValue): GeneratedCall { return ["SubtensorModule", "allow_coldkey_swap_from", { "source_coldkey": source_coldkey }] },
     announce_coldkey_swap(new_coldkey_hash: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "announce_coldkey_swap", { "new_coldkey_hash": new_coldkey_hash }] },
     announce_coldkey_swap_v2(new_coldkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "announce_coldkey_swap_v2", { "new_coldkey": new_coldkey }] },
     associate_evm_key(netuid: number, evm_key: string | Uint8Array, block_number: bigint | number | string, signature: ScaleValue): GeneratedCall { return ["SubtensorModule", "associate_evm_key", { "netuid": netuid, "evm_key": evm_key, "block_number": block_number, "signature": signature }] },
@@ -2021,6 +2024,13 @@ export const callDescriptors = [
       "amount_staked",
       "limit_price",
       "allow_partial"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "allow_coldkey_swap_from",
+    "args": [
+      "source_coldkey"
     ]
   },
   {

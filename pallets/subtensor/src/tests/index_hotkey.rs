@@ -109,7 +109,7 @@ fn index_hotkey_is_a_keyless_account_of_its_subnet() {
                 SubtensorModule::index_hotkey_netuid(&index),
                 Some(NetUid::from(netuid))
             );
-            assert!(SubtensorModule::is_system_hotkey(&index));
+            assert!(SubtensorModule::is_system_account(&index));
             // It is no other account of the pallet.
             assert_eq!(SubtensorModule::is_subnet_account_id(&index), None);
             assert_ne!(index, SubtensorModule::get_beta_escrow_account_id());
@@ -127,7 +127,7 @@ fn index_hotkey_is_a_keyless_account_of_its_subnet() {
         add_network(NetUid::from(1), 10, 0);
         let subnet_account = SubtensorModule::get_subnet_account_id(NetUid::from(1)).unwrap();
         assert!(!SubtensorModule::is_index_hotkey(&subnet_account));
-        assert!(SubtensorModule::is_system_hotkey(&subnet_account));
+        assert!(SubtensorModule::is_system_account(&subnet_account));
     });
 }
 
@@ -654,7 +654,7 @@ fn the_tao_hotkey_of_the_rails_lends_its_root_stake_to_each_index_subnets_leader
         let hotkey = SubtensorModule::tao_hotkey();
         let owner = U256::from(VAULT + 1);
         assert!(SubtensorModule::is_index_hotkey(&hotkey));
-        assert!(SubtensorModule::is_system_hotkey(&hotkey));
+        assert!(SubtensorModule::is_system_account(&hotkey));
         assert_eq!(SubtensorModule::max_children(&hotkey), MAX_INDEX_CHILDREN);
         // Not open: its turn sets nothing.
         SubtensorModule::refresh_tao_index(netuid);

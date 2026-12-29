@@ -1507,11 +1507,13 @@ where
         parent: H256,
         netuid: u16,
     ) -> EvmResult<(Vec<(u64, H256)>, u64)> {
-        handle.record_db_reads::<R>(1)?;
-        let (children, cooldown_block) = pallet_subtensor::PendingChildKeys::<R>::get(
-            NetUid::from(netuid),
-            R::AccountId::from(parent.0),
-        );
+        let netuid = NetUid::from(netuid);
+        let parent = R::AccountId::from(parent.0);
+        handle.record_storage_read_bytes::<R>(
+            &pallet_subtensor::PendingChildKeys::<R>::hashed_key_for(netuid, &parent),
+        )?;
+        let (children, cooldown_block) =
+            pallet_subtensor::PendingChildKeys::<R>::get(netuid, parent);
         Ok((
             children
                 .into_iter()
@@ -1528,14 +1530,15 @@ where
         parent: H256,
         netuid: u16,
     ) -> EvmResult<Vec<(u64, H256)>> {
-        handle.record_db_reads::<R>(1)?;
-        Ok(pallet_subtensor::ChildKeys::<R>::get(
-            R::AccountId::from(parent.0),
-            NetUid::from(netuid),
-        )
-        .into_iter()
-        .map(|(proportion, child)| (proportion, account_to_h256(child)))
-        .collect())
+        let parent = R::AccountId::from(parent.0);
+        let netuid = NetUid::from(netuid);
+        handle.record_storage_read_bytes::<R>(
+            &pallet_subtensor::ChildKeys::<R>::hashed_key_for(&parent, netuid),
+        )?;
+        Ok(pallet_subtensor::ChildKeys::<R>::get(parent, netuid)
+            .into_iter()
+            .map(|(proportion, child)| (proportion, account_to_h256(child)))
+            .collect())
     }
 
     #[precompile::public("getParentKeys(bytes32,uint16)")]
@@ -1545,14 +1548,15 @@ where
         child: H256,
         netuid: u16,
     ) -> EvmResult<Vec<(u64, H256)>> {
-        handle.record_db_reads::<R>(1)?;
-        Ok(pallet_subtensor::ParentKeys::<R>::get(
-            R::AccountId::from(child.0),
-            NetUid::from(netuid),
-        )
-        .into_iter()
-        .map(|(proportion, parent)| (proportion, account_to_h256(parent)))
-        .collect())
+        let child = R::AccountId::from(child.0);
+        let netuid = NetUid::from(netuid);
+        handle.record_storage_read_bytes::<R>(
+            &pallet_subtensor::ParentKeys::<R>::hashed_key_for(&child, netuid),
+        )?;
+        Ok(pallet_subtensor::ParentKeys::<R>::get(child, netuid)
+            .into_iter()
+            .map(|(proportion, parent)| (proportion, account_to_h256(parent)))
+            .collect())
     }
 
     /// Returns the global pending-childkey cooldown ceiling (blocks).
@@ -1609,13 +1613,14 @@ where
         handle: &mut impl PrecompileHandle,
         coldkey: H256,
     ) -> EvmResult<Vec<H256>> {
-        handle.record_db_reads::<R>(1)?;
-        Ok(
-            pallet_subtensor::OwnedHotkeys::<R>::get(R::AccountId::from(coldkey.0))
-                .into_iter()
-                .map(account_to_h256)
-                .collect(),
-        )
+        let coldkey = R::AccountId::from(coldkey.0);
+        handle.record_storage_read_bytes::<R>(
+            &pallet_subtensor::OwnedHotkeys::<R>::hashed_key_for(&coldkey),
+        )?;
+        Ok(pallet_subtensor::OwnedHotkeys::<R>::get(coldkey)
+            .into_iter()
+            .map(account_to_h256)
+            .collect())
     }
 
     /// Returns one page of the coldkey's staking hotkeys in their stored vector order.
@@ -1682,14 +1687,17 @@ where
         hotkey: H256,
         netuid: u16,
     ) -> EvmResult<Vec<H256>> {
-        handle.record_db_reads::<R>(1)?;
-        Ok(pallet_subtensor::AutoStakeDestinationColdkeys::<R>::get(
-            R::AccountId::from(hotkey.0),
-            NetUid::from(netuid),
+        let hotkey = R::AccountId::from(hotkey.0);
+        let netuid = NetUid::from(netuid);
+        handle.record_storage_read_bytes::<R>(
+            &pallet_subtensor::AutoStakeDestinationColdkeys::<R>::hashed_key_for(&hotkey, netuid),
+        )?;
+        Ok(
+            pallet_subtensor::AutoStakeDestinationColdkeys::<R>::get(hotkey, netuid)
+                .into_iter()
+                .map(account_to_h256)
+                .collect(),
         )
-        .into_iter()
-        .map(account_to_h256)
-        .collect())
     }
 
     #[precompile::public("getHotkeySuccessor(bytes32,uint16)")]

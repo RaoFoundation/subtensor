@@ -393,10 +393,10 @@ impl<T: Config> Pallet<T> {
     }
 
     pub fn remove_network_parameters(netuid: NetUid, weight_meter: &mut WeightMeter) -> bool {
-        // Flat write charge for the `::remove(netuid)` list below. Bump this when
-        // adding or removing entries from that list so the weight stays in step.
+        // Flat read/write charge for the removals below. Bump this when
+        // adding or removing entries so the weight stays in step.
         let removal_weight = T::DbWeight::get()
-            .writes(100)
+            .reads_writes(1, 125)
             .saturating_add(Self::remove_gamma_emission_target_weight());
         if !weight_meter.can_consume(removal_weight) {
             return false;
@@ -513,6 +513,16 @@ impl<T: Config> Pallet<T> {
         SubnetGammaEnabled::<T>::remove(netuid);
         SubnetGammaPrice::<T>::remove(netuid);
         Self::remove_gamma_emission_target(netuid);
+        RecycleOrBurn::<T>::remove(netuid);
+        MinChildkeyTakePerSubnet::<T>::remove(netuid);
+        AdjustmentAlpha::<T>::remove(netuid);
+        MinAllowedUids::<T>::remove(netuid);
+        MinNonImmuneUids::<T>::remove(netuid);
+        AdjustmentInterval::<T>::remove(netuid);
+        MaxWeightsLimit::<T>::remove(netuid);
+        Self::remove_rate_limited_last_block(&RateLimitKey::SetSNOwnerHotkey(netuid));
+        Self::remove_rate_limited_last_block(&RateLimitKey::AddStakeBurn(netuid));
+        Self::remove_rate_limited_last_block(&RateLimitKey::SubnetOwnerRemark(netuid));
         Self::remove_rate_limited_last_block(&RateLimitKey::OwnerHyperparamUpdate(
             netuid,
             Hyperparameter::EmissionWeights,
@@ -723,8 +733,8 @@ impl<T: Config> Pallet<T> {
 
         (
             read_all,
-            last_item.map(|((hot, _, name), _)| {
-                TransactionKeyLastBlock::<T>::hashed_key_for((&hot, netuid, name))
+            last_item.map(|((hot, nu, name), _)| {
+                TransactionKeyLastBlock::<T>::hashed_key_for((&hot, nu, name))
             }),
         )
     }
@@ -1203,17 +1213,17 @@ impl<T: Config> Pallet<T> {
                 info.median_subnet_alpha_price,
                 Some(info.lock_id),
             ) {
-                Ok(post_info) => {
+                Ok((used_weight, _)) => {
                     NetworkRegistrationQueue::<T>::mutate(|queue| queue.remove(0));
                     weight.saturating_accrue(db_weight.reads_writes(1, 1));
-                    weight.saturating_accrue(post_info.actual_weight.unwrap_or_else(Weight::zero));
+                    weight.saturating_accrue(used_weight);
                     return weight;
                 }
                 Err(error) => {
                     // Settlement is transactional even outside an extrinsic. Charge
                     // attempted work as well as the refund/queue bookkeeping.
                     weight.saturating_accrue(<T as Config>::WeightInfo::register_network());
-                    if error.error == Error::<T>::SubnetLimitReached.into() {
+                    if error == Error::<T>::SubnetLimitReached.into() {
                         return weight;
                     }
                     log::error!(
@@ -1231,7 +1241,7 @@ impl<T: Config> Pallet<T> {
                                 coldkey: info.coldkey.clone(),
                                 hotkey: info.hotkey.clone(),
                                 lock_id: info.lock_id,
-                                error: error.error,
+                                error,
                             });
                             Ok(())
                         });

@@ -312,6 +312,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "ColdkeySwapDestinationReserved": _C.ALREADY_EXISTS,
     "ColdkeySwapDestinationReservationNotFound": _C.NOT_FOUND,
     "ColdkeySwapDestinationHasLendingPositions": _C.ALREADY_EXISTS,
+    "ColdkeySwapDestinationNotAllowed": _C.NOT_AUTHORIZED,
     "LendingSwapNotFilled": _C.INSUFFICIENT_LIQUIDITY,
     # ── Utility ─────────────────────────────────────────────────────────
     "TooManyCalls": _C.LIMIT_EXCEEDED,

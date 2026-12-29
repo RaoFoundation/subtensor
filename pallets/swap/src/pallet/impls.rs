@@ -723,6 +723,10 @@ impl<T: Config> SwapHandler for Pallet<T> {
             SwapFailureKind::InputTooLarge
         } else if *error == Error::<T>::ReservesTooLow.into() {
             SwapFailureKind::TerminalLiquidity
+        } else if *error == Error::<T>::InsufficientInputAmount.into() {
+            SwapFailureKind::ZeroOutput
+        } else if *error == Error::<T>::PriceLimitExceeded.into() {
+            SwapFailureKind::PriceLimit
         } else {
             SwapFailureKind::Other
         }

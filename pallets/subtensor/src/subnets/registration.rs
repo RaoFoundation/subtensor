@@ -168,7 +168,7 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InvalidDifficulty
         );
         ensure!(
-            !Self::is_system_hotkey(hotkey),
+            !Self::is_system_account(hotkey),
             Error::<T>::CannotUseSystemAccount
         );
         ensure!(
