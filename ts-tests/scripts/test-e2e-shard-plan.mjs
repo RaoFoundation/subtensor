@@ -104,26 +104,6 @@ assert.equal(
     "a proposed shard must enter the matrix without changing trusted code"
 );
 
-// An unrebased PR based on an older manifest lacks suites.dev; the planner must
-// still accept it and fall back to unsharded dev, while coverage validation
-// continues to require suites.dev and unknown suite keys stay rejected.
-const legacyManifest = structuredClone(manifest);
-delete legacyManifest.suites.dev;
-const legacyPlan = buildE2EPlan(validateShardManifest(legacyManifest), all);
-assert.deepEqual(
-    legacyPlan.state_matrix.include.filter(({ binary }) => binary === "release"),
-    [{ test: "dev", binary: "release" }]
-);
-assert.equal(legacyPlan.state_count, plan.state_count - manifest.suites.dev.shards.length + 1);
-assert.throws(
-    () => validateManifestCoverage(legacyManifest, tsTestsDir),
-    /dev is missing from ts-tests\/e2e-shards\.json/
-);
-
-const unknownSuite = structuredClone(manifest);
-unknownSuite.suites.other = { shards: [] };
-assert.throws(() => validateShardManifest(unknownSuite), /shard manifest suites must include/);
-
 const unsafe = structuredClone(manifest);
 unsafe.suites.evm.shards[0].files = ["suites/zombienet_evm/../zombienet_shield/00.00-basic.test.ts"];
 assert.throws(() => validateShardManifest(unsafe), /unsafe or duplicate test file/);
@@ -172,12 +152,6 @@ assert.deepEqual(materialized.environments.find(({ name }) => name === "zombiene
 ]);
 assert.equal(materialized.environments.find(({ name }) => name === "dev_a").multiThreads, 6);
 assert.equal(materialized.environments.find(({ name }) => name === "dev_b").multiThreads, 6);
-const legacyMaterialized = materializeShardEnvironments(baseConfig, legacyManifest);
-assert.equal(
-    legacyMaterialized.environments.length,
-    materialized.environments.length - manifest.suites.dev.shards.length
-);
-assert.equal(legacyMaterialized.environments.find(({ name }) => name === "dev_a"), undefined);
 assert.equal(materialized.environments.find(({ name }) => name === "zombienet_shield_a").vitestArgs.maxConcurrency, 6);
 
 // Pull requests may run the shards with 2 s blocks. The default, which pushes

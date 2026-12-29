@@ -38,12 +38,6 @@ const SUITES = {
 // The production runtime, and the same runtime with 2 s blocks for pull requests.
 const SHIELD_RUNTIMES = ["release", "release-2s"];
 
-// Suites added to the shard manifest after older PRs branched from main remain
-// optional in validateShardManifest/buildE2EPlan so unrebased PRs fall back to
-// their unsharded canonical environment. validateManifestCoverage still
-// requires every suite in SUITES.
-const OPTIONAL_MANIFEST_SUITES = new Set(["dev"]);
-
 const BOOLEAN_NAMES = ["evm", "staking", "coldkey_swap", "dev", "subnets", "shield"];
 
 function exactKeys(value, expected, label) {
@@ -67,18 +61,9 @@ export function validateShardManifest(payload) {
     if (manifest.version !== 1) throw new Error("shard manifest version must be 1");
 
     const suites = objectValue(manifest.suites, "shard manifest suites");
-    const allowedSuiteKeys = Object.keys(SUITES).sort();
-    const requiredSuiteKeys = allowedSuiteKeys.filter((name) => !OPTIONAL_MANIFEST_SUITES.has(name));
-    const unknownSuiteKeys = Object.keys(suites).filter((name) => !allowedSuiteKeys.includes(name));
-    const missingSuiteKeys = requiredSuiteKeys.filter((name) => !Object.hasOwn(suites, name));
-    if (unknownSuiteKeys.length > 0 || missingSuiteKeys.length > 0) {
-        throw new Error(
-            `shard manifest suites must include [${requiredSuiteKeys.join(", ")}] and only allow [${allowedSuiteKeys.join(", ")}]`
-        );
-    }
+    exactKeys(suites, Object.keys(SUITES), "shard manifest suites");
 
     for (const [suiteName, contract] of Object.entries(SUITES)) {
-        if (!Object.hasOwn(suites, suiteName)) continue;
         const suite = objectValue(suites[suiteName], `${suiteName} suite`);
         exactKeys(suite, ["shards"], `${suiteName} suite`);
         if (!Array.isArray(suite.shards) || suite.shards.length === 0 || suite.shards.length > 26) {
@@ -140,18 +125,12 @@ function testFiles(directory, relativeDirectory, filePattern) {
 
 export function validateManifestCoverage(manifest, tsTestsDir) {
     for (const [suiteName, contract] of Object.entries(SUITES)) {
-        const suite = manifest.suites[suiteName];
-        if (!suite) {
-            throw new Error(
-                `${suiteName} is missing from ts-tests/e2e-shards.json; add suites.${suiteName}.shards covering ${contract.directory}/`
-            );
-        }
         const expected = testFiles(
             join(tsTestsDir, contract.directory),
             contract.directory,
             contract.filePattern
         ).sort();
-        const assigned = suite.shards.flatMap(({ files }) => files).sort();
+        const assigned = manifest.suites[suiteName].shards.flatMap(({ files }) => files).sort();
         if (JSON.stringify(assigned) !== JSON.stringify(expected)) {
             const missing = expected.filter((file) => !assigned.includes(file));
             const unknown = assigned.filter((file) => !expected.includes(file));
@@ -190,7 +169,7 @@ export function materializeShardEnvironments(config, manifest, shieldRuntime = "
     for (const environment of baseConfig.environments) {
         environments.push(environment);
         const selected = shardsByBase.get(environment.name);
-        if (!selected || !Object.hasOwn(manifest.suites, selected.suiteName)) continue;
+        if (!selected) continue;
         for (const shard of manifest.suites[selected.suiteName].shards) {
             const generated = structuredClone(environment);
             generated.name = shard.name;
@@ -233,12 +212,7 @@ export function buildE2EPlan(manifest, selected) {
     }
     if (selected.dev) {
         const binary = SUITES.dev.binary;
-        const devShards = manifest.suites.dev?.shards;
-        if (devShards) {
-            stateEntries.push(...devShards.map(({ name }) => ({ test: name, binary })));
-        } else {
-            stateEntries.push({ test: SUITES.dev.baseEnvironment, binary });
-        }
+        stateEntries.push(...manifest.suites.dev.shards.map(({ name }) => ({ test: name, binary })));
     }
 
     const shieldEntries = selected.shield
