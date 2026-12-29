@@ -1414,3 +1414,91 @@ fn no_coldkey_is_swapped_into_an_account_of_the_pool() {
         assert!(!subtensor_runtime_common::rails::is_pool_account(&source));
     });
 }
+
+/// While root holds the chain in safe mode, the call filter refuses the rails, so the
+/// pool refuses their attestations too: a block does not fill with attestations that
+/// fail at dispatch and are charged their whole weight. They are valid again when safe
+/// mode ends. The guardian can still pause the hub, and cannot resume it.
+#[test]
+fn safe_mode_refuses_attestations_in_the_pool_and_lets_the_guardian_pause() {
+    use frame_support::unsigned::ValidateUnsigned;
+    use node_subtensor_runtime::RuntimeCall;
+    use pallet_rails::AttestationProof;
+    use sp_runtime::{
+        traits::Dispatchable,
+        transaction_validity::{InvalidTransaction, TransactionSource},
+    };
+
+    rails_ext().execute_with(|| {
+        // An order that waits for the validator's attestation.
+        let pending = order(0, 100 * UNIT, Destination::NativeTusd { to: account(0x22) });
+        let attestation = Attestation::Order {
+            bridge: BASE,
+            nonce: 0,
+            body: wire::encode_order(&pending).try_into().unwrap(),
+        };
+        let signature = sign(&transport::attestation_digest(
+            <node_subtensor_runtime::RailsHubDomain as frame_support::traits::Get<u32>>::get(),
+            Rails::genesis_hash(),
+            &attestation,
+        ));
+        let attest = pallet_rails::Call::<Runtime>::attest {
+            attestation: attestation.clone(),
+            signature,
+        };
+        // Anyone can wrap the public signature as a proof: it is refused the same way.
+        let attest_with_proof = pallet_rails::Call::<Runtime>::attest_with_proof {
+            attestation,
+            proof: Box::new(AttestationProof::Secp256k1(signature)),
+        };
+        let calls = [attest.clone(), attest_with_proof];
+        for call in &calls {
+            assert!(Rails::validate_unsigned(TransactionSource::External, call).is_ok());
+        }
+        let guardian = account(0x6D);
+        assert_ok!(Rails::set_guardian(
+            RuntimeOrigin::root(),
+            Some(guardian.clone())
+        ));
+
+        // Root enters safe mode.
+        assert_ok!(pallet_safe_mode::Pallet::<Runtime>::force_enter(
+            RuntimeOrigin::root()
+        ));
+        for call in &calls {
+            assert_eq!(
+                Rails::validate_unsigned(TransactionSource::External, call),
+                Err(InvalidTransaction::Call.into())
+            );
+            assert_eq!(
+                Rails::pre_dispatch(call),
+                Err(InvalidTransaction::Call.into())
+            );
+        }
+        // The guardian pauses the hub, and cannot resume it.
+        let paused = |paused: bool| -> RuntimeCall {
+            pallet_rails::Call::<Runtime>::set_paused { paused }.into()
+        };
+        assert_ok!(paused(true).dispatch(RuntimeOrigin::signed(guardian.clone())));
+        assert!(pallet_rails::Paused::<Runtime>::get());
+        // Resuming is filtered for a signed origin (root passes every filter).
+        let refused = paused(false)
+            .dispatch(RuntimeOrigin::signed(guardian.clone()))
+            .expect_err("safe mode refuses resuming the hub");
+        assert_eq!(
+            refused.error,
+            frame_system::Error::<Runtime>::CallFiltered.into()
+        );
+        assert!(pallet_rails::Paused::<Runtime>::get());
+
+        // Safe mode ends: the attestation is valid again and records the order.
+        assert_ok!(pallet_safe_mode::Pallet::<Runtime>::force_exit(
+            RuntimeOrigin::root()
+        ));
+        assert_ok!(Rails::set_paused(RuntimeOrigin::root(), false));
+        assert!(Rails::validate_unsigned(TransactionSource::External, &attest).is_ok());
+        assert!(Rails::pre_dispatch(&attest).is_ok());
+        assert_ok!(RuntimeCall::from(attest).dispatch(RuntimeOrigin::none()));
+        assert!(pallet_rails::Receipts::<Runtime>::get(BASE, 0).is_some());
+    });
+}

@@ -30,7 +30,7 @@ use frame_system::{offchain::SubmitTransaction, pallet_prelude::BlockNumberFor};
 use serde_json::{Value, json};
 use sp_core::{Get, H160, H256};
 use sp_runtime::offchain::{
-    Duration, http,
+    Duration, Timestamp, http,
     storage::StorageValueRef,
     storage_lock::{StorageLock, Time},
 };
@@ -51,6 +51,23 @@ pub const ORDER_EVENT: &str = "OrderEncoded(uint64,bytes)";
 /// The most blocks of a chain that one run reads: the public endpoints of Base answer
 /// `eth_getLogs` for 200 blocks at most.
 const MAX_RANGE: u64 = 200;
+
+/// The most bytes of one RPC response that the worker reads. A response of
+/// `eth_getLogs` for [`MAX_RANGE`] blocks holds at most the orders that the portal's
+/// slots let it emit, each of at most `MAX_ORDER_BODY` bytes: far below this. A longer
+/// one is refused, so that an endpoint that streams without end cannot fill the memory.
+const MAX_RESPONSE: usize = 4 * 1024 * 1024;
+
+/// How long one call to an RPC endpoint may take: sending, the headers and the body.
+const CALL_TIMEOUT: Duration = Duration::from_millis(10_000);
+
+/// How long the RPC calls of one run may take together. It ends before the run's lock
+/// ([`LOCK_TIMEOUT`]) expires, so that the next run does not start while this one still
+/// waits on an endpoint.
+const RUN_BUDGET: Duration = Duration::from_millis(100_000);
+
+/// How long a run holds the worker's lock.
+const LOCK_TIMEOUT: Duration = Duration::from_millis(120_000);
 
 /// Where the node keeps the RPC endpoint of the chain with EIP-155 id `chain_id`.
 pub fn rpc_key(chain_id: u64) -> Vec<u8> {
@@ -99,16 +116,16 @@ pub fn run<T: Config>(_block: BlockNumberFor<T>) {
         return;
     }
     log::debug!(target: "rails", "bridge keys: {:?}", keys.iter().map(|key| key.address).collect::<Vec<_>>());
-    let mut lock =
-        StorageLock::<Time>::with_deadline(b"rails/lock", Duration::from_millis(120_000));
+    let mut lock = StorageLock::<Time>::with_deadline(b"rails/lock", LOCK_TIMEOUT);
     let Ok(_guard) = lock.try_lock() else {
         return;
     };
+    let until = sp_io::offchain::timestamp().add(RUN_BUDGET);
     let current = Pallet::<T>::authority_set(AuthorityEpoch::<T>::get());
     for key in keys.iter() {
         sign_messages::<T>(key);
         if current.validators.contains(&key.address) {
-            watch_portals::<T>(key);
+            watch_portals::<T>(key, until);
         } else {
             forget_cursors::<T>(key);
         }
@@ -226,7 +243,7 @@ fn sign_messages<T: Config>(key: &LocalKey) {
 }
 
 /// Reads each started bridge's portal and Mailbox, and attests what the hub waits for.
-fn watch_portals<T: Config>(key: &LocalKey) {
+fn watch_portals<T: Config>(key: &LocalKey, until: Timestamp) {
     if !Pallet::<T>::authority_set(AuthorityEpoch::<T>::get())
         .validators
         .contains(&key.address)
@@ -251,7 +268,7 @@ fn watch_portals<T: Config>(key: &LocalKey) {
         else {
             continue;
         };
-        let rpc = Rpc { url };
+        let rpc = Rpc { url, until };
         let confirmations = ChainConfirmations::<T>::get(terms.route.origin);
         let Some(safe) = rpc.safe_block(confirmations) else {
             log::debug!(target: "rails", "chain {chain_id}: no safe block");
@@ -341,16 +358,21 @@ fn attest_deliveries<T: Config>(key: &LocalKey, bridge: BridgeId, rpc: &Rpc, saf
     }
 }
 
-/// A JSON-RPC endpoint of an EVM chain.
+/// A JSON-RPC endpoint of an EVM chain, and when the run's time for RPC calls ends.
 struct Rpc {
     url: String,
+    until: Timestamp,
 }
 
 impl Rpc {
     fn call(&self, method: &str, params: Value) -> Option<Value> {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         let body = serde_json::to_vec(&body).ok()?;
-        let deadline = sp_io::offchain::timestamp().add(Duration::from_millis(10_000));
+        let now = sp_io::offchain::timestamp();
+        if now >= self.until {
+            return None;
+        }
+        let deadline = now.add(CALL_TIMEOUT).min(self.until);
         let pending = http::Request::post(&self.url, vec![body])
             .add_header("Content-Type", "application/json")
             .deadline(deadline)
@@ -360,7 +382,21 @@ impl Rpc {
         if response.code != 200 {
             return None;
         }
-        let bytes = response.body().collect::<Vec<u8>>();
+        // The host waits for the body without end unless it has a deadline: an endpoint
+        // that stalls after its headers would hold the worker, and its lock, for good.
+        let mut body = response.body();
+        body.deadline(deadline);
+        let mut bytes = Vec::new();
+        for byte in body.by_ref() {
+            if bytes.len() >= MAX_RESPONSE {
+                return None;
+            }
+            bytes.push(byte);
+        }
+        // The body ended on an error, the deadline or IO, not at its end.
+        if body.error().is_some() {
+            return None;
+        }
         let mut value: Value = serde_json::from_slice(&bytes).ok()?;
         value.get_mut("result").map(Value::take)
     }
@@ -454,4 +490,159 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .step_by(2)
         .map(|at| u8::from_str_radix(text.get(at..at.checked_add(2)?)?, 16).ok())
         .collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use sp_core::OpaquePeerId;
+    use sp_core::offchain::{
+        HttpError, HttpRequestId, HttpRequestStatus, OffchainWorkerExt, OpaqueNetworkState,
+        Timestamp,
+        testing::{PendingRequest, TestOffchainExt},
+    };
+
+    const URL: &str = "http://rpc.test";
+
+    fn rpc() -> Rpc {
+        Rpc {
+            url: URL.into(),
+            until: Timestamp::from_unix_millis(u64::MAX),
+        }
+    }
+
+    fn with_offchain<R>(
+        offchain: impl sp_core::offchain::Externalities + 'static,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        let mut ext = sp_io::TestExternalities::default();
+        ext.register_extension(OffchainWorkerExt::new(offchain));
+        ext.execute_with(f)
+    }
+
+    /// An endpoint that answers one `eth_blockNumber` call with `response`.
+    fn answering(response: Vec<u8>) -> TestOffchainExt {
+        let (offchain, state) = TestOffchainExt::new();
+        let body = serde_json::to_vec(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []}),
+        )
+        .unwrap();
+        state.write().expect_request(PendingRequest {
+            method: "POST".into(),
+            uri: URL.into(),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body,
+            response: Some(response),
+            sent: true,
+            ..Default::default()
+        });
+        offchain
+    }
+
+    /// An endpoint that answers with its headers and then sends no more: the host waits
+    /// for the body until the deadline the worker gives it, and for good without one.
+    struct StalledBody;
+
+    impl sp_core::offchain::Externalities for StalledBody {
+        fn is_validator(&self) -> bool {
+            true
+        }
+        fn network_state(&self) -> Result<OpaqueNetworkState, ()> {
+            Err(())
+        }
+        fn timestamp(&mut self) -> Timestamp {
+            Timestamp::from_unix_millis(1_000)
+        }
+        fn sleep_until(&mut self, _deadline: Timestamp) {}
+        fn random_seed(&mut self) -> [u8; 32] {
+            [0; 32]
+        }
+        fn http_request_start(&mut self, _: &str, _: &str, _: &[u8]) -> Result<HttpRequestId, ()> {
+            Ok(HttpRequestId(0))
+        }
+        fn http_request_add_header(
+            &mut self,
+            _: HttpRequestId,
+            _: &str,
+            _: &str,
+        ) -> Result<(), ()> {
+            Ok(())
+        }
+        fn http_request_write_body(
+            &mut self,
+            _: HttpRequestId,
+            _: &[u8],
+            _: Option<Timestamp>,
+        ) -> Result<(), HttpError> {
+            Ok(())
+        }
+        fn http_response_wait(
+            &mut self,
+            ids: &[HttpRequestId],
+            _: Option<Timestamp>,
+        ) -> Vec<HttpRequestStatus> {
+            ids.iter()
+                .map(|_| HttpRequestStatus::Finished(200))
+                .collect()
+        }
+        fn http_response_headers(&mut self, _: HttpRequestId) -> Vec<(Vec<u8>, Vec<u8>)> {
+            Vec::new()
+        }
+        fn http_response_read_body(
+            &mut self,
+            _: HttpRequestId,
+            _: &mut [u8],
+            deadline: Option<Timestamp>,
+        ) -> Result<usize, HttpError> {
+            match deadline {
+                Some(_) => Err(HttpError::DeadlineReached),
+                None => panic!("the worker reads a body with no deadline: it would wait for good"),
+            }
+        }
+        fn set_authorized_nodes(&mut self, _: Vec<OpaquePeerId>, _: bool) {}
+    }
+
+    #[test]
+    fn a_body_that_stalls_fails_at_the_deadline() {
+        with_offchain(StalledBody, || {
+            assert!(rpc().call("eth_blockNumber", json!([])).is_none());
+        });
+    }
+
+    #[test]
+    fn a_body_past_the_size_bound_fails() {
+        let mut response = br#"{"jsonrpc":"2.0","id":1,"result":""#.to_vec();
+        response.resize(response.len() + MAX_RESPONSE + 1, b'0');
+        response.extend_from_slice(br#""}"#);
+        with_offchain(answering(response), || {
+            assert!(rpc().call("eth_blockNumber", json!([])).is_none());
+        });
+    }
+
+    #[test]
+    fn a_body_within_the_bound_is_read() {
+        let offchain = answering(br#"{"jsonrpc":"2.0","id":1,"result":"0x10"}"#.to_vec());
+        with_offchain(offchain, || {
+            assert_eq!(
+                rpc().call("eth_blockNumber", json!([])),
+                Some(json!("0x10"))
+            );
+        });
+    }
+
+    #[test]
+    fn a_run_past_its_budget_calls_no_endpoint() {
+        // No request is expected: one sent would find no answer and fail the test.
+        let (offchain, state) = TestOffchainExt::new();
+        state.write().timestamp = Timestamp::from_unix_millis(5_000);
+        with_offchain(offchain, || {
+            let spent = Rpc {
+                url: URL.into(),
+                until: Timestamp::from_unix_millis(5_000),
+            };
+            assert!(spent.call("eth_blockNumber", json!([])).is_none());
+        });
+        assert!(state.read().requests.is_empty());
+    }
 }

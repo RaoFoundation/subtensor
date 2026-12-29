@@ -931,6 +931,9 @@ impl Contains<RuntimeCall> for SafeModeWhitelistedCalls {
                         | pallet_subtensor::Call::serve_axon { .. }
                 )
                 | RuntimeCall::Commitments(pallet_commitments::Call::set_commitment { .. })
+                // The guardian (or root) can still stop the hub. Resuming it waits for
+                // the end of safe mode.
+                | RuntimeCall::Rails(pallet_rails::Call::set_paused { paused: true })
         )
     }
 }

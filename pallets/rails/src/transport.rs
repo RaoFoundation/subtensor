@@ -715,9 +715,8 @@ impl<T: Config> Pallet<T> {
         let keep = |voters: &mut crate::Voters| voters.retain(|voter| current.contains(voter));
         let orders: Vec<u64> = OrderVoters::<T>::iter_key_prefix(bridge).collect();
         for nonce in orders {
-            if ReadyOrders::<T>::contains_key(bridge, nonce) {
-                continue;
-            }
+            // A ready order that has not settled yet counts again too: what a set that
+            // root removed or outvoted made ready does not settle on its votes.
             OrderVoters::<T>::mutate(bridge, nonce, keep);
             let hashes: Vec<H256> = OrderVotes::<T>::iter_key_prefix((bridge, nonce)).collect();
             for hash in hashes {
@@ -732,6 +731,13 @@ impl<T: Config> Pallet<T> {
                 if !OrderVotes::<T>::contains_key((bridge, nonce, hash)) {
                     OrderBodies::<T>::remove((bridge, nonce, hash));
                 }
+            }
+            if let Some(ready) = ReadyOrders::<T>::get(bridge, nonce) {
+                // The ready body keeps its place while the set in force backs it.
+                if Self::counted(&OrderVotes::<T>::get((bridge, nonce, ready))) >= threshold {
+                    continue;
+                }
+                ReadyOrders::<T>::remove(bridge, nonce);
             }
             let accepted = OrderVotes::<T>::iter_prefix((bridge, nonce))
                 .find(|(_, votes)| Self::counted(votes) >= threshold)

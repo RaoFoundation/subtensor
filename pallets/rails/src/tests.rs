@@ -3768,3 +3768,334 @@ fn the_zero_address_is_no_bridge_validator() {
         );
     });
 }
+
+/// The attestation of `order` from the portal of Base.
+fn order_attestation(order: &Order<AccountId>) -> Attestation {
+    Attestation::Order {
+        bridge: BASE,
+        nonce: order.nonce,
+        body: wire::encode_order(order).try_into().unwrap(),
+    }
+}
+
+/// Votes of validators that the admin replaced do not settle an order after the
+/// replacement, even when they had made the order ready before it: the order waits for
+/// the votes of the set in force.
+#[test]
+fn replaced_validators_votes_do_not_settle_a_ready_order_that_waits() {
+    new_test_ext().execute_with(|| {
+        // Validators 0, 1 and 2; two must agree.
+        for index in 1..3 {
+            assert_ok!(Rails::add_bridge_authority(
+                RuntimeOrigin::root(),
+                validator(index)
+            ));
+        }
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 2));
+
+        // Validators 1 and 2 (their keys are compromised, or they followed a fork of the
+        // spoke) attest a body for nonce 1 that the portal never emitted. Order 0 has not
+        // arrived yet, so order 1 becomes ready and waits.
+        let honest = order(
+            SpokeAsset::Stable,
+            UNIT,
+            Destination::NativeTusd { to: ALICE },
+        );
+        let mut forged = order(
+            SpokeAsset::Stable,
+            UNIT,
+            Destination::NativeTusd { to: BOB },
+        );
+        forged.nonce = 1;
+        let forged_attestation = Attestation::Order {
+            bridge: BASE,
+            nonce: 1,
+            body: wire::encode_order(&forged).try_into().unwrap(),
+        };
+        assert_ok!(attest(1, forged_attestation.clone()));
+        assert_ok!(attest(2, forged_attestation));
+        assert!(crate::ReadyOrders::<Test>::get(BASE, 1).is_some());
+
+        // The admin replaces both keys. The set in force (0, 3, 4) has no vote for the
+        // forged body.
+        assert_ok!(Rails::replace_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(1),
+            validator(3)
+        ));
+        assert_ok!(Rails::replace_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(2),
+            validator(4)
+        ));
+        // The forged order is no longer ready: none of its voters is in the set.
+        assert!(crate::ReadyOrders::<Test>::get(BASE, 1).is_none());
+
+        // The honest order 0 settles on the votes of the new set.
+        let honest_attestation = Attestation::Order {
+            bridge: BASE,
+            nonce: 0,
+            body: wire::encode_order(&honest).try_into().unwrap(),
+        };
+        assert_ok!(attest(0, honest_attestation.clone()));
+        assert_ok!(attest(3, honest_attestation));
+        assert_eq!(NextOrder::<Test>::get(BASE), 1);
+        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(UNIT));
+
+        // The hub does not settle order 1 on the votes of the replaced validators.
+        Rails::on_idle(System::block_number(), Weight::MAX);
+        assert_eq!(NextOrder::<Test>::get(BASE), 1);
+        assert_eq!(Tusd::balance(&BOB), TusdBalance::from(0));
+    });
+}
+
+// PROTECTED_REGRESSION: an order made ready only by validators who later left the set must not settle; changes require explicit human approval.
+#[test]
+fn a_set_change_drops_an_order_that_only_departed_validators_made_ready() {
+    new_test_ext().execute_with(|| {
+        for index in 1..3 {
+            assert_ok!(Rails::add_bridge_authority(
+                RuntimeOrigin::root(),
+                validator(index)
+            ));
+        }
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 2));
+        let honest = Order {
+            nonce: 0,
+            ..order(
+                SpokeAsset::Stable,
+                UNIT,
+                Destination::NativeTusd { to: ALICE },
+            )
+        };
+        let forged = Order {
+            nonce: 1,
+            ..order(
+                SpokeAsset::Stable,
+                UNIT,
+                Destination::NativeTusd { to: BOB },
+            )
+        };
+
+        // Validators 1 and 2, a threshold, make a forged order 1 ready while order 0 waits.
+        assert_ok!(attest(1, order_attestation(&forged)));
+        assert_ok!(attest(2, order_attestation(&forged)));
+        assert!(crate::ReadyOrders::<Test>::get(BASE, 1).is_some());
+        assert_eq!(NextOrder::<Test>::get(BASE), 0);
+
+        // The admin replaces both keys. The set keeps its size and threshold of two.
+        assert_ok!(Rails::replace_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(1),
+            validator(3)
+        ));
+        assert_ok!(Rails::replace_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(2),
+            validator(4)
+        ));
+
+        // The honest order 0 settles with the new set.
+        assert_ok!(attest(0, order_attestation(&honest)));
+        assert_ok!(attest(3, order_attestation(&honest)));
+        assert_eq!(NextOrder::<Test>::get(BASE), 1);
+        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(UNIT));
+
+        // No validator of the set in force attested order 1: it must not settle.
+        Rails::on_idle(System::block_number(), Weight::MAX);
+        assert_eq!(NextOrder::<Test>::get(BASE), 1);
+        assert_eq!(Tusd::balance(&BOB), TusdBalance::from(0));
+        assert!(crate::ReadyOrders::<Test>::get(BASE, 1).is_none());
+        // The departed validators' votes are gone, so the set in force can attest the
+        // real order 1 later.
+        assert!(crate::OrderVoters::<Test>::get(BASE, 1).is_empty());
+        assert_invariants();
+    });
+}
+
+/// What a removed quorum made ready does not outlive its removal: the hub settles the
+/// order that the set in force attests, not the one the removed validators attested.
+#[test]
+fn a_ready_order_of_removed_validators_does_not_settle() {
+    new_test_ext().execute_with(|| {
+        for index in 1..4 {
+            assert_ok!(Rails::add_bridge_authority(
+                RuntimeOrigin::root(),
+                validator(index)
+            ));
+        }
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 2));
+        let honest0 = order(
+            SpokeAsset::Stable,
+            UNIT,
+            Destination::NativeTusd { to: ALICE },
+        );
+        assert_eq!(honest0.nonce, 0);
+        let honest1 = Order {
+            nonce: 1,
+            ..honest0.clone()
+        };
+        let forged1 = Order {
+            nonce: 1,
+            destination: Destination::NativeTusd { to: BOB },
+            ..honest0.clone()
+        };
+        let body = |o: &Order<AccountId>| -> crate::OrderBody {
+            wire::encode_order(o).try_into().unwrap()
+        };
+        // Validators 2 and 3, whose keys leaked, attest a forged order 1 ahead of the
+        // portal. Order 0 is not settled yet, so order 1 only becomes ready.
+        assert_ok!(attest(2, order_attestation(&forged1)));
+        assert_ok!(attest(3, order_attestation(&forged1)));
+        let forged_hash = H256(sp_io::hashing::keccak_256(&body(&forged1)));
+        assert_eq!(crate::ReadyOrders::<Test>::get(BASE, 1), Some(forged_hash));
+        assert_eq!(NextOrder::<Test>::get(BASE), 0);
+
+        // Root removes both. The threshold stays two, of validators 0 and 1.
+        assert_ok!(Rails::remove_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(2)
+        ));
+        assert_ok!(Rails::remove_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(3)
+        ));
+        assert_eq!(crate::BridgeThreshold::<Test>::get(), 2);
+
+        // Nothing that only removed validators attested is ready.
+        assert_ne!(crate::ReadyOrders::<Test>::get(BASE, 1), Some(forged_hash));
+
+        // The set in force settles orders 0 and 1 as the portal sent them.
+        assert_ok!(attest(0, order_attestation(&honest0)));
+        assert_ok!(attest(1, order_attestation(&honest0)));
+        assert_ok!(attest(0, order_attestation(&honest1)));
+        assert_ok!(attest(1, order_attestation(&honest1)));
+        Rails::on_idle(1, Weight::MAX);
+        assert_eq!(NextOrder::<Test>::get(BASE), 2);
+        assert_eq!(Tusd::balance(&BOB), TusdBalance::from(0));
+        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(2 * UNIT));
+        assert_invariants();
+    });
+}
+
+/// A ready order keeps its place across a set change when enough of its voters stay,
+/// and loses it when the admin raises the threshold above the votes it has left; the
+/// set in force then makes it ready again.
+#[test]
+fn a_ready_order_stays_ready_while_the_set_in_force_backs_it() {
+    new_test_ext().execute_with(|| {
+        for index in 1..4 {
+            assert_ok!(Rails::add_bridge_authority(
+                RuntimeOrigin::root(),
+                validator(index)
+            ));
+        }
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 2));
+        let first = order(
+            SpokeAsset::Stable,
+            UNIT,
+            Destination::NativeTusd { to: ALICE },
+        );
+        let second = Order {
+            nonce: 1,
+            ..first.clone()
+        };
+        // Validators 1, 2 and 3 make order 1 ready ahead of order 0.
+        for index in 1..4 {
+            assert_ok!(attest(index, order_attestation(&second)));
+        }
+        let ready = crate::ReadyOrders::<Test>::get(BASE, 1);
+        assert!(ready.is_some());
+
+        // One voter leaves: two of the set in force still back it.
+        assert_ok!(Rails::remove_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(3)
+        ));
+        assert_eq!(crate::ReadyOrders::<Test>::get(BASE, 1), ready);
+        assert_eq!(crate::OrderVoters::<Test>::get(BASE, 1).len(), 2);
+
+        // A threshold of three is more than its two votes: it waits again.
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 3));
+        assert!(crate::ReadyOrders::<Test>::get(BASE, 1).is_none());
+        // The validator that left comes back (the threshold grows to four, and root sets
+        // it to three again); its earlier vote is gone, so it votes again.
+        assert_ok!(Rails::add_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(3)
+        ));
+        assert_eq!(crate::BridgeThreshold::<Test>::get(), 4);
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 3));
+        assert!(crate::ReadyOrders::<Test>::get(BASE, 1).is_none());
+        assert_ok!(attest(3, order_attestation(&second)));
+        assert_eq!(crate::ReadyOrders::<Test>::get(BASE, 1), ready);
+
+        // Lowering the threshold keeps it ready, and both settle in sequence.
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 2));
+        assert_eq!(crate::ReadyOrders::<Test>::get(BASE, 1), ready);
+        assert_ok!(attest(0, order_attestation(&first)));
+        assert_ok!(attest(1, order_attestation(&first)));
+        assert_eq!(NextOrder::<Test>::get(BASE), 1);
+        Rails::on_idle(1, Weight::MAX);
+        assert_eq!(NextOrder::<Test>::get(BASE), 2);
+        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(2 * UNIT));
+        assert_invariants();
+    });
+}
+
+/// When the set change takes the ready body's votes away, another body that the set in
+/// force backs becomes ready in its place. This holds for the order at the head too,
+/// which waits while the hub is paused.
+#[test]
+fn a_set_change_makes_the_body_that_the_set_in_force_backs_ready() {
+    new_test_ext().execute_with(|| {
+        for index in 1..4 {
+            assert_ok!(Rails::add_bridge_authority(
+                RuntimeOrigin::root(),
+                validator(index)
+            ));
+        }
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 2));
+        assert_ok!(Rails::set_paused(RuntimeOrigin::root(), true));
+        let honest = order(
+            SpokeAsset::Stable,
+            UNIT,
+            Destination::NativeTusd { to: ALICE },
+        );
+        let forged = Order {
+            destination: Destination::NativeTusd { to: BOB },
+            ..honest.clone()
+        };
+        // Validators 2 and 3 make a forged head ready while the hub is paused; validator
+        // 0 attests the honest body.
+        assert_ok!(attest(2, order_attestation(&forged)));
+        assert_ok!(attest(3, order_attestation(&forged)));
+        assert_ok!(attest(0, order_attestation(&honest)));
+        let forged_hash = crate::ReadyOrders::<Test>::get(BASE, 0).unwrap();
+
+        // Root removes validator 2: the forged body keeps one vote of the set in force,
+        // less than the threshold of two, and the head is no longer ready.
+        assert_ok!(Rails::remove_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(2)
+        ));
+        assert_eq!(crate::ReadyOrders::<Test>::get(BASE, 0), None);
+        // Removing validator 3 too leaves the honest vote only; a threshold of one then
+        // makes the honest body ready.
+        assert_ok!(Rails::remove_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(3)
+        ));
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 1));
+        let ready = crate::ReadyOrders::<Test>::get(BASE, 0).unwrap();
+        assert_ne!(ready, forged_hash);
+        assert_eq!(crate::OrderVotes::<Test>::iter_prefix((BASE, 0)).count(), 1);
+
+        assert_ok!(Rails::set_paused(RuntimeOrigin::root(), false));
+        Rails::on_idle(1, Weight::MAX);
+        assert_eq!(NextOrder::<Test>::get(BASE), 1);
+        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(UNIT));
+        assert_eq!(Tusd::balance(&BOB), TusdBalance::from(0));
+        assert_invariants();
+    });
+}

@@ -215,7 +215,7 @@ use frame_support::{
     dispatch::DispatchErrorWithPostInfo,
     pallet_prelude::*,
     storage::with_storage_layer,
-    traits::{EnsureOrigin, UnixTime, fungible::Inspect},
+    traits::{Contains, EnsureOrigin, UnixTime, fungible::Inspect},
 };
 use frame_system::{offchain::CreateBare, pallet_prelude::*};
 use sp_core::{H160, H256};
@@ -280,7 +280,7 @@ pub mod pallet {
 
     #[pallet::config]
     pub trait Config:
-        frame_system::Config
+        frame_system::Config<RuntimeCall: From<Call<Self>>>
         + pallet_tusd::Config
         + pallet_liquidity_book::Config
         + CreateBare<Call<Self>>
@@ -2428,7 +2428,8 @@ pub mod pallet {
         type Call = Call<T>;
 
         /// Admits an attestation of a bridge validator with a valid signature of a
-        /// registered bridge key, once for each validator, kind and message.
+        /// registered bridge key, once for each validator, kind and message, while the
+        /// runtime's call filter lets it dispatch.
         fn validate_unsigned(_source: TransactionSource, call: &Self::Call) -> TransactionValidity {
             let (attestation, proof) = match call {
                 Call::attest {
@@ -2440,6 +2441,13 @@ pub mod pallet {
                 }
                 _ => return InvalidTransaction::Call.into(),
             };
+            // What the runtime's call filter refuses (in safe mode, for one) would fail at
+            // dispatch, record nothing and still be charged its whole weight, block after
+            // block: the pool does not take it.
+            ensure!(
+                <T as frame_system::Config>::BaseCallFilter::contains(&From::from(call.clone())),
+                InvalidTransaction::Call
+            );
             let (validator, _) = Self::validate_attestation(attestation, &proof)?;
             let (bridge, nonce) = attestation.subject();
             ValidTransaction::with_tag_prefix("RailsAttestation")
