@@ -11,6 +11,7 @@ import {
     moveStakeLimit,
     sendTransaction,
     startCall,
+    sudoSetAdminFreezeWindow,
     sudoSetLockReductionInterval,
     sudoSetTempo,
     tao,
@@ -26,6 +27,7 @@ describeSuite({
         beforeAll(async () => {
             api = context.papi("Node").getTypedApi(subtensor);
             await sudoSetLockReductionInterval(api, 1);
+            await sudoSetAdminFreezeWindow(api, 0);
         });
 
         it({
