@@ -727,7 +727,8 @@ class Rails(_ReadNamespace):
 
         Amounts are exact decimal strings in dollars. The hub counts the
         stablecoin and tUSD at their face, and TAO at the higher of the pool's
-        price over time and the oracle's price.
+        price over time and the oracle's price. A sale for the stablecoin counts
+        on the way out at no less than it pays.
         """
 
     async def bridge_order(self, bridge: int, nonce: int, *, block: Optional[int] = None) -> dict:

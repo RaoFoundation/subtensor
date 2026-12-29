@@ -737,10 +737,15 @@ test `invariant_TheVaultCoversEveryDollarOwed`.
   out that is below its own least: such a claim uses up nothing, and the harvest
   succeeds with nothing. So the hub does not judge by what a claim brought alone: a
   claim that the pallet carries out for nothing is refused too. At a validator that
-  left the list the basket earns no more, so the rule does not hold there. Tests
-  `a_harvest_brings_at_least_the_least_or_changes_nothing`, on the real staking pallet
-  `a_claim_says_whether_it_used_up_what_the_vault_earned`, and on the production
-  runtime `the_least_harvest_is_far_above_what_a_claim_leaves_unsold`.
+  left the list the basket earns no more, so the rule does not hold there. A harvest of
+  the TAO vault (`do_harvest_tao`) follows the same rule, unless the vault has nothing
+  staked and so earns no more. On idle the hub tries a refused one again after one
+  harvest period. Tests
+  `a_harvest_brings_at_least_the_least_or_changes_nothing`,
+  `a_harvest_of_the_vault_brings_at_least_the_least_or_changes_nothing`, on the real
+  staking pallet `a_claim_says_whether_it_used_up_what_the_vault_earned`, and on the
+  production runtime `the_least_harvest_is_far_above_what_a_claim_leaves_unsold` and
+  `a_small_harvest_of_canonical_tao_leaves_nothing_to_other_stakers`.
 
 ## 7. Known risks and accepted trade-offs
 

@@ -22,6 +22,7 @@ use pallet_rails::{
 };
 use sp_core::{H160, H256};
 use sp_runtime::{DispatchError, Permill};
+use substrate_fixed::types::{I96F32, U64F64};
 #[cfg(feature = "runtime-benchmarks")]
 use subtensor_runtime_common::rails::RailsStaking;
 use subtensor_runtime_common::{
@@ -826,6 +827,104 @@ fn basket_staked() -> u64 {
         .into_iter()
         .map(|(_, stake)| u64::from(stake))
         .sum()
+}
+
+/// Anyone may stake on root at the hotkey of the TAO vault, and anyone may send its
+/// harvest. A claim of the staking pallet uses up all that the vault earned, and leaves
+/// the parts that are too small to sell to the hotkey's other stakers. So a harvest that
+/// uses up what the vault earned brings the least for one, or it changes nothing.
+#[test]
+fn a_small_harvest_of_canonical_tao_leaves_nothing_to_other_stakers() {
+    rails_ext().execute_with(|| {
+        SubtensorModule::init_new_network(NetUid::ROOT, 1);
+        pallet_subtensor::SubtokenEnabled::<Runtime>::insert(NetUid::ROOT, true);
+        let vault = Rails::tao_vault();
+        let hotkey = Rails::tao_hotkey();
+        let (status, shares, _) =
+            deliver(&order(0, 4_000 * UNIT, Destination::Tao { to: wallet() }));
+        assert_eq!(status, 1);
+
+        // Another account stakes nine times as much there.
+        let other = account(0xB3);
+        fund(&other, 1_000 * UNIT);
+        assert_ok!(SubtensorModule::add_stake(
+            RuntimeOrigin::signed(other.clone()),
+            hotkey.clone(),
+            NetUid::ROOT,
+            (9 * shares).into()
+        ));
+
+        // Root dividends built the hotkey's fund: one position that a claim of the vault
+        // can sell a part of, and three of which the vault's part is too small to sell.
+        let escrow = SubtensorModule::get_beta_escrow_account_id();
+        for (raw, tao) in [
+            (NETUID, 10_000_000),
+            (2, 900_000),
+            (3, 900_000),
+            (4, 900_000),
+        ] {
+            let netuid = NetUid::from(raw);
+            if raw != NETUID {
+                SubtensorModule::init_new_network(netuid, 100);
+                pallet_subtensor::SubtokenEnabled::<Runtime>::insert(netuid, true);
+                pallet_subtensor::FirstEmissionBlockNumber::<Runtime>::insert(netuid, 0);
+                pallet_subtensor::SubnetTAO::<Runtime>::insert(
+                    netuid,
+                    TaoBalance::from(10_000 * UNIT),
+                );
+                pallet_subtensor::SubnetAlphaIn::<Runtime>::insert(
+                    netuid,
+                    AlphaBalance::from(20_000 * UNIT),
+                );
+                fund(
+                    &SubtensorModule::get_subnet_account_id(netuid).unwrap(),
+                    10_000 * UNIT,
+                );
+            }
+            pallet_subtensor::SubnetFastMovingPrice::<Runtime>::insert(
+                netuid,
+                U64F64::saturating_from_num(0.5),
+            );
+            // An alpha is half a TAO.
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &hotkey,
+                &escrow,
+                netuid,
+                (2 * tao).into(),
+            );
+        }
+        pallet_subtensor::BasketShares::<Runtime>::insert(&hotkey, 10 * shares);
+        pallet_subtensor::BasketRate::<Runtime>::insert(&hotkey, I96F32::saturating_from_num(1));
+        let owed = || SubtensorModule::get_basket_owed_shares(&hotkey, &vault);
+        let before = (owed(), Rails::tao_holdings());
+        assert!(before.0.abs_diff(shares) <= 1);
+
+        System::set_block_number(System::block_number() + pallet_rails::MIN_TAO_HARVEST_GAP);
+        let harvest = || {
+            Rails::harvest_tao(RuntimeOrigin::signed(account(0xB4)))
+                .map(|_| ())
+                .map_err(|failure| failure.error)
+        };
+        assert_eq!(
+            harvest(),
+            Err(pallet_rails::Error::<Runtime>::HarvestTooSmall.into())
+        );
+        assert_eq!((owed(), Rails::tao_holdings()), before);
+
+        // Once the vault's part is worth the least, the harvest takes it.
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &escrow,
+            NetUid::from(NETUID),
+            (4 * UNIT).into(),
+        );
+        assert_ok!(harvest());
+        assert_eq!(owed(), 0);
+        let least: u64 = <Runtime as pallet_rails::Config>::MinHarvest::get().into();
+        let (staked, idle) = Rails::tao_holdings();
+        assert!(staked + idle >= before.1.0 + before.1.1 + least);
+        assert_ok!(Rails::do_try_state());
+    });
 }
 
 /// A validator basket on the production runtime, with the most validators that a basket

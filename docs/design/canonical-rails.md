@@ -863,6 +863,11 @@ less than `MinHarvest`: 0.1 TAO. The staking pallet says whether it carried a cl
 out. It carries none out that is below its own least: such a claim uses up nothing,
 and the harvest succeeds with nothing.
 
+The TAO vault has the same least (`Rails.harvest_tao`): anyone can stake at its hotkey
+too, and would get the parts that a small harvest leaves. On idle the hub tries a harvest
+that is too small again after one harvest period. If the vault has nothing staked, it
+earns no more, and what it earned before is claimed at any size.
+
 The numbers are from a copy of mainnet's state of 2 December 2026, at the nine
 validators with the most stake on root. Each fund had about 130 positions.
 
@@ -1142,7 +1147,7 @@ payer paid about as much gas to send the order.
 | The portal's ceiling for the hub's limits (spoke) | set at deployment, no default | the timelock |
 | Cap of a new basket, and how many baskets the hub lists in a block (hub) | `Rails.set_basket_rules` | root |
 | A validator kept out of baskets (hub): its basket takes sales only | `Rails.set_basket_blocked` | root |
-| The least that a harvest brings at a validator of a basket's list (hub) | 0.1 TAO | runtime constant |
+| The least that a harvest brings at a validator of a basket's list, and for the TAO vault (hub) | 0.1 TAO | runtime constant |
 | Vault release limit (spoke) | set at deployment | the timelock |
 | Route of a bridge (hub) | set when the bridge is added | nobody, after that |
 | Queue of a bridge | 1,024 places: for its messages in line and for the answers that its order slots allow | runtime constant |
@@ -1516,7 +1521,7 @@ holds.
     least in a day. The least is a constant of the runtime, and the staking pallet's
     floors are root's to set: if root raises them, the least rises with an upgrade.
     The cost is that a small basket harvests rarely, and that what it earned is not
-    in its index until then.
+    in its index until then. The TAO vault follows the same rule.
 66. **A deployment that is not the canonical one labels its tokens.** A test with real
     money on a public chain must not create a token that a wallet shows as
     "Bittensor (TAO)". So a portal takes a label when it is initialized: a text

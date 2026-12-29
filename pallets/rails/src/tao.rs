@@ -230,7 +230,14 @@ impl<T: Config> Pallet<T> {
 
     /// Claims what the TAO vault's stake earned, stakes it with what is idle, locks it
     /// for one basket period, and sends every bridge with canonical TAO the totals.
-    /// Returns what the vault gained and the weight that the claim used.
+    /// Returns what the vault gained and the weight that the claim used, or why it failed
+    /// and the weight used until then. A failure changes nothing.
+    ///
+    /// Anyone can stake at the vault's hotkey, and anyone can send a harvest. So, as at a
+    /// validator of a basket's list (`claim_for_basket`), a claim that used up what the
+    /// vault earned brings at least [`Config::MinHarvest`], or it fails. A vault with
+    /// nothing staked earns no more: what it earned before is claimed at any size, so that
+    /// it never keeps the TAO that is idle from being staked again.
     pub(crate) fn do_harvest_tao() -> Result<(TaoBalance, Weight), (DispatchError, Weight)> {
         let vault = Self::tao_vault();
         let hotkey = Self::tao_hotkey();
@@ -238,13 +245,21 @@ impl<T: Config> Pallet<T> {
         let before = staked.saturating_add(idle);
         let mut used = Weight::zero();
         with_storage_layer(|| {
-            match T::Staking::claim_root(&vault, &hotkey) {
-                Ok(claim) => used = claim.weight,
+            let claim = match T::Staking::claim_root(&vault, &hotkey) {
+                Ok(claim) => claim,
                 Err((error, weight)) => {
                     used = weight;
                     return Err(error);
                 }
-            }
+            };
+            used = claim.weight;
+            let (staked_now, idle) = Self::tao_holdings();
+            let earned = staked_now.saturating_add(idle).saturating_sub(before);
+            let nothing_happened = earned == 0 && !claim.used_up;
+            ensure!(
+                staked == 0 || nothing_happened || earned >= T::MinHarvest::get().to_u64(),
+                Error::<T>::HarvestTooSmall
+            );
             Self::stake_idle_tao()
         })
         .map_err(|error| (error, used))?;
@@ -303,7 +318,8 @@ impl<T: Config> Pallet<T> {
         match harvest {
             Ok(_) => needed.saturating_add(check),
             Err((_, used)) => {
-                // Try again in a period: a claim that fails keeps failing for a while.
+                // Try again in a period: a claim that fails keeps failing for a while, and
+                // one that is too small needs time to grow.
                 TaoHarvestedAt::<T>::put(Self::now());
                 used.saturating_add(check)
                     .saturating_add(T::DbWeight::get().writes(1))

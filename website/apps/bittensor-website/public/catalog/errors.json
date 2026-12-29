@@ -95,7 +95,7 @@
   "chain_errors": {
     "AboveMessageLimit": {
       "code": "limit_exceeded",
-      "description": "The message carries more dollars than the chain's limit for one message (`per_message` in `Rails.BridgeLimits`). The hub counts the stablecoin and tUSD at their face, and TAO at the higher of the pool's price over time and the oracle's price. Split the amount; `btcli bridge limits` shows the limit.",
+      "description": "The message carries more dollars than the chain's limit for one message (`per_message` in `Rails.BridgeLimits`). The hub counts the stablecoin and tUSD at their face, and TAO at the higher of the pool's price over time and the oracle's price. A sale for the stablecoin counts on the way out at no less than it pays. Split the amount; `btcli bridge limits` shows the limit.",
       "docs_url": "/docs/errors/chain/AboveMessageLimit",
       "markdown_url": "/llms.mdx/docs/errors/chain/AboveMessageLimit/content.md",
       "pallets": [
@@ -3267,7 +3267,7 @@
     },
     "HarvestTooSmall": {
       "code": "too_early",
-      "description": "The claim would bring the basket less than the least for a harvest (`Rails.MinHarvest`), so nothing changed. A claim uses up all that the basket earned at the validator and pays nothing for the parts that are too small to sell: a small claim would leave much of it with the validator's other stakers. Harvest again when the basket has earned more there. `BetaBasketRuntimeApi.get_basket_claim_preview` with the basket's account shows what a claim would bring now.",
+      "description": "The claim would bring the basket, or the TAO vault, less than the least for a harvest (`Rails.MinHarvest`), so nothing changed. A claim uses up all that the account earned at the hotkey and pays nothing for the parts that are too small to sell: a small claim would leave much of it with the hotkey's other stakers. Harvest again when the account has earned more there. `BetaBasketRuntimeApi.get_basket_claim_preview` with the hotkey and the account shows what a claim would bring now.",
       "docs_url": "/docs/errors/chain/HarvestTooSmall",
       "markdown_url": "/llms.mdx/docs/errors/chain/HarvestTooSmall/content.md",
       "pallets": [

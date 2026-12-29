@@ -261,13 +261,13 @@ DESCRIPTIONS: dict[str, str] = {
         "validators. Its shares still sell. The order is refunded."
     ),
     "HarvestTooSmall": (
-        "The claim would bring the basket less than the least for a harvest "
-        "(`Rails.MinHarvest`), so nothing changed. A claim uses up all that the basket "
-        "earned at the validator and pays nothing for the parts that are too small to "
-        "sell: a small claim would leave much of it with the validator's other stakers. "
-        "Harvest again when the basket has earned more there. "
-        "`BetaBasketRuntimeApi.get_basket_claim_preview` with the basket's account shows "
-        "what a claim would bring now."
+        "The claim would bring the basket, or the TAO vault, less than the least for a "
+        "harvest (`Rails.MinHarvest`), so nothing changed. A claim uses up all that the "
+        "account earned at the hotkey and pays nothing for the parts that are too small to "
+        "sell: a small claim would leave much of it with the hotkey's other stakers. "
+        "Harvest again when the account has earned more there. "
+        "`BetaBasketRuntimeApi.get_basket_claim_preview` with the hotkey and the account "
+        "shows what a claim would bring now."
     ),
     "AlreadyStarted": ("The bridge was started already: its portal takes orders. Nothing changed."),
     "AuthorityExists": ("That bridge key is a bridge validator already. Nothing changed."),

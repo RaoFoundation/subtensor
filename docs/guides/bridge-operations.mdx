@@ -130,10 +130,11 @@ run a program for them, with TAO for its fees.
 | `Rails.harvest_basket(basket, validator)` | Claims what a basket's stake earned at its validator, and stakes it there. |
 
 What a harvest brings enters the token's worth evenly over one day. A harvest of a
-basket fails with `HarvestTooSmall`, and changes nothing, if its claim would bring less
-than 0.1 TAO: a small claim leaves most of what it uses up behind, in the validator's
-fund. Ask first what a claim would bring:
-`BetaBasketRuntimeApi.get_basket_claim_preview(validator, basket's account)`.
+basket or of the TAO vault fails with `HarvestTooSmall`, and changes nothing, if its claim
+would bring less than 0.1 TAO: a small claim leaves most of what it uses up behind, in the
+hotkey's fund. Ask first what a claim would bring:
+`BetaBasketRuntimeApi.get_basket_claim_preview(validator, basket's account)`, or with the
+TAO vault's hotkey and account.
 
 On a copy of mainnet's state, a harvest at one of the largest validators costs 0.04 to
 0.05 TAO in fees, also when it brings nothing. So harvest when the claim is worth it.

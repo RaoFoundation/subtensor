@@ -1226,8 +1226,8 @@ fn the_last_sale_of_canonical_tao_takes_all_the_vault_holds() {
         let vault = Rails::tao_vault();
         let hotkey = Rails::tao_hotkey();
         // Root dividends, and the TAO behind them.
-        RootEarned::insert((vault.clone(), hotkey.clone()), 3 * MIN_ROOT_STAKE);
-        fund_tao(ROOT_POOL, 3 * MIN_ROOT_STAKE);
+        RootEarned::insert((vault.clone(), hotkey.clone()), MIN_HARVEST);
+        fund_tao(ROOT_POOL, MIN_HARVEST);
         System::set_block_number(System::block_number() + crate::MIN_TAO_HARVEST_GAP as u64);
         assert_ok!(Rails::harvest_tao(RuntimeOrigin::signed(ALICE)));
         System::set_block_number(System::block_number() + 1);
@@ -1294,7 +1294,7 @@ fn a_harvest_stakes_what_the_vault_earned_and_sends_the_totals() {
         flush();
         let vault = Rails::tao_vault();
         let hotkey = Rails::tao_hotkey();
-        let earned = 3 * MIN_ROOT_STAKE;
+        let earned = MIN_HARVEST;
         RootEarned::insert((vault.clone(), hotkey.clone()), earned);
 
         // Not before the least gap after the last harvest.
@@ -1349,10 +1349,10 @@ fn the_vault_is_harvested_on_idle_once_a_period() {
         );
         flush();
         let key = (Rails::tao_vault(), Rails::tao_hotkey());
-        RootEarned::insert(key.clone(), MIN_ROOT_STAKE);
+        RootEarned::insert(key.clone(), MIN_HARVEST);
         // No period: only the call harvests.
         Rails::on_idle(System::block_number(), Weight::MAX);
-        assert_eq!(RootEarned::get(key.clone()), MIN_ROOT_STAKE);
+        assert_eq!(RootEarned::get(key.clone()), MIN_HARVEST);
 
         assert_noop!(
             Rails::set_tao_harvest_period(RuntimeOrigin::signed(ALICE), 10),
@@ -1364,11 +1364,79 @@ fn the_vault_is_harvested_on_idle_once_a_period() {
         assert_eq!(flush().len(), 1);
 
         // Not again within the period.
-        RootEarned::insert(key.clone(), MIN_ROOT_STAKE);
+        RootEarned::insert(key.clone(), MIN_HARVEST);
         Rails::on_idle(System::block_number(), Weight::MAX);
-        assert_eq!(RootEarned::get(key.clone()), MIN_ROOT_STAKE);
+        assert_eq!(RootEarned::get(key.clone()), MIN_HARVEST);
         System::set_block_number(System::block_number() + 10);
         Rails::on_idle(System::block_number(), Weight::MAX);
+        assert_eq!(RootEarned::get(key), 0);
+        assert_invariants();
+    });
+}
+
+/// As for a basket: a claim that uses up what the vault earned and brings less than the
+/// least is undone, and the vault is still owed all of it.
+#[test]
+fn a_harvest_of_the_vault_brings_at_least_the_least_or_changes_nothing() {
+    new_test_ext().execute_with(|| {
+        let shares = settled(
+            SpokeAsset::Stable,
+            4_000 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        flush();
+        let gap = || {
+            System::set_block_number(System::block_number() + u64::from(crate::MIN_TAO_HARVEST_GAP))
+        };
+        let key = (Rails::tao_vault(), Rails::tao_hotkey());
+        let holdings = Rails::tao_holdings();
+        RootEarned::insert(key.clone(), MIN_HARVEST - 1);
+        fund_tao(ROOT_POOL, 10 * UNIT);
+        gap();
+        let harvested_at = crate::TaoHarvestedAt::<Test>::get();
+        let failure = Rails::harvest_tao(RuntimeOrigin::signed(ALICE)).unwrap_err();
+        assert_eq!(failure.error, Error::<Test>::HarvestTooSmall.into());
+        assert_eq!(RootEarned::get(key.clone()), MIN_HARVEST - 1);
+        assert_eq!(Rails::tao_holdings(), holdings);
+        assert_eq!(crate::TaoHarvestedAt::<Test>::get(), harvested_at);
+        assert!(flush().is_empty());
+
+        // On idle the hub tries once a period, not in every block, until there is enough.
+        assert_ok!(Rails::set_tao_harvest_period(RuntimeOrigin::root(), 10));
+        Rails::on_idle(System::block_number(), Weight::MAX);
+        assert_eq!(RootEarned::get(key.clone()), MIN_HARVEST - 1);
+        assert_eq!(
+            u64::from(crate::TaoHarvestedAt::<Test>::get()),
+            System::block_number()
+        );
+        RootEarned::insert(key.clone(), MIN_HARVEST);
+        System::set_block_number(System::block_number() + 9);
+        Rails::on_idle(System::block_number(), Weight::MAX);
+        assert_eq!(RootEarned::get(key.clone()), MIN_HARVEST);
+        System::set_block_number(System::block_number() + 1);
+        Rails::on_idle(System::block_number(), Weight::MAX);
+        assert_eq!(RootEarned::get(key.clone()), 0);
+        assert_eq!(
+            Rails::tao_holdings(),
+            (holdings.0 + MIN_HARVEST, holdings.1)
+        );
+
+        // A claim that brings nothing and uses up nothing passes.
+        gap();
+        assert_ok!(Rails::harvest_tao(RuntimeOrigin::signed(ALICE)));
+
+        // A harvest that is refused holds up no sale, the last one included.
+        RootEarned::insert(key.clone(), 1);
+        gap();
+        assert!(Rails::harvest_tao(RuntimeOrigin::signed(ALICE)).is_err());
+        settled(
+            SpokeAsset::Tao,
+            shares,
+            Destination::NativeTao { to: ALICE },
+        );
+        assert_eq!(Rails::tao_holdings(), (0, 0));
+        // With nothing staked the vault earns no more, and any size is claimed.
+        assert_ok!(Rails::harvest_tao(RuntimeOrigin::signed(ALICE)));
         assert_eq!(RootEarned::get(key), 0);
         assert_invariants();
     });
@@ -3394,7 +3462,7 @@ fn the_rate_of_stao_grows_after_a_harvest_and_reaches_the_spokes() {
         let before = Rails::tao_rate();
         let vault = Rails::tao_vault();
         let hotkey = Rails::tao_hotkey();
-        RootEarned::insert((vault, hotkey), 3 * MIN_ROOT_STAKE);
+        RootEarned::insert((vault, hotkey), MIN_HARVEST);
         System::set_block_number(System::block_number() + crate::MIN_TAO_HARVEST_GAP as u64);
         assert_ok!(Rails::harvest_tao(RuntimeOrigin::signed(ALICE)));
         // Locked at first: the rate has not moved.
