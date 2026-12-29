@@ -207,6 +207,9 @@ jobs:
     env:
       RUST_BACKTRACE: full
       TRY_RUNTIME_PROFILE: ${{ github.event_name == 'workflow_dispatch' && 'production' || 'release' }}
+      # try-runtime decompresses locally in Wasmtime and never submits the wasm
+      # in a block; fast compression saves ~7-8 s on PRs with identical code.
+      WASM_BUILD_FAST_COMPRESSION: ${{ github.event_name == 'pull_request' && '1' || '0' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -323,7 +326,7 @@ jobs:
     # the job then waits for the wasm. A failed build fails it there.
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true'
-    runs-on: ci-light
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -340,12 +343,15 @@ jobs:
           # which is why we don't use the entrypoint hostnames). The
           # "Verify endpoint" step below enforces each URI's identity.
           - network: devnet
+            runner: ci-light
             uri: wss://dev.chain.opentensor.ai:443
             genesis: "0x077899043eb684c5277b6814a39161f4ce072b45e782e12c81a521c63fb4f3e5"
           - network: testnet
+            runner: ci-standard
             uri: wss://archive.dev.opentensor.ai:8443
             genesis: "0x8f9cf856bf558a14440e75569c9e58594757048d7b3a84b5d25f6bd978263105"
           - network: mainnet
+            runner: ci-standard
             uri: wss://archive.dev.opentensor.ai:443
             genesis: "0x2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03"
     steps:
