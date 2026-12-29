@@ -69,20 +69,24 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
     pub(crate) fn flow_gate_weight() -> Weight {
         // Gate flags (`FlowGateEnabled`, `PriceGateEnabled`), count, K, temperature
         // and both clocks, then eligibility and three flow reads for each live subnet.
-        // Also charge the maturity price-discount flag and, when active, its clock +
-        // per-subnet reads.
+        // Also charge the maturity price-discount and pool-depth ramp flags and, when
+        // active, their clock + per-subnet reads.
         let maturity = FlowPriceMaturityLambda::<T>::get() > U64F64::default();
+        let liquidity_ramp = FlowPriceLiquidityK::<T>::get() > 0;
+        let reads_reserve_in_stage1 = maturity || liquidity_ramp;
         let gate_reads = if FlowGateEnabled::<T>::get() {
-            // Ranking reuses SubnetTAO when maturity already reads it.
-            let reads_per_net = if maturity { 4 } else { 5 };
+            // Ranking reuses SubnetTAO when Stage 1 already reads it.
+            let reads_per_net = if reads_reserve_in_stage1 { 4 } else { 5 };
             12u64.saturating_add(u64::from(TotalNetworks::<T>::get()).saturating_mul(reads_per_net))
         } else {
             4
         };
         let discount_reads = if maturity {
-            5u64.saturating_add(u64::from(TotalNetworks::<T>::get()).saturating_mul(5))
+            6u64.saturating_add(u64::from(TotalNetworks::<T>::get()).saturating_mul(5))
+        } else if liquidity_ramp {
+            2u64.saturating_add(u64::from(TotalNetworks::<T>::get()))
         } else {
-            1
+            2
         };
         T::DbWeight::get().reads(gate_reads.saturating_add(discount_reads))
     }

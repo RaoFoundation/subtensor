@@ -1399,6 +1399,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_flow_pending_cover_bps', {'value': value})
 
     @staticmethod
+    def sudo_set_flow_price_liquidity_k(value: 'u64') -> Call:
+        'Set the pool-depth emission ramp half-credit constant `K` in rao TAO (0 disables the ramp).'
+        return Call('AdminUtils', 'sudo_set_flow_price_liquidity_k', {'value': value})
+
+    @staticmethod
     def sudo_set_flow_price_maturity_lambda(value: 'FixedU128') -> Call:
         'Set the maturity discount strength on emission EMA prices (0 disables it).'
         return Call('AdminUtils', 'sudo_set_flow_price_maturity_lambda', {'value': value})

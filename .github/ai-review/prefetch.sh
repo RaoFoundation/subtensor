@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pre-fetch all GitHub context the personas might want, so the Codex step
+# Pre-fetch all GitHub context the review might want, so the Codex step
 # itself does not need GH_TOKEN or network access. Outputs JSON / text files
 # under $OUTPUT_DIR (default /tmp/ai-review-context). Run with `set -e` so any
 # fetch failure aborts the workflow rather than producing a partial picture.
@@ -9,6 +9,8 @@ set -euo pipefail
 : "${PR_NUMBER:?PR_NUMBER required}"
 : "${REPO:?REPO required (e.g. RaoFoundation/subtensor)}"
 : "${GH_TOKEN:?GH_TOKEN required (used here only — NOT passed to Codex)}"
+# Fixed at the start of the job, like the checkout.
+: "${BASE_REF:?BASE_REF required (base branch of the PR)}"
 OUTPUT_DIR="${OUTPUT_DIR:-/tmp/ai-review-context}"
 
 mkdir -p "$OUTPUT_DIR"
@@ -70,56 +72,37 @@ gh_retry_soft() {
 
 # Core PR metadata
 gh_retry gh pr view "$PR_NUMBER" --repo "$REPO" \
-  --json number,title,body,state,baseRefName,headRefName,headRefOid,baseRefOid,additions,deletions,changedFiles,author,createdAt,updatedAt,headRepository,headRepositoryOwner,labels,isDraft,mergeable \
+  --json number,title,body,state,baseRefName,headRefName,author,createdAt,updatedAt,headRepository,headRepositoryOwner,labels,isDraft,mergeable \
   > "$OUTPUT_DIR/pr.json"
 
-# Body separately for easy reading
+# Body only in its own file, so that it is not read twice
 jq -r '.body // ""' "$OUTPUT_DIR/pr.json" > "$OUTPUT_DIR/pr-body.md"
+jq 'del(.body)' "$OUTPUT_DIR/pr.json" > "$OUTPUT_DIR/pr.json.tmp"
+mv "$OUTPUT_DIR/pr.json.tmp" "$OUTPUT_DIR/pr.json"
 
-# Files changed (paths + per-file additions/deletions; full content lives in the diff)
-gh_retry gh pr view "$PR_NUMBER" --repo "$REPO" --json files > "$OUTPUT_DIR/pr-files.json"
-
-# Full unified diff.
-#
-# `gh pr diff` hits the `.diff` media type, which GitHub hard-caps at 300
-# changed files: on a larger PR it returns HTTP 406 "diff exceeded the maximum
-# number of files" and no amount of retrying clears it. Since the Skeptic is a
-# required check, that would leave the gate permanently red on big PRs. So try
-# `gh pr diff` first (canonical output, correct for the common case) and fall
-# back to computing the same diff from the local PR checkout, which has no
-# file-count cap.
-reconstruct_diff_locally() {
-  # The Files API alternative is unsuitable: it omits `patch` for binary AND
-  # individually-oversized textual files, and a placeholder there would be a
-  # review blind spot (an attacker could oversize exactly the file they want
-  # unreviewed). Instead, produce the complete diff with local git: the
-  # workflow runs this script inside a fetch-depth-0 checkout of the PR head,
-  # so the merge base is already present and no network or credentials are
-  # needed (the checkout uses persist-credentials: false). Any failure aborts
-  # the script (set -e), so this fails closed — the personas never see a
-  # partial diff.
-  local head_sha base_ref merge_base
-  head_sha=$(jq -r '.headRefOid' "$OUTPUT_DIR/pr.json")
-  base_ref=$(jq -r '.baseRefName' "$OUTPUT_DIR/pr.json")
-
-  git rev-parse --is-inside-work-tree >/dev/null \
-    || { echo "::error::not inside the PR checkout; cannot reconstruct diff" >&2; return 1; }
-  [ "$(git rev-parse HEAD)" = "$head_sha" ] \
-    || { echo "::error::checkout HEAD does not match PR head $head_sha; cannot reconstruct diff" >&2; return 1; }
-
-  merge_base=$(git merge-base "origin/$base_ref" "$head_sha") \
-    || { echo "::error::could not resolve merge base of origin/$base_ref and $head_sha" >&2; return 1; }
-  git diff "$merge_base" "$head_sha"
-}
-
-if _gh_retry_inner gh pr diff "$PR_NUMBER" --repo "$REPO" > "$OUTPUT_DIR/pr-diff.patch"; then
-  :
-else
-  echo "::warning::gh pr diff failed (likely >300 files / HTTP 406); reconstructing from the local checkout" >&2
-  cat /tmp/gh_retry.err >&2 2>/dev/null || true
-  rm -f /tmp/gh_retry.err
-  reconstruct_diff_locally > "$OUTPUT_DIR/pr-diff.patch"
+# The diff and the file list come from the checkout, never from GitHub: a push during
+# this job changes what GitHub answers, but not the commit that this review is about.
+# The attributes come from the empty tree: a .gitattributes in the PR could hide a file.
+HEAD_SHA=$(git rev-parse HEAD)
+MERGE_BASE=$(git merge-base "origin/$BASE_REF" "$HEAD_SHA")
+# A run that waited until after the merge would review an empty diff and turn green.
+if [[ "$MERGE_BASE" == "$HEAD_SHA" ]]; then
+  echo "::error::Nothing to review: $HEAD_SHA is already in $BASE_REF."
+  exit 1
 fi
+pr_diff() {
+  git --attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904 -c core.quotePath=false diff \
+    --no-ext-diff --no-textconv --find-renames --ignore-submodules=none "$@" "$MERGE_BASE" "$HEAD_SHA"
+}
+pr_diff > "$OUTPUT_DIR/pr-diff.patch"
+# With -z, a renamed file is three records: counts with an empty path, old path, new path.
+pr_diff --numstat -z | jq -Rs '
+  def files: if length < 2 then empty else
+      (.[0] | split("\t")) as $n | {additions: $n[0], deletions: $n[1]} as $counts
+      | if $n[2] == "" then ({path: .[2], previous_path: .[1]} + $counts), (.[3:] | files)
+        else ({path: ($n[2:] | join("\t"))} + $counts), (.[1:] | files) end
+    end;
+  {files: [split("\u0000") | files]}' > "$OUTPUT_DIR/pr-files.json"
 
 # All PR comments (issue-style). `--paginate` alone writes one JSON array per
 # page; `--slurp` wraps them as [[page1], [page2], ...]; we then flatten with
@@ -130,28 +113,28 @@ gh_retry gh api "repos/$REPO/issues/$PR_NUMBER/comments?per_page=100" \
   | jq 'add' \
   > "$OUTPUT_DIR/pr-comments.json"
 
-# Prior persona sticky comments — for rerun reconciliation. Both personas now
-# share a single unified comment; each occupies a section delimited by
-# <!-- ai-review:<persona>:begin --> / <!-- ai-review:<persona>:end --> markers.
-# Extract each persona's section to its own file so the persona prompts can
-# remain agnostic about the unified-comment structure.
-jq -r '[.[] | select(.body | contains("<!-- ai-review:unified -->"))] | last | .body // ""' \
-  "$OUTPUT_DIR/pr-comments.json" > "$OUTPUT_DIR/unified-comment.md"
-for p in skeptic auditor; do
-  awk -v begin="<!-- ai-review:$p:begin -->" -v end="<!-- ai-review:$p:end -->" '
-    $0 ~ begin {flag=1; next}
-    $0 ~ end   {flag=0}
-    flag       {print}
-  ' "$OUTPUT_DIR/unified-comment.md" > "$OUTPUT_DIR/prior-$p-comment.md"
-done
+# The last summary of this review. Only the comment of the reviewer's own account
+# counts: scope.py trusts the state in it, and anyone can write the marker.
+jq -r '[.[] | select(.user.login == "github-actions[bot]"
+    and (.body | contains("<!-- ai-review:summary -->")))] | first | .body // ""' \
+  "$OUTPUT_DIR/pr-comments.json" > "$OUTPUT_DIR/prior-review.md"
+
+# Review threads with their replies: what was found before and what was decided.
+python3 "$(dirname "$0")/threads.py" "$REPO" "$PR_NUMBER" > "$OUTPUT_DIR/review-threads.json"
 
 # In-PR commits + their authors (committer != PR author is a real signal)
-gh_retry gh pr view "$PR_NUMBER" --repo "$REPO" --json commits > "$OUTPUT_DIR/pr-commits.json"
+gh_retry gh api "repos/$REPO/compare/$MERGE_BASE...$HEAD_SHA?per_page=100" --paginate \
+  | jq -c '.commits[] | {oid: .sha, author: (.author.login // .commit.author.name),
+      committer: (.committer.login // .commit.committer.name), message: .commit.message}' \
+  > "$OUTPUT_DIR/pr-commits.json"
 
 # Author profile
 AUTHOR=$(jq -r '.author.login' "$OUTPUT_DIR/pr.json")
 echo "PR author: $AUTHOR"
-gh_retry gh api "users/$AUTHOR" > "$OUTPUT_DIR/author-profile.json"
+# gh calls an app `app/<name>`, the REST API `<name>[bot]`.
+PROFILE="$AUTHOR"
+[[ "$AUTHOR" != app/* ]] || PROFILE="${AUTHOR#app/}[bot]"
+gh_retry gh api "users/$PROFILE" > "$OUTPUT_DIR/author-profile.json"
 
 # Author contribution graph (rough activity signal). GraphQL endpoint is the
 # most flake-prone — soft retry with empty fallback so a sustained GitHub
@@ -185,21 +168,20 @@ else
   echo "none" > "$OUTPUT_DIR/author-repo-permission.txt"
 fi
 
-# Other open PRs in the same repo — basis for the auditor's duplicate-work
+# Other open PRs in the same repo — basis for the duplicate-work
 # check. Soft-retry: degraded data here just weakens duplicate-detection.
 gh_retry_soft '[]' gh pr list --repo "$REPO" --state open --limit 50 \
   --json number,title,author,baseRefName,headRefName,createdAt \
   > "$OUTPUT_DIR/open-prs.json"
 
 # Cross-reference: which open PRs touch any of the same files as this PR?
-THIS_PR_FILES=$(jq -c '.files | map(.path)' "$OUTPUT_DIR/pr-files.json")
 echo "[]" > "$OUTPUT_DIR/overlapping-prs.json"
 for other in $(jq -r '.[] | .number' "$OUTPUT_DIR/open-prs.json"); do
   if [[ "$other" == "$PR_NUMBER" ]]; then continue; fi
   other_files=$(gh_retry_soft '[]' gh pr view "$other" --repo "$REPO" --json files \
     --jq '[.files[].path]')
-  overlap=$(jq -n --argjson a "$THIS_PR_FILES" --argjson b "$other_files" \
-    '[$a[] | select(. as $f | $b | index($f))] | length')
+  overlap=$(jq --argjson b "$other_files" \
+    '[.files[].path | select(. as $f | $b | index($f))] | length' "$OUTPUT_DIR/pr-files.json")
   if [[ "$overlap" -gt 0 ]]; then
     jq --arg n "$other" --argjson o "$overlap" \
       '. += [{number: ($n | tonumber), overlapping_files: $o}]' \

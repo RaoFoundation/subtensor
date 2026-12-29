@@ -2699,6 +2699,11 @@ pub mod pallet {
     #[pallet::storage]
     pub type FlowPriceMaturityLambda<T: Config> = StorageValue<_, U64F64, ValueQuery>;
 
+    /// Pool-depth emission ramp half-credit constant `K` in rao TAO (0 = dormant).
+    /// When nonzero, scales each subnet's effective price by `SubnetTAO / (SubnetTAO + K)`.
+    #[pallet::storage]
+    pub type FlowPriceLiquidityK<T: Config> = StorageValue<_, u64, ValueQuery>;
+
     /// Price-only pending initial pool funding recorded at subnet registration:
     /// `(amount_rao, (decay_clock, maturity_clock))`. Never enters CreditedFlow.
     #[pallet::storage]
@@ -2716,11 +2721,13 @@ pub mod pallet {
         StorageValue<_, u64, ValueQuery, DefaultFlowMaturityRate<T>>;
 
     /// Scale of the surviving opening debit eligible for cover.
+    /// Credit application clamps this to `<= 10_000` (100% of remaining debit).
     #[pallet::type_value]
     pub fn DefaultFlowCoverCapBps<T: Config>() -> u64 {
         10_000
     }
     /// Scale of the surviving opening debit eligible for cover.
+    /// Credit application clamps this to `<= 10_000` (100% of remaining debit).
     #[pallet::storage]
     pub type FlowCoverCapBps<T: Config> =
         StorageValue<_, u64, ValueQuery, DefaultFlowCoverCapBps<T>>;
