@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Report whether main's CI passed for COMMIT.
 #
-# Usage: release-train-ci-status.sh COMMIT
+# Usage: release-train-ci-status.sh COMMIT [WORKFLOW_FILE]
 # Exits 0 when all of them passed and 1 otherwise: as soon as one failed or
 # was cancelled, once nothing is left to wait for, or after WAIT_MINUTES
-# (default 20). Writes the reasons to the job summary.
+# (default 20). Writes the reasons to the job summary. With WORKFLOW_FILE only
+# that workflow counts; the devnet deploy waits for it.
 #
 # A result counts only when it tested the code being released: a run on main at
 # COMMIT itself (push, or a manual dispatch). Runtime Checks and Bittensor E2E
@@ -24,6 +25,7 @@
 set -uo pipefail
 
 commit="${1:?commit required}"
+only="${2:-}"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 wait_minutes="${WAIT_MINUTES:-20}"
 poll_seconds="${POLL_SECONDS:-30}"
@@ -40,6 +42,14 @@ workflows=(
   "Runtime Checks (with the mainnet clone upgrade)|runtime-checks.yml|^clone-upgrade "
   "Bittensor E2E Test|check-bittensor-e2e-tests.yml|^rust-e2e shard "
 )
+effect="This is a warning: it blocks no deploy."
+if [ -n "$only" ]; then
+  effect="This stops the devnet deploy."
+  for i in "${!workflows[@]}"; do
+    [[ "${workflows[$i]}" == *"|$only|"* ]] || unset "workflows[$i]"
+  done
+  [ "${#workflows[@]}" -eq 1 ] || { echo "unknown workflow file: $only" >&2; exit 2; }
+fi
 
 gh_api() {
   if command -v timeout >/dev/null 2>&1; then
@@ -317,15 +327,19 @@ fi
   printf '%s' "$rows"
   if [ -n "$bad" ]; then
     echo
-    echo "This is a warning: it blocks no deploy."
+    echo "$effect"
     if [ "$failed" = false ] && [ "$waiting" = true ]; then
       echo "The check stopped waiting after $wait_minutes minutes."
     fi
     echo
-    echo "To turn it green, get the workflows above to pass for this commit: re-run the failed ones, or, while this commit is the head of main, start a missing one by hand on main. Then re-run this check. GitHub allows that only once the train has stopped: before testnet is deployed, reject the testnet approval, wait for the run to finish and choose \"Re-run failed jobs\"."
+    if [ -n "$only" ]; then
+      echo "Re-run the failed tests in the workflow above. When they pass, choose \"Re-run failed jobs\" here. In an emergency, start the train by hand on main with \`skip_chain_tests\`."
+    else
+      echo "To turn it green, get the workflows above to pass for this commit: re-run the failed ones, or, while this commit is the head of main, start a missing one by hand on main. Then re-run this check. GitHub allows that only once the train has stopped: before testnet is deployed, reject the testnet approval, wait for the run to finish and choose \"Re-run failed jobs\"."
+    fi
   fi
 } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
 [ -n "$bad" ] || exit 0
-echo "::error title=Main CI is not green::$(sed 's/^- //; s/: <.*//' <<<"${bad%$'\n'}" | paste -sd ';' - | sed 's/;/; /g'). This blocks no deploy."
+echo "::error title=Main CI is not green::$(sed 's/^- //; s/: <.*//' <<<"${bad%$'\n'}" | paste -sd ';' - | sed 's/;/; /g'). $effect"
 exit 1

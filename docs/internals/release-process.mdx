@@ -74,6 +74,12 @@ one.
 It blocks nothing, and no deploy waits for it. If it is still running when the
 testnet approval appears, its result is not known yet.
 
+The devnet deploy, which nobody approves, does wait for one of the four:
+Bittensor TS Checks on this commit. When they fail, or are not finished after 30
+minutes, the train stops before devnet. Re-run the failed tests; when they pass,
+choose **Re-run failed jobs** on the train, which continues without building
+again. In an emergency, start the train by hand with `skip_chain_tests`.
+
 Check Rust and Bittensor TS Checks run on every push to `main`. Runtime Checks
 and Bittensor E2E Test run there, in full, only for commits that could be
 released:

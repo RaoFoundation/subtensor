@@ -6,7 +6,8 @@ name: Release Train
 #   push to main
 #     ├─ "Main CI green?" (warning only, blocks nothing)
 #     ├─ build wasm once (srtool)
-#     │    └─ deploy devnet ── smoke-check devnet
+#     │    └─ deploy devnet, once this commit passed Bittensor TS Checks
+#     │         │              ── smoke-check devnet
 #     │         └─ deploy testnet ── smoke-check testnet ── publish SDK rc
 #     ├─ build the signing tool for every deploy (no secrets)
 #     ├─ rebuild wasm on a GitHub-hosted runner at the same time
@@ -39,7 +40,8 @@ name: Release Train
 #     or Bittensor TS Checks did not pass for this commit (the middle two
 #     run on main only while a release is pending, and count as fine when
 #     there is nothing to release). It is a warning for the people approving
-#     deploys: nothing waits for it
+#     deploys: nothing waits for it. The devnet deploy, which nobody approves,
+#     waits for one of the four, Bittensor TS Checks (with Shield)
 #   - the ship lever is the spec_version bump: merges without a bump build
 #     and then no-op at every deploy guard
 #   - human gates live in environment settings, not in this file: `devnet`
@@ -109,6 +111,10 @@ on:
     inputs:
       skip_srtool_verification:
         description: "Skip the advisory srtool verification build"
+        type: boolean
+        default: false
+      skip_chain_tests:
+        description: "Emergency only: deploy devnet without waiting for Bittensor TS Checks"
         type: boolean
         default: false
 
@@ -427,7 +433,11 @@ jobs:
     needs: [build, signing-tool]
     runs-on: ubuntu-latest
     environment: devnet # no required reviewers → automatic
-    timeout-minutes: 60
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -473,6 +483,18 @@ jobs:
           CORE_SHA256: ${{ needs.signing-tool.outputs.core_sha256 }}
           SDK_SHA256: ${{ needs.signing-tool.outputs.sdk_sha256 }}
         run: .github/scripts/install-signing-tool.sh signing-tool
+
+      # Nobody approves this deploy, and pull requests run Shield with 2 s blocks
+      # only. The tests normally end before the srtool build. A step and not a
+      # job in `needs`, so that after a red test was re-run, "Re-run failed jobs"
+      # continues here without building again.
+      - name: Wait for the chain tests on main
+        if: steps.guard.outputs.should_deploy == 'true' && !inputs.skip_chain_tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAIT_MINUTES: "30"
+          POLL_SECONDS: "15"
+        run: .github/scripts/release-train-ci-status.sh "$GITHUB_SHA" bittensor-ts-e2e.yml
 
       - name: Deploy
         if: steps.guard.outputs.should_deploy == 'true'
