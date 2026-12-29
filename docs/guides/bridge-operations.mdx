@@ -42,6 +42,43 @@ Count the gas from what the relayer spent last week, not from a number on this p
 gas prices change. Keep two weeks of that spend in the account, and alert below three
 days. A key that is lost can lose only the gas that it holds.
 
+### The bounds of a delivery
+
+The relayer learns the gas and the fees from its RPC. An RPC that is faulty or
+compromised could quote any number, so the relayer signs nothing over three bounds, for a
+first transaction and for a replacement alike:
+
+| Flag | Default | Why |
+| --- | --- | --- |
+| `--rails-relayer-max-gas` | 10,000,000 | An ordinary delivery takes 140,000 to 300,000 gas, one that creates a token about 1.6 million, and the largest message (the totals of 64 tokens) about 5.7 million. The relayer adds a fifth. Ethereum takes no transaction over 16.8 million. |
+| `--rails-relayer-max-priority-fee` | 10 gwei, in wei | RPCs usually suggest less than 2 gwei on Ethereum and a few when it is busy, and far less than 1 on Base. |
+| `--rails-relayer-max-cost` | 0.1 ETH, in wei | The gas limit at the highest fee, which is twice the base fee and the priority fee. An ordinary delivery stays below it up to a base fee of about 130 gwei. |
+
+A delivery really costs less than half of what the last bound counts, as a rule: the chain
+takes the base fee of the block, not the highest fee, and only for the gas that the call
+used.
+
+A delivery over a bound is not lost. The relayer logs a warning that names the flag, goes
+on with the other messages, and tries again at each finalized block, so it goes out when
+the fees fall. The largest messages wait first: at 0.1 ETH, the creation of a token waits
+above a base fee of about 25 gwei, and the largest message above about 7 gwei. If the
+warning stays, compare the numbers with another RPC. Raise the flag if they are right, and
+change the RPC if they are not.
+
+One case holds the other messages too: a transaction was sent, the chain did not mine it,
+and its replacement would be over a bound. Then all wait until the chain mines or drops
+it, since the transactions of one key go in order.
+
+On Base, set lower bounds: 1 gwei (`1000000000`) for the priority fee and 0.01 ETH
+(`10000000000000000`) for the cost hold for a busy day there. Base also charges each
+transaction an L1 data fee, for its bytes on Ethereum. That fee is not a part of the gas
+limit or of the fees that the relayer signs, so no flag bounds it. It depends on the size
+of the message and on the fees of Ethereum, not on what the RPC says.
+
+The bounds hold for one transaction, not for a day. An RPC that lies can still make the
+relayer send several transactions, each within the bounds. So keep little in the account,
+and use an RPC that you trust.
+
 ## Start a bridge
 
 Root's calls, in order. The test deployments do them with `ops/hub.mjs`.
@@ -178,6 +215,8 @@ can change it with `Vault.setInterestCooldown`.
 ## What to watch
 
 - The relayer's balance on Base.
+- The relayer's warnings `not signed`: a delivery over one of its
+  [bounds](#the-bounds-of-a-delivery).
 - `RailsApi.relayable`: messages signed and not delivered. It should empty within a
   minute.
 - `RailsApi.bridge_limit_available`: what the hourly windows admit now.

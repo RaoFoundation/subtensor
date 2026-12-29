@@ -70,6 +70,36 @@ pub struct Cli {
     /// The address of the Hyperlane Mailbox on the spoke chain of `--rails-relayer`.
     #[arg(long, value_name = "ADDRESS", requires = "rails_relayer")]
     pub rails_relayer_mailbox: Option<String>,
+
+    /// The most gas that one delivery of `--rails-relayer` may have as its limit: the
+    /// spoke chain's estimate and a fifth more. A delivery over it is not signed.
+    #[arg(
+        long,
+        value_name = "GAS",
+        requires = "rails_relayer",
+        default_value_t = crate::rails_relayer::DEFAULT_MAX_GAS
+    )]
+    pub rails_relayer_max_gas: u128,
+
+    /// The highest priority fee, in wei per gas, that `--rails-relayer` signs. The default
+    /// is 10 gwei.
+    #[arg(
+        long,
+        value_name = "WEI",
+        requires = "rails_relayer",
+        default_value_t = crate::rails_relayer::DEFAULT_MAX_PRIORITY_FEE
+    )]
+    pub rails_relayer_max_priority_fee: u128,
+
+    /// The most, in wei, that one delivery of `--rails-relayer` may cost: its gas limit at
+    /// its highest fee. The default is 0.1 ETH. Base adds a small L1 data fee to it.
+    #[arg(
+        long,
+        value_name = "WEI",
+        requires = "rails_relayer",
+        default_value_t = crate::rails_relayer::DEFAULT_MAX_COST
+    )]
+    pub rails_relayer_max_cost: u128,
 }
 
 #[allow(clippy::large_enum_variant)]

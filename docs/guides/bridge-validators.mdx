@@ -103,6 +103,18 @@ node-subtensor ... \
 | `--rails-relayer-rpc <URL>` | The JSON-RPC endpoint of the bridge's chain, http or https. |
 | `--rails-relayer-mailbox <ADDRESS>` | The Mailbox on that chain. |
 
+Three more flags are optional. They bound what the relayer signs for one delivery,
+whatever its RPC says:
+
+| Flag | Meaning | Default |
+| --- | --- | --- |
+| `--rails-relayer-max-gas <GAS>` | The highest gas limit: the estimate and a fifth more. | `10000000` |
+| `--rails-relayer-max-priority-fee <WEI>` | The highest priority fee, in wei per gas. | `10000000000` (10 gwei) |
+| `--rails-relayer-max-cost <WEI>` | The highest cost: the gas limit at the highest fee. | `100000000000000000` (0.1 ETH) |
+
+[The bounds of a delivery](/docs/guides/bridge-operations#the-bounds-of-a-delivery) says
+when to change them.
+
 **Its key.** The relayer signs with an ECDSA key of type `rrly` in the node's keystore.
 A node without one creates it at start and logs its address. Fund that address with ETH
 on Base: it pays the gas of every delivery. To use a key of your own:
@@ -116,7 +128,9 @@ holds, so keep little in it.
 1. asks the Mailbox whether the message was delivered already, and skips it if it was;
 2. estimates the gas of `process`. The estimate runs the call, so a delivery that would
    fail is skipped for no gas;
-3. signs the transaction with its key, sends it, and waits for the receipt.
+3. checks the gas and the fees against its bounds. Over a bound, it signs nothing, logs a
+   warning that names the flag, and asks again at the next finalized block;
+4. signs the transaction with its key, sends it, and waits for the receipt.
 
 **Several relayers.** Turn it on at one node; a second one adds reliability. A relayer
 that finds a message delivered by another backs off: from then on it delivers a message

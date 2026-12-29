@@ -31,6 +31,11 @@
 //! balancer can answer that count late, and two transactions with one nonce replace each
 //! other.
 //!
+//! The gas and the fees come from the spoke chain's RPC, which may be faulty or lie. So
+//! the operator sets absolute bounds ([`Bounds`]), and the relayer signs nothing over
+//! them, neither a first transaction nor a replacement. A message over a bound waits, and
+//! the relayer asks again at the next finalized block.
+//!
 //! Nothing here touches consensus: an error is logged and the relayer tries again at the
 //! next finalized block.
 
@@ -68,6 +73,60 @@ const DEFAULT_TIP: u128 = 1_000_000;
 /// The most that a replacement pays, as a multiple of the fees that the chain asks now:
 /// a transaction that stays unmined does not raise the fees without end.
 const MAX_FEE_MULTIPLE: u128 = 4;
+/// The largest answer of the RPC that the relayer reads. A block with the hashes of ten
+/// thousand transactions takes less than 1 MiB.
+const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
+
+/// The default bound of the gas limit. The largest message, the totals of 64 tokens signed
+/// by 32 validators, takes about 5.7 million gas at its first delivery, so 6.9 million with
+/// the margin. Ethereum itself takes no transaction over 16.8 million (EIP-7825).
+pub const DEFAULT_MAX_GAS: u128 = 10_000_000;
+/// The default bound of the priority fee: 10 gwei, several times what Ethereum and Base ask
+/// when they are busy.
+pub const DEFAULT_MAX_PRIORITY_FEE: u128 = 10_000_000_000;
+/// The default bound of the cost of one delivery: 0.1 ETH. An ordinary delivery (a limit of
+/// about 360,000 gas) stays below it up to a base fee of about 130 gwei.
+pub const DEFAULT_MAX_COST: u128 = 100_000_000_000_000_000;
+
+/// The most that the relayer signs for one transaction, whatever the RPC says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bounds {
+    /// The gas limit.
+    pub gas: u128,
+    /// The priority fee, in wei per gas.
+    pub priority_fee: u128,
+    /// The gas limit at the highest fee, in wei. The L1 data fee of an OP Stack chain such
+    /// as Base is not a field of the transaction, so no bound of the relayer covers it.
+    pub cost: u128,
+}
+
+impl Bounds {
+    /// Refuses a transaction over a bound, and names the bound and its flag.
+    fn check(&self, tx: &Eip1559) -> Result<(), String> {
+        // The relayer sends no value with the call, so the gas is the whole cost.
+        let cost = tx.gas.saturating_mul(tx.max_fee);
+        for (what, asked, bound, flag) in [
+            ("the gas limit", tx.gas, self.gas, "--rails-relayer-max-gas"),
+            (
+                "the priority fee in wei per gas",
+                tx.tip,
+                self.priority_fee,
+                "--rails-relayer-max-priority-fee",
+            ),
+            (
+                "the cost in wei",
+                cost,
+                self.cost,
+                "--rails-relayer-max-cost",
+            ),
+        ] {
+            if asked > bound {
+                return Err(format!("{what} is {asked}, over the {bound} of {flag}"));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// What the relayer serves: one bridge of the hub, and the spoke chain's RPC and Mailbox.
 #[derive(Clone, Debug)]
@@ -75,6 +134,7 @@ pub struct RelayerConfig {
     pub bridge: u32,
     pub rpc: String,
     pub mailbox: [u8; 20],
+    pub bounds: Bounds,
 }
 
 impl RelayerConfig {
@@ -98,6 +158,11 @@ impl RelayerConfig {
             bridge,
             rpc,
             mailbox,
+            bounds: Bounds {
+                gas: cli.rails_relayer_max_gas,
+                priority_fee: cli.rails_relayer_max_priority_fee,
+                cost: cli.rails_relayer_max_cost,
+            },
         }))
     }
 }
@@ -300,6 +365,20 @@ async fn relay(
         to: spoke.mailbox,
         data,
     };
+    if let Err(reason) = spoke.bounds.check(&tx) {
+        // Not a failure of the message, and no sign of another relayer: the round goes on,
+        // and the next one asks the RPC again.
+        log::warn!(
+            target: "rails-relayer",
+            "message {}: not signed: {reason}; trying again at the next block",
+            message.nonce,
+        );
+        // Nothing took the place of the transaction that seemed dropped.
+        if seemed_dropped.is_some() {
+            state.stalled = seemed_dropped;
+        }
+        return Ok(());
+    }
     let raw = signer.sign(&tx)?;
     log::info!(target: "rails-relayer", "message {} (0x{}): relaying", message.nonce, hex::encode(id));
     let hash = match spoke.send_raw(&raw).await {
@@ -550,6 +629,7 @@ struct Spoke {
     url: String,
     chain_id: u128,
     mailbox: [u8; 20],
+    bounds: Bounds,
 }
 
 impl Spoke {
@@ -563,6 +643,7 @@ impl Spoke {
             url: config.rpc.clone(),
             chain_id: 0,
             mailbox: config.mailbox,
+            bounds: config.bounds,
         };
         spoke.chain_id = quantity(&spoke.call("eth_chainId", json!([])).await?)?;
         Ok(spoke)
@@ -570,16 +651,28 @@ impl Spoke {
 
     async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        let response: Value = self
+        let mut response = self
             .http
             .post(&self.url)
             .json(&body)
             .send()
             .await
-            .map_err(|error| format!("{method}: {error}"))?
-            .json()
-            .await
             .map_err(|error| format!("{method}: {error}"))?;
+        let mut answer = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| format!("{method}: {error}"))?
+        {
+            if answer.len().saturating_add(chunk.len()) > MAX_ANSWER_BYTES {
+                return Err(format!(
+                    "{method}: an answer larger than {MAX_ANSWER_BYTES} bytes"
+                ));
+            }
+            answer.extend_from_slice(&chunk);
+        }
+        let response: Value =
+            serde_json::from_slice(&answer).map_err(|error| format!("{method}: {error}"))?;
         if let Some(error) = response.get("error") {
             let text = error
                 .get("message")
@@ -736,6 +829,443 @@ mod tests {
     }
 
     const EXPECTED_RAW: &str = "02f86e83014a3407830f4240832dc6c0830186a094666666666666666666666666666666666666666680820102c001a0f0b9de940a0f0e258f840227eac8a1c09956925821d9d13cbbf5f024943c9853a0205e6f4fb4d284dd75dee01f025c4f9bcb8314695a678f572e10c9a738b8cabf";
+
+    /// What the fake RPC of the spoke chain answers, and what it was sent.
+    struct Chain {
+        estimate: u128,
+        tip: u128,
+        base_fee: u128,
+        latest: u128,
+        pending: u128,
+        /// Whether it refuses a transaction, as a node refuses an underpriced replacement.
+        refuses: bool,
+        sent: Vec<String>,
+    }
+
+    impl Default for Chain {
+        /// An ordinary delivery on a calm Ethereum.
+        fn default() -> Self {
+            Self {
+                estimate: 280_000,
+                tip: GWEI,
+                base_fee: 5 * GWEI,
+                latest: 7,
+                pending: 7,
+                refuses: false,
+                sent: vec![],
+            }
+        }
+    }
+
+    const GWEI: u128 = 1_000_000_000;
+    const DEFAULTS: Bounds = Bounds {
+        gas: DEFAULT_MAX_GAS,
+        priority_fee: DEFAULT_MAX_PRIORITY_FEE,
+        cost: DEFAULT_MAX_COST,
+    };
+
+    /// A relayer in front of a fake RPC over HTTP.
+    struct Bench {
+        chain: Arc<std::sync::Mutex<Chain>>,
+        spoke: Spoke,
+        signer: Signer,
+        state: State,
+        _server: jsonrpsee::server::ServerHandle,
+    }
+
+    impl Bench {
+        async fn new(chain: Chain, bounds: Bounds) -> Self {
+            type Shared = Arc<std::sync::Mutex<Chain>>;
+            fn hex(number: u128) -> Value {
+                json!(format!("0x{number:x}"))
+            }
+            let chain: Shared = Arc::new(std::sync::Mutex::new(chain));
+            let mut module = jsonrpsee::RpcModule::new(chain.clone());
+            module
+                .register_method("eth_chainId", |_, _, _| hex(1))
+                .unwrap();
+            // The Mailbox delivered nothing.
+            module
+                .register_method("eth_call", |_, _, _| hex(0))
+                .unwrap();
+            module
+                .register_method("eth_estimateGas", |_, chain, _| {
+                    hex(chain.lock().unwrap().estimate)
+                })
+                .unwrap();
+            module
+                .register_method("eth_maxPriorityFeePerGas", |_, chain, _| {
+                    hex(chain.lock().unwrap().tip)
+                })
+                .unwrap();
+            module
+                .register_method(
+                    "eth_getBlockByNumber",
+                    |_, chain, _| json!({"baseFeePerGas": hex(chain.lock().unwrap().base_fee)}),
+                )
+                .unwrap();
+            module
+                .register_method("eth_getTransactionCount", |params, chain, _| {
+                    let (_, block): (String, String) = params.parse().unwrap();
+                    let chain = chain.lock().unwrap();
+                    hex(if block == "latest" {
+                        chain.latest
+                    } else {
+                        chain.pending
+                    })
+                })
+                .unwrap();
+            module
+                .register_method("eth_sendRawTransaction", |params, chain, _| {
+                    let mut chain = chain.lock().unwrap();
+                    let raw: String = params.one().unwrap();
+                    chain.sent.push(raw);
+                    if chain.refuses {
+                        return Err(jsonrpsee::types::ErrorObjectOwned::owned(
+                            -32000,
+                            "replacement transaction underpriced",
+                            None::<()>,
+                        ));
+                    }
+                    Ok(json!("0xaa"))
+                })
+                .unwrap();
+            module
+                .register_method(
+                    "eth_getTransactionReceipt",
+                    |_, _, _| json!({"status": "0x1"}),
+                )
+                .unwrap();
+            module
+                .register_method("huge", |_, _, _| "a".repeat(MAX_ANSWER_BYTES))
+                .unwrap();
+            let server = jsonrpsee::server::Server::builder()
+                .build("127.0.0.1:0")
+                .await
+                .unwrap();
+            let config = RelayerConfig {
+                bridge: 1,
+                rpc: format!("http://{}", server.local_addr().unwrap()),
+                mailbox: [0x66; 20],
+                bounds,
+            };
+            let server = server.start(module);
+            let signer =
+                Signer::load(Arc::new(sp_keystore::testing::MemoryKeystore::new())).unwrap();
+            Self {
+                chain,
+                spoke: Spoke::new(&config, signer.address).await.unwrap(),
+                signer,
+                state: State::default(),
+                _server: server,
+            }
+        }
+
+        async fn relay(&mut self, message: &Relayable) -> Result<(), String> {
+            self.state.keep_only(std::slice::from_ref(message));
+            relay(&self.spoke, &self.signer, message, &mut self.state).await
+        }
+
+        fn sent(&self) -> Vec<String> {
+            self.chain.lock().unwrap().sent.clone()
+        }
+
+        /// The transaction that delivers `relayable(1)`, as the RPC should get it.
+        fn delivery(&self, nonce: u128, tip: u128, max_fee: u128, gas: u128) -> String {
+            let tx = Eip1559 {
+                chain_id: 1,
+                nonce,
+                tip,
+                max_fee,
+                gas,
+                to: [0x66; 20],
+                data: process_calldata(&[], &[]),
+            };
+            hex0x(&self.signer.sign(&tx).unwrap())
+        }
+    }
+
+    fn on_a_runtime(test: impl Future<Output = ()>) {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(test);
+    }
+
+    /// The relayer signs nothing for `chain`, keeps its state, and delivers the message
+    /// once the RPC quotes ordinary fees again.
+    fn waits_out(chain: Chain) {
+        on_a_runtime(async {
+            let mut bench = Bench::new(chain, DEFAULTS).await;
+            let message = relayable(1);
+            assert_eq!(bench.relay(&message).await, Ok(()));
+            assert_eq!(bench.sent(), Vec::<String>::new());
+            assert!(!bench.state.backing_off, "no other relayer was faster");
+            assert!(!bench.state.sent(&message.id.0));
+            assert_eq!(bench.state.stalled, None);
+
+            *bench.chain.lock().unwrap() = Chain::default();
+            assert_eq!(bench.relay(&message).await, Ok(()));
+            assert_eq!(bench.sent(), [bench.delivery(7, GWEI, 11 * GWEI, 336_000)]);
+        });
+    }
+
+    #[test]
+    fn a_priority_fee_over_the_bound_is_not_signed() {
+        waits_out(Chain {
+            tip: DEFAULT_MAX_PRIORITY_FEE + 1,
+            ..Chain::default()
+        });
+    }
+
+    #[test]
+    fn a_gas_estimate_over_the_bound_is_not_signed() {
+        // Within the bound before the margin, over it with the margin. The fees are low,
+        // so that the cost is not over its bound.
+        waits_out(Chain {
+            estimate: 9_000_000,
+            tip: 1,
+            base_fee: 1,
+            ..Chain::default()
+        });
+    }
+
+    #[test]
+    fn a_cost_over_the_bound_is_not_signed() {
+        // The base fee alone is absurd: the gas and the priority fee are ordinary.
+        waits_out(Chain {
+            base_fee: 200 * GWEI,
+            ..Chain::default()
+        });
+        // Numbers that overflow are over the bound, too.
+        waits_out(Chain {
+            base_fee: u128::MAX,
+            ..Chain::default()
+        });
+    }
+
+    #[test]
+    fn ordinary_and_busy_fees_pass_the_default_bounds() {
+        let tx = |gas: u128, tip: u128, base_fee: u128| Eip1559 {
+            chain_id: 1,
+            nonce: 0,
+            tip,
+            max_fee: base_fee * 2 + tip,
+            gas: gas * GAS_MARGIN_PERCENT / 100,
+            to: [0; 20],
+            data: vec![],
+        };
+        // An ordinary delivery: Base, a calm Ethereum and a busy one.
+        assert_eq!(DEFAULTS.check(&tx(300_000, 1_000_000, 5_000_000)), Ok(()));
+        assert_eq!(DEFAULTS.check(&tx(300_000, GWEI, 5 * GWEI)), Ok(()));
+        assert_eq!(DEFAULTS.check(&tx(300_000, 5 * GWEI, 130 * GWEI)), Ok(()));
+        // A delivery that creates a token.
+        assert_eq!(DEFAULTS.check(&tx(1_600_000, 2 * GWEI, 20 * GWEI)), Ok(()));
+        // The largest message.
+        assert_eq!(DEFAULTS.check(&tx(5_800_000, GWEI, 5 * GWEI)), Ok(()));
+    }
+
+    #[test]
+    fn a_refusal_names_the_bound_and_its_flag() {
+        let bounds = Bounds {
+            gas: 100,
+            priority_fee: 10,
+            cost: 1_000,
+        };
+        let tx = |gas, tip, max_fee| Eip1559 {
+            chain_id: 1,
+            nonce: 0,
+            tip,
+            max_fee,
+            gas,
+            to: [0; 20],
+            data: vec![],
+        };
+        assert_eq!(bounds.check(&tx(100, 10, 10)), Ok(()));
+        assert_eq!(
+            bounds.check(&tx(101, 1, 1)).unwrap_err(),
+            "the gas limit is 101, over the 100 of --rails-relayer-max-gas"
+        );
+        assert_eq!(
+            bounds.check(&tx(1, 11, 11)).unwrap_err(),
+            "the priority fee in wei per gas is 11, over the 10 of --rails-relayer-max-priority-fee"
+        );
+        assert_eq!(
+            bounds.check(&tx(100, 10, 11)).unwrap_err(),
+            "the cost in wei is 1100, over the 1000 of --rails-relayer-max-cost"
+        );
+        // The cost does not wrap around.
+        assert!(bounds.check(&tx(2, 1, u128::MAX)).is_err());
+    }
+
+    #[test]
+    fn a_replacement_over_a_bound_is_not_signed_and_the_stalled_one_stays_noted() {
+        on_a_runtime(async {
+            // The one that waits at nonce 7 pays 9 gwei of tip: a quarter more is too much.
+            let stalled = Some((7, 9 * GWEI, 19 * GWEI));
+            let mut bench = Bench::new(
+                Chain {
+                    pending: 8,
+                    ..Chain::default()
+                },
+                DEFAULTS,
+            )
+            .await;
+            bench.state.stalled = stalled;
+            let message = relayable(1);
+            assert_eq!(bench.relay(&message).await, Ok(()));
+            assert_eq!(bench.sent(), Vec::<String>::new());
+            assert_eq!(bench.state.stalled, stalled);
+            assert!(!bench.state.backing_off);
+
+            // Once it is mined, the message goes at the next nonce, at the chain's fees.
+            bench.chain.lock().unwrap().latest = 8;
+            assert_eq!(bench.relay(&message).await, Ok(()));
+            assert_eq!(bench.sent(), [bench.delivery(8, GWEI, 11 * GWEI, 336_000)]);
+        });
+    }
+
+    #[test]
+    fn a_replacement_within_the_bounds_is_sent() {
+        on_a_runtime(async {
+            let mut bench = Bench::new(
+                Chain {
+                    pending: 8,
+                    ..Chain::default()
+                },
+                DEFAULTS,
+            )
+            .await;
+            bench.state.stalled = Some((7, 2 * GWEI, 12 * GWEI));
+            assert_eq!(bench.relay(&relayable(1)).await, Ok(()));
+            let expected = bench.delivery(7, 2 * GWEI * 5 / 4 + 1, 12 * GWEI * 5 / 4 + 1, 336_000);
+            assert_eq!(bench.sent(), [expected]);
+        });
+    }
+
+    #[test]
+    fn a_refusal_does_not_forget_a_transaction_that_only_seemed_dropped() {
+        on_a_runtime(async {
+            // This RPC gives the latest nonce for `pending`, so the transaction at nonce 7
+            // seems dropped, but it still waits.
+            let stalled = Some((7, 2 * GWEI, 12 * GWEI));
+            let mut bench = Bench::new(
+                Chain {
+                    tip: DEFAULT_MAX_PRIORITY_FEE + 1,
+                    ..Chain::default()
+                },
+                DEFAULTS,
+            )
+            .await;
+            bench.state.stalled = stalled;
+            let message = relayable(1);
+            assert_eq!(bench.relay(&message).await, Ok(()));
+            assert_eq!(bench.sent(), Vec::<String>::new());
+            assert_eq!(bench.state.stalled, stalled);
+
+            // The node refuses the new transaction at that nonce: the next round outbids.
+            *bench.chain.lock().unwrap() = Chain {
+                refuses: true,
+                ..Chain::default()
+            };
+            assert!(bench.relay(&message).await.is_err());
+            assert_eq!(bench.state.stalled, stalled);
+        });
+    }
+
+    #[test]
+    fn a_message_over_a_bound_does_not_hold_the_others() {
+        on_a_runtime(async {
+            let mut bench = Bench::new(
+                Chain {
+                    estimate: 20_000_000,
+                    ..Chain::default()
+                },
+                DEFAULTS,
+            )
+            .await;
+            assert_eq!(bench.relay(&relayable(1)).await, Ok(()));
+            // `run` goes on to the next message after `Ok`; that one takes less gas.
+            bench.chain.lock().unwrap().estimate = 280_000;
+            assert_eq!(bench.relay(&relayable(2)).await, Ok(()));
+            assert_eq!(bench.sent(), [bench.delivery(7, GWEI, 11 * GWEI, 336_000)]);
+        });
+    }
+
+    #[test]
+    fn the_flags_set_the_bounds() {
+        use clap::Parser as _;
+        let base = [
+            "node-subtensor",
+            "--rails-relayer=1",
+            "--rails-relayer-rpc=http://127.0.0.1:1",
+            "--rails-relayer-mailbox=0x6666666666666666666666666666666666666666",
+        ];
+        let bounds = |flags: &[&str]| {
+            let cli = crate::cli::Cli::try_parse_from(base.iter().chain(flags)).unwrap();
+            RelayerConfig::from_cli(&cli).unwrap().unwrap().bounds
+        };
+        assert_eq!(bounds(&[]), DEFAULTS);
+        let custom = Bounds {
+            gas: 336_000,
+            priority_fee: GWEI,
+            cost: 336_000 * 11 * GWEI,
+        };
+        assert_eq!(
+            bounds(&[
+                "--rails-relayer-max-gas=336000",
+                "--rails-relayer-max-priority-fee=1000000000",
+                "--rails-relayer-max-cost=3696000000000000",
+            ]),
+            custom
+        );
+        // A node without a relayer starts without any of the flags.
+        let cli = crate::cli::Cli::try_parse_from(["node-subtensor"]).unwrap();
+        assert!(RelayerConfig::from_cli(&cli).unwrap().is_none());
+
+        on_a_runtime(async {
+            // Exactly the ordinary delivery passes; each bound one lower refuses it.
+            for (bounds, sends) in [
+                (custom, 1),
+                (
+                    Bounds {
+                        gas: custom.gas - 1,
+                        ..custom
+                    },
+                    0,
+                ),
+                (
+                    Bounds {
+                        priority_fee: custom.priority_fee - 1,
+                        ..custom
+                    },
+                    0,
+                ),
+                (
+                    Bounds {
+                        cost: custom.cost - 1,
+                        ..custom
+                    },
+                    0,
+                ),
+            ] {
+                let mut bench = Bench::new(Chain::default(), bounds).await;
+                assert_eq!(bench.relay(&relayable(1)).await, Ok(()));
+                assert_eq!(bench.sent().len(), sends, "{bounds:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn an_answer_that_is_too_large_is_an_error() {
+        on_a_runtime(async {
+            let bench = Bench::new(Chain::default(), DEFAULTS).await;
+            let error = bench.spoke.call("huge", json!([])).await.unwrap_err();
+            assert!(error.contains("larger than"), "{error}");
+        });
+    }
 
     fn relayable(byte: u8) -> Relayable {
         Relayable {

@@ -109,7 +109,7 @@ dollar stays in the vault.
 
 | Part | Code | Role |
 | --- | --- | --- |
-| Relayer | `node/src/rails_relayer.rs`, flags `--rails-relayer <BRIDGE> --rails-relayer-rpc <URL> --rails-relayer-mailbox <ADDR>` | A part of the node, off by default. At each finalized block it reads `RailsApi.relayable`, checks `Mailbox.delivered`, estimates `process`, then signs with its own `rrly` key and sends. A second relayer backs off for 60 s after another one delivers. It decides nothing: a message is valid only with the signatures. |
+| Relayer | `node/src/rails_relayer.rs`, flags `--rails-relayer <BRIDGE> --rails-relayer-rpc <URL> --rails-relayer-mailbox <ADDR>` | A part of the node, off by default. At each finalized block it reads `RailsApi.relayable`, checks `Mailbox.delivered`, estimates `process`, checks the gas and the fees against the operator's bounds, then signs with its own `rrly` key and sends. A second relayer backs off for 60 s after another one delivers. It decides nothing: a message is valid only with the signatures. |
 | Swap page | `website/apps/bittensor-website`, route `/swap` | Reads the hub through its RPC and the spoke through the wallet. |
 | btcli and SDK | `sdk/python` (`bridge`, `pool` commands), manifest `BT_RAILS_MANIFEST` | The same paths as the page, from a terminal. |
 | Price feed (test only) | the test bench's operator scripts, outside this repository | Feed the root TAO/USD oracle on a test hub, where `//Alice` is the oracle. |
@@ -292,7 +292,7 @@ new bridge, and the old one is retired with `Tusd.set_bridge_enabled(false)`.
 | Role | Where | Settings |
 | --- | --- | --- |
 | Bridge validator | every Bittensor validator node in the set | `brdg` key in keystore; `--offchain-worker always`; spoke RPC in offchain storage under `rails/rpc/<chain id>` |
-| Relayer | at least one node per bridge, a second for reliability | `--rails-relayer`, `--rails-relayer-rpc`, `--rails-relayer-mailbox`; funded `rrly` address |
+| Relayer | at least one node per bridge, a second for reliability | `--rails-relayer`, `--rails-relayer-rpc`, `--rails-relayer-mailbox`; optional bounds of one delivery: `--rails-relayer-max-gas`, `--rails-relayer-max-priority-fee`, `--rails-relayer-max-cost`; funded `rrly` address |
 | Spoke contracts | each chain | `contracts/evm/script/DeploySpoke.s.sol`, env: `MAILBOX`, `HUB_DOMAIN`, `HUB`, `HOOK` (the third value of `RailsApi.hub_identity`), `VALIDATORS`, `THRESHOLD`, `EPOCH`, `OWNER`, `GUARDIAN`, stablecoins, `PSM`, `AML_ORACLES`, ceilings |
 | Hub configuration | root | `Tusd.set_bridge`, `add_bridge_authority`, `set_bridge_threshold`, `set_chain_confirmations`, `set_bridge_mailbox`, `set_bridge_limits`, `set_alpha_token_code`, `set_basket_token_code`, `set_tao_cap`, `set_market_rules`, `set_basket_rules`, `set_bridge_enabled`, `start`. The sTAO address is registered from the deployment file; `start` sets the default 16 order slots and sends the first order limit. |
 
