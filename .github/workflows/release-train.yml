@@ -460,9 +460,10 @@ jobs:
         run: .github/scripts/check-train-runtime.sh wasm
 
       # Guard: deploy when SPEC > chain; allow downstream promotion only when
-      # this train deploys or devnet already runs this exact wasm (retry).
-      # A superseded train (devnet already on a newer spec or different wasm)
-      # stops here instead of promoting an untested runtime to testnet.
+      # this train deploys or devnet already finalized this exact wasm (retry).
+      # Confirmed supersession (finalized newer spec or different wasm, exit 3)
+      # stops cleanly; inconclusive RPC/finality checks fail so maintainers can
+      # retry with "Re-run failed jobs".
       - name: Check whether an upgrade is needed
         id: guard
         env:
@@ -472,21 +473,27 @@ jobs:
           if [ "$SPEC" -gt "$chain" ]; then
             echo "should_deploy=true" >> "$GITHUB_OUTPUT"
             echo "promoted=true" >> "$GITHUB_OUTPUT"
-          elif [ "$SPEC" -eq "$chain" ] \
-              && WAIT_SECONDS=30 .github/scripts/await-chain-runtime.sh \
-                https://dev.chain.opentensor.ai "$SPEC" wasm/subtensor.wasm; then
-            echo "devnet already runs spec $SPEC with this exact wasm; skipping deploy."
-            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
-            echo "promoted=true" >> "$GITHUB_OUTPUT"
-            # An upgrade that went live after the first attempt gave up still has
-            # to move the mirror branch.
-            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
-              echo "move_mirror=true" >> "$GITHUB_OUTPUT"
-            fi
           else
-            echo "devnet already on $chain (newer or different wasm than spec $SPEC); stopping this superseded train."
-            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
-            echo "promoted=false" >> "$GITHUB_OUTPUT"
+            status=0
+            WAIT_SECONDS=30 .github/scripts/await-chain-runtime.sh \
+              https://dev.chain.opentensor.ai "$SPEC" wasm/subtensor.wasm || status=$?
+            if [ "$status" -eq 0 ]; then
+              echo "devnet already runs spec $SPEC with this exact wasm; skipping deploy."
+              echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+              echo "promoted=true" >> "$GITHUB_OUTPUT"
+              # An upgrade that went live after the first attempt gave up still has
+              # to move the mirror branch.
+              if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+                echo "move_mirror=true" >> "$GITHUB_OUTPUT"
+              fi
+            elif [ "$status" -eq 3 ]; then
+              echo "devnet already finalized a newer or different runtime than spec $SPEC; stopping this superseded train."
+              echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+              echo "promoted=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::devnet reports spec $chain but finalized runtime verification was inconclusive (exit $status); re-run failed jobs once finalized."
+              exit "$status"
+            fi
           fi
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -601,21 +608,27 @@ jobs:
           if [ "$SPEC" -gt "$chain" ]; then
             echo "should_deploy=true" >> "$GITHUB_OUTPUT"
             echo "promoted=true" >> "$GITHUB_OUTPUT"
-          elif [ "$SPEC" -eq "$chain" ] \
-              && WAIT_SECONDS=30 .github/scripts/await-chain-runtime.sh \
-                https://test.finney.opentensor.ai "$SPEC" wasm/subtensor.wasm; then
-            echo "testnet already runs spec $SPEC with this exact wasm; skipping deploy."
-            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
-            echo "promoted=true" >> "$GITHUB_OUTPUT"
-            # An upgrade that went live after the first attempt gave up still has
-            # to move the mirror branch.
-            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
-              echo "move_mirror=true" >> "$GITHUB_OUTPUT"
-            fi
           else
-            echo "testnet already on $chain (newer or different wasm than spec $SPEC); stopping this superseded train."
-            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
-            echo "promoted=false" >> "$GITHUB_OUTPUT"
+            status=0
+            WAIT_SECONDS=30 .github/scripts/await-chain-runtime.sh \
+              https://test.finney.opentensor.ai "$SPEC" wasm/subtensor.wasm || status=$?
+            if [ "$status" -eq 0 ]; then
+              echo "testnet already runs spec $SPEC with this exact wasm; skipping deploy."
+              echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+              echo "promoted=true" >> "$GITHUB_OUTPUT"
+              # An upgrade that went live after the first attempt gave up still has
+              # to move the mirror branch.
+              if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+                echo "move_mirror=true" >> "$GITHUB_OUTPUT"
+              fi
+            elif [ "$status" -eq 3 ]; then
+              echo "testnet already finalized a newer or different runtime than spec $SPEC; stopping this superseded train."
+              echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+              echo "promoted=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::testnet reports spec $chain but finalized runtime verification was inconclusive (exit $status); re-run failed jobs once finalized."
+              exit "$status"
+            fi
           fi
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4

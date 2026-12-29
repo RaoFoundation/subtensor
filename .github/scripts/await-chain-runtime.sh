@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Succeeds as soon as the chain's latest finalized block holds exactly this
-# runtime: the spec_version and the hash of the wasm. Fails after WAIT_SECONDS.
+# Succeeds (exit 0) as soon as the chain's latest finalized block holds exactly
+# this runtime: the spec_version and the hash of the wasm.
+# Exits 3 immediately if the finalized block already moved to a newer
+# spec_version or a different wasm at this spec_version (irreversible).
+# Exits 1 after WAIT_SECONDS (or BEST_DEADLINE_SECONDS) on finality lag or RPC errors.
 #
 # Usage: await-chain-runtime.sh <https-rpc-url> <spec_version> <wasm-file>
 
@@ -54,9 +57,16 @@ if [ -n "$best_deadline_seconds" ]; then
 fi
 runtime=
 while :; do
-  if runtime=$(finalized_runtime) && [ "$runtime" = "$expected" ]; then
-    echo "$url finalized spec $spec with this wasm."
-    exit 0
+  if runtime=$(finalized_runtime); then
+    if [ "$runtime" = "$expected" ]; then
+      echo "$url finalized spec $spec with this wasm."
+      exit 0
+    fi
+    read -r found_spec _ <<<"$runtime"
+    if [ "$found_spec" -ge "$spec" ]; then
+      echo "$url already finalized '$runtime' (expected '$expected')." >&2
+      exit 3
+    fi
   fi
   now=$(date +%s)
   if [ -n "$best_deadline" ] && [ "$now" -ge "$best_deadline" ]; then

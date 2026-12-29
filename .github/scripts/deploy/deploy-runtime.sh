@@ -35,8 +35,9 @@ for ((attempt = 1; attempt <= attempts; attempt++)); do
   if [ "$attempt" -lt "$attempts" ]; then
     best_deadline=(BEST_DEADLINE_SECONDS="${RETRY_BEST_WAIT_SECONDS:-60}")
   fi
-  if env -u DEPLOY_SEED "${best_deadline[@]}" ../await-chain-runtime.sh "$https" "$spec" "$wasm"; then
-    exit 0
-  fi
+  wait_status=0
+  env -u DEPLOY_SEED "${best_deadline[@]}" ../await-chain-runtime.sh "$https" "$spec" "$wasm" || wait_status=$?
+  [ "$wait_status" -eq 0 ] && exit 0
+  [ "$wait_status" -eq 3 ] && exit 3
 done
 exit 1
