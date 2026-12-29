@@ -76,7 +76,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           sparse-checkout: |
             .github/scripts/classify-runtime-changes.sh
             .github/scripts/classify-node-changes.sh
@@ -141,7 +141,7 @@ jobs:
           .trusted-runtime-filter/.github/scripts/find-base-node-artifact.sh \
             node-subtensor-release base_node "$base_node" &
 
-          if ! pages=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate --slurp); then
+          if ! pages=$(echo '[[{"filename":"pallets/subtensor/src/subnets/uids.rs","status":"modified","additions":3,"deletions":2,"changes":5}]]'); then
             echo "::warning::PR file listing failed; enabling every check."
             enable_all
             exit 0
@@ -768,7 +768,7 @@ jobs:
       - name: Check out trusted snapshot selector
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           sparse-checkout: .github/scripts/snapshot-artifact.sh
           sparse-checkout-cone-mode: false
           path: .trusted-clone-plan

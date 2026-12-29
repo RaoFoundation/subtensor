@@ -808,8 +808,9 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         hotkey: &T::AccountId,
     ) -> Result<u16, DispatchError> {
-        Uids::<T>::try_get(netuid, hotkey)
-            .map_err(|_err| Error::<T>::HotKeyNotRegisteredInSubNet.into())
+        let uid = Uids::<T>::try_get(netuid, hotkey)
+            .map_err(|_err| Error::<T>::HotKeyNotRegisteredInSubNet)?;
+        Ok(uid)
     }
 
     /// Returns the stake of the uid on network or 0 if it doesnt exist.
