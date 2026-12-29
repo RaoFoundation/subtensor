@@ -36,6 +36,9 @@ concurrency:
 env:
   # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
   CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
+  # Required by download-artifact.sh and download-run-artifact.sh to validate
+  # host artifact cache metadata across every artifact consumer in this run.
+  GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
   WS_ENDPOINT: ws://127.0.0.1:9944
   MAINNET_RPC: https://entrypoint-finney.opentensor.ai
   TRY_RUNTIME_VERSION: "0.10.1"
@@ -673,8 +676,9 @@ jobs:
 
   sdk-protected-e2e:
     name: SDK protected-account E2E
-    # Starts with the wheel and waits for the node after its own set-up.
-    needs: [changes, bittensor-core-wheel]
+    # Not queued behind the wheel or node build: fetches the base node, wheel,
+    # SDK dependencies, and release artifact in parallel before running tests.
+    needs: changes
     if: >-
       (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
@@ -682,7 +686,7 @@ jobs:
     timeout-minutes: 105
     permissions:
       contents: read
-      # Waiting for the node reads this run's jobs and artifacts.
+      # Waiting for the wheel and node reads this run's jobs and artifacts.
       actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -696,16 +700,22 @@ jobs:
           BASE_NODE: ${{ needs.changes.outputs.base_node }}
         run: .github/scripts/fetch-base-node.sh node-subtensor-release "$BASE_NODE" "$RUNNER_TEMP/base-node"
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: bittensor-core-wheel
-          path: ${{ runner.temp }}/bittensor-core-wheel
+      - name: Install uv
+        run: .github/scripts/install-tool.sh uv
+
       # test_protected_cli.sh runs pytest with `uv run --no-sync`.
-      - name: Install uv and SDK dependencies
+      - name: Fetch wheel and sync SDK dependencies
+        id: setup-sdk
+        background: true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          .github/scripts/install-tool.sh uv
-          PATH="$HOME/.local/bin:$PATH" .github/scripts/sync-sdk-with-core-wheel.sh \
+          set -euo pipefail
+          .github/scripts/fetch-run-artifact.sh bittensor-core-wheel \
+            "bittensor-core wheel / build bittensor-core wheel" "$RUNNER_TEMP/bittensor-core-wheel"
+          .github/scripts/sync-sdk-with-core-wheel.sh \
             "$RUNNER_TEMP/bittensor-core-wheel" --python 3.14
+
       - name: Fetch release node + runtime wasm
         env:
           GH_TOKEN: ${{ github.token }}
@@ -713,8 +723,8 @@ jobs:
           .github/scripts/fetch-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
             "build release node" target/release
 
-      - name: Wait for base commit's release node
-        wait: [fetch-base-node]
+      - name: Wait for base commit's release node and SDK setup
+        wait: [fetch-base-node, setup-sdk]
 
       # The build sends a node only when the base commit's cannot run its wasm.
       - name: Put node in place
