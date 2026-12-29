@@ -250,6 +250,17 @@ if [ $BUILD_ONLY -eq 0 ]; then
   trap shutdown_nodes EXIT
   trap handle_signal INT TERM
 
+  # Pass node one as an explicit loopback bootnode for peers two..four so local
+  # validators connect immediately instead of waiting on litep2p's 30s mDNS timer.
+  one_key_file="$(find /tmp/one/chains -maxdepth 3 -path '*/network/secret_ed25519' -print -quit 2>/dev/null || true)"
+  bootnode_args=()
+  if [ -n "$one_key_file" ]; then
+    one_peer_id="$("$NODE_BINARY" key inspect-node-key --file "$one_key_file" 2>/dev/null || true)"
+    if [ -n "$one_peer_id" ]; then
+      bootnode_args=(--bootnodes "/ip4/127.0.0.1/tcp/30334/p2p/$one_peer_id")
+    fi
+  fi
+
   i=0
   for entry in one:One two:Two three:Three four:Four; do
     dir="${entry%%:*}"
@@ -259,10 +270,15 @@ if [ $BUILD_ONLY -eq 0 ]; then
     else
       identity_args=(--name "$name")
     fi
+    peer_args=()
+    if [ "$i" -gt 0 ] && [ "${#bootnode_args[@]}" -gt 0 ]; then
+      peer_args=("${bootnode_args[@]}")
+    fi
 
     "$NODE_BINARY" \
       --base-path "/tmp/$dir" \
       "${identity_args[@]}" \
+      "${peer_args[@]}" \
       --port $((30334 + i)) \
       --rpc-port $((9944 + i)) \
       "${common_args[@]}" 2>&1 &
