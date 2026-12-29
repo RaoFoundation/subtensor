@@ -860,6 +860,23 @@ jobs:
           BASE_NODE: ${{ needs.changes.outputs.base_node }}
         run: .github/scripts/fetch-base-node.sh node-subtensor-release "$BASE_NODE" "$RUNNER_TEMP/base-node"
 
+      - name: Install clone test dependencies
+        id: install-clone-deps
+        background: true
+        working-directory: clones/js-tests
+        run: npm ci
+
+      # Downloaded into a staging directory so an already-booted base node at
+      # target/release/node-subtensor is never overwritten while running.
+      - name: Fetch release node + runtime wasm
+        id: fetch-release-node
+        background: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/fetch-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
+            "build release node" "$RUNNER_TEMP/release-bundle"
+
       # The trusted base selector pins provenance and the immutable artifact
       # ID. Read integrity metadata for that exact ID here so rollout remains
       # compatible with base revisions that predate digest/size outputs.
@@ -917,37 +934,51 @@ jobs:
           echo "KEEP_CLONE_DATA=1" >> "$GITHUB_ENV"
           echo "CLONE_CHECKPOINT=$checkpoint" >> "$GITHUB_ENV"
 
-      - name: Install clone test dependencies
-        working-directory: clones/js-tests
-        run: npm ci
-
-      # Only the emission/combined phases run the SDK drift check.
-      - name: Fetch bittensor-core wheel
-        if: >-
-          (matrix.phase == 'emission' || matrix.phase == 'combined') &&
-          (github.event_name != 'pull_request' || needs.changes.outputs.sdk_drift == 'true')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          .github/scripts/fetch-run-artifact.sh bittensor-core-wheel \
-            "bittensor-core wheel / build bittensor-core wheel" "$RUNNER_TEMP/bittensor-core-wheel"
-
-      - name: Fetch release node + runtime wasm
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          .github/scripts/fetch-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
-            "build release node" target/release
-
       - name: Wait for base commit's release node
         wait: [fetch-base-node]
 
-      # The build sends a node only when the base commit's cannot run its wasm.
-      - name: Put node in place
+      # When reusing the base commit's node with a snapshot, boot it and advance
+      # 20 blocks while build-node-release compiles the new runtime wasm. If
+      # build-node-release falls back to a newly built node, the next step stops
+      # this one and restores the clean snapshot before running the suite.
+      - name: Pre-boot base node while wasm builds
+        if: needs.clone-plan.outputs.use_snapshot == 'true' && needs.changes.outputs.base_node != ''
         run: |
-          [[ -s target/release/node-subtensor ]] ||
-            install -D "$RUNNER_TEMP/base-node/node-subtensor" target/release/node-subtensor
+          set -euo pipefail
+          install -D "$RUNNER_TEMP/base-node/node-subtensor" target/release/node-subtensor
           chmod +x target/release/node-subtensor
+          ./clones/scripts/start-local-clone-and-wait.sh accelerated
+
+      - name: Wait for release artifact and clone test dependencies
+        wait: [fetch-release-node, install-clone-deps]
+
+      # The build sends a node only when the node changed or the base commit's
+      # node cannot run the new wasm. Never run the upgrade on a pre-booted base
+      # node when a new node binary was produced.
+      - name: Put node and runtime wasm in place
+        env:
+          PREBOOTED: ${{ needs.clone-plan.outputs.use_snapshot == 'true' && needs.changes.outputs.base_node != '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p target/release/wbuild/node-subtensor-runtime
+          cp -f "$RUNNER_TEMP/release-bundle/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm" \
+            target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
+          if [[ -s "$RUNNER_TEMP/release-bundle/node-subtensor" ]]; then
+            if [[ "$PREBOOTED" == true ]]; then
+              echo "Release build produced a new node; stopping pre-booted base node and restoring clean snapshot."
+              ./clones/scripts/stop-local-clone.sh
+              ./clones/scripts/local-clone-checkpoint.sh restore "$CLONE_CHECKPOINT"
+            fi
+            install -D "$RUNNER_TEMP/release-bundle/node-subtensor" target/release/node-subtensor
+            chmod +x target/release/node-subtensor
+            echo "CLONE_ALREADY_STARTED=0" >> "$GITHUB_ENV"
+          elif [[ "$PREBOOTED" == true ]]; then
+            echo "CLONE_ALREADY_STARTED=1" >> "$GITHUB_ENV"
+          else
+            install -D "$RUNNER_TEMP/base-node/node-subtensor" target/release/node-subtensor
+            chmod +x target/release/node-subtensor
+            echo "CLONE_ALREADY_STARTED=0" >> "$GITHUB_ENV"
+          fi
 
       - name: Create mainnet clone
         if: needs.clone-plan.outputs.use_snapshot != 'true'
@@ -977,6 +1008,8 @@ jobs:
           # which independent phase runs and whether SDK drift is relevant.
           RUN_SDK_DRIFT: ${{ github.event_name != 'pull_request' || needs.changes.outputs.sdk_drift == 'true' }}
           BITTENSOR_CORE_WHEEL_DIR: ${{ runner.temp }}/bittensor-core-wheel
+          FETCH_BITTENSOR_CORE_WHEEL: "true"
+          GH_TOKEN: ${{ github.token }}
         run: ./clones/scripts/run-clone-regression-phase.sh "${{ matrix.phase }}"
 
       - name: Dump clone node and harness logs
@@ -989,6 +1022,10 @@ jobs:
             echo "===== $f ====="
             cat "$f"
           done
+
+      - name: Stop pre-booted clone node
+        if: always()
+        run: ./clones/scripts/stop-local-clone.sh || true
 
   # Branch protection requires a check named exactly "Sudo-upgrade mainnet
   # clone and test"; this fan-in preserves the required-check name. It passes

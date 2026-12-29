@@ -16,6 +16,7 @@ Modes:
   accelerated   Seal every 250ms and require 20 blocks of advancement
   manual        Use manual sealing and require RPC health only
   node-default  Preserve the node's default sealing and require RPC health only
+  verify        Confirm an already-started clone node answers RPC health
 EOF
   exit 2
 }
@@ -24,19 +25,24 @@ EOF
 mode="$1"
 
 cd "$REPO_ROOT"
+node_pid=""
 case "$mode" in
   accelerated)
-    nohup ./clones/scripts/start-local-clone.sh --sealing 250 > "$log_file" 2>&1 &
+    nohup ./clones/scripts/start-local-clone.sh --sealing 250 </dev/null > "$log_file" 2>&1 &
+    node_pid=$!
     ;;
   manual)
-    nohup ./clones/scripts/start-local-clone.sh --sealing manual > "$log_file" 2>&1 &
+    nohup ./clones/scripts/start-local-clone.sh --sealing manual </dev/null > "$log_file" 2>&1 &
+    node_pid=$!
     ;;
   node-default)
-    nohup ./clones/scripts/start-local-clone.sh > "$log_file" 2>&1 &
+    nohup ./clones/scripts/start-local-clone.sh </dev/null > "$log_file" 2>&1 &
+    node_pid=$!
+    ;;
+  verify)
     ;;
   *) usage ;;
 esac
-node_pid=$!
 
 cleanup_on_failure() {
   local status=$?
@@ -53,6 +59,21 @@ rpc() {
     -d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":[]}" \
     http://127.0.0.1:9944
 }
+
+if [[ "$mode" == verify ]]; then
+  ready=false
+  for ((attempt = 1; attempt <= 5; attempt++)); do
+    if rpc system_health > /dev/null 2>&1; then
+      ready=true
+      break
+    fi
+    sleep 0.2
+  done
+  [[ "$ready" == true ]] || exit 1
+  echo "Pre-booted clone node is healthy."
+  trap - EXIT
+  exit 0
+fi
 
 ready=false
 for ((attempt = 1; attempt <= ready_attempts; attempt++)); do
