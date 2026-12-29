@@ -7,7 +7,7 @@ import layout from '../v495-upgrade/page.module.css';
 
 export const metadata: Metadata = {
   title:
-    'V499 — Canonical Rails: tUSD, the TAO/tUSD Pool, Validator Baskets and the Bridge to Base',
+    'V604 — Canonical Rails: tUSD, the TAO/tUSD Pool, Validator Baskets and the Bridge to Base',
   description:
     'Pay USDC from a wallet on Base and get canonical TAO, a subnet token, a validator basket ' +
     'or service credits. Every token is backed on Bittensor. Everything ships switched off.',
@@ -21,7 +21,7 @@ export default function Page() {
         <section className={styles.title_section}>
           <h1 className={styles.paper_title}>Canonical Rails</h1>
           <p className={styles.subtitle} style={{fontSize: '10px'}}>
-            Runtime spec 499 · Python SDK 11.3.9 · tUSD · the TAO/tUSD pool · index hotkeys ·
+            Runtime spec 604 · Python SDK 11.3.19 · tUSD · the TAO/tUSD pool · index hotkeys ·
             validator baskets · the bridge to Base
           </p>
         </section>
@@ -110,8 +110,8 @@ export default function Page() {
               relay the answers to Base: <code>--rails-relayer</code>, off by default.
             </li>
             <li>
-              <strong>btcli</strong>, in Python SDK <strong>11.3.9</strong> (with{' '}
-              <code>bittensor-core</code> <strong>0.1.16</strong>). <code>btcli bridge</code> has{' '}
+              <strong>btcli</strong>, in Python SDK <strong>11.3.19</strong> (with{' '}
+              <code>bittensor-core</code> <strong>0.1.26</strong>). <code>btcli bridge</code> has{' '}
               <code>deposit</code>, <code>sell</code>, <code>status</code>, <code>exit</code>,{' '}
               <code>claim</code>, <code>flush</code>, <code>transfer</code>, <code>balance</code>,{' '}
               <code>tokens</code>, <code>baskets</code>, <code>limits</code> and <code>list</code>.{' '}

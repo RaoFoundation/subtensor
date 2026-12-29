@@ -9404,6 +9404,7 @@ name = "node-subtensor"
 version = "4.0.0-dev"
 dependencies = [
  "async-trait",
+ "blake2 0.10.6",
  "clap",
  "fc-api",
  "fc-aura",
@@ -9443,9 +9444,11 @@ dependencies = [
  "pallet-transaction-payment",
  "pallet-transaction-payment-rpc",
  "pallet-transaction-payment-rpc-runtime-api",
+ "parity-db",
  "parity-scale-codec",
  "polkadot-sdk",
  "reqwest",
+ "rocksdb",
  "sc-basic-authorship",
  "sc-chain-spec",
  "sc-chain-spec-derive",

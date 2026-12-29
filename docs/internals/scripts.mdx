@@ -19,6 +19,7 @@ Do not remove or rename these without updating their consumers.
 | `benchmark_action.sh` | `run-benchmarks.yml` — validates benchmark weights on PRs |
 | `benchmark_all.sh` | Manual companion to the above; regenerates `weights.rs` for all pallets using `.maintain/frame-weight-template.hbs` (see [Benchmarks and weights](/docs/internals/benchmarks-and-weights)) |
 | `discover_pallets.sh` | Helper sourced by both benchmark scripts |
+| `weights.py` | `weights.yml` — compares the weights of a pull request with its base |
 | `build_all_chainspecs.sh` | `update-chainspec.yml` — rebuilds `chainspecs/*.json` while preserving each file's genesis. The genesis wasm is not reproducible across build architectures, so the committed chainspec files are the canonical genesis source. Never delete them. |
 | `docker_entrypoint.sh` | `Dockerfile` entrypoint for both image targets |
 | `fix_rust.sh` | PR template, AI-review tooling, and agent skills; runs fmt + clippy fix + zepter |

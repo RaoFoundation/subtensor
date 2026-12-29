@@ -1,13 +1,13 @@
 {
   "kind": "runtime",
   "spec_version": 603,
-  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/canonical-rails/page.tsx",
-  "public_path": "/releases/canonical-rails",
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v603-upgrade/page.tsx",
+  "public_path": "/releases/v603-upgrade",
   "audiences": [
-    "stablecoin holders on Base and Ethereum",
-    "stakers",
+    "subnet owners",
     "validators",
-    "wallets and indexers"
+    "wallets and indexers",
+    "SDK developers"
   ],
-  "summary": "Runtime 603 adds the canonical bridge between Bittensor and EVM chains. tUSD is a native dollar minted one for one against the stablecoins (USDC, USDS) that a bridge's vault holds; a Liquidity Book pool is the only tUSD/TAO market. The rails pallet settles orders that the bridge validators attest from a spoke's portal, routes them through tUSD, the pool and staking, and pays canonical TAO, subnet alpha tokens, tokens of root-validator baskets, service credits, tUSD or TAO, or refunds the payer in full. The hub's answers are Hyperlane messages that the validators sign after GRANDPA finality and that relayers deliver; a node can relay with --rails-relayer. Root sets the bridges, validators and dollar limits per chain; a guardian can pause. The bridge ships disabled."
+  "summary": "Release 603 advances the runtime from spec 602 to spec 603 (keeping transaction version 3). It restores credited flow when a short is closed or defaulted: pending covers no longer subtract from reported U or R (while still counting toward the short open-interest cap), and FlowCoverCapBps credit is clamped to at most 100% of the remaining opening debit for both short covers and cash-borrow repayments. It closes the circular gamma loophole: emission-funded gamma sales debit FlowNet via flow_borrow_out without retiring U.withheld, so two subnets cannot mint credited flow by spending emissions on each other's gamma against pending inflows. It also adds a sudo-settable pool-depth emission ramp hyperparameter FlowPriceLiquidityK (u64 in rao TAO, default 0 = dormant, settable by root via AdminUtils.sudo_set_flow_price_liquidity_k at call_index 164) that scales Stage-1 effective price by SubnetTAO / (SubnetTAO + K) alongside FlowPriceMaturityLambda while preserving flash-buy resistance. No storage migration; existing pending covers raise each subnet's credited flow at upgrade. FlowGateEnabled and FlowPriceLiquidityK remain off until governance enables them. Fixes https://github.com/RaoFoundation/subtensor/issues/3564."
 }
