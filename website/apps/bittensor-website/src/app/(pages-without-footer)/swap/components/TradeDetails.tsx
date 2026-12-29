@@ -3,6 +3,7 @@
 import clsx from 'clsx';
 import {DEFAULT_SLIPPAGE_BPS} from '../config';
 import styles from '../page.module.css';
+import {bridgeFee} from '../rails/orders';
 import {formatUnits9, lessBps} from '../rails/units';
 import {rateOf, type Trade} from '../trade';
 import {Chevron} from './icons';
@@ -75,7 +76,7 @@ export function TradeDetails({
             </div>
             <div className={styles.detail}>
               <dt>Bridge fee</dt>
-              <dd>None</dd>
+              <dd>{bridgeFee(trade.source, trade.target, trade.amountHub, amountOut)}</dd>
             </div>
           </dl>
           <p className={styles.line}>

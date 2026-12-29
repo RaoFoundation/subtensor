@@ -18,6 +18,8 @@ export type ReviewData = {
   /** Short label for the destination kind, e.g. "Bittensor account" or "Your wallet". */
   recipientKind: string;
   route: string;
+  /** What the hub keeps of the order. `receiveAbout` is net of it. */
+  bridgeFee: string;
   contracts: {portal: string; vault: string};
 };
 
@@ -29,6 +31,7 @@ export function buildReview(args: {
   receiveUnit: string;
   receiveDigits: number;
   route: string;
+  bridgeFee: string;
   recipient: string;
   recipientKind: string;
   quoteAgeSeconds: number;
@@ -42,12 +45,13 @@ export function buildReview(args: {
     receiveMin: `${receiveMin} ${args.receiveUnit}`,
     rate: `1 ${args.payUnit} → ~${receiveAbout} ${args.receiveUnit} (for this size)`,
     priceImpact: null,
-    gasEstimate: 'About $0.01–$0.05 of ETH on Base (you pay; bridge fee is zero)',
+    gasEstimate: 'About $0.01–$0.05 of ETH on Base (you pay)',
     eta: `About ${Math.round(TYPICAL_ETA_SECONDS.min / 60)}–${Math.round(TYPICAL_ETA_SECONDS.max / 60)} minutes through ${args.config.signers.threshold}-of-${args.config.signers.count} signers`,
     quoteAgeSeconds: args.quoteAgeSeconds,
     recipient: args.recipient,
     recipientKind: args.recipientKind,
     route: args.route,
+    bridgeFee: args.bridgeFee,
     contracts: {
       portal: args.config.contracts?.portal ?? '—',
       vault: args.config.contracts?.vault ?? '—',
@@ -105,7 +109,7 @@ export function ReviewScreen({
         </p>
         <p className={styles.row}>
           <span className={styles.label}>Bridge fee</span>
-          <span className={styles.value}>None</span>
+          <span className={styles.value}>{review.bridgeFee}</span>
         </p>
         <p className={styles.row}>
           <span className={styles.label}>Route</span>

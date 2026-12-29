@@ -412,7 +412,8 @@ export function createMockBackend(
         case 'credits':
           return usd; // 1 credit ≈ $1
         case 'tusd':
-          return usd;
+          // Less the hub's fee, 10 basis points by default (`Rails.TusdFee`), rounded up.
+          return usd - (usd * BigInt(10) + BigInt(9_999)) / BigInt(10_000);
         case 'stable':
           return usd;
         default:

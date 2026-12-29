@@ -273,7 +273,8 @@ export function LiveConnectBar({config}: {config: RailsConfig}) {
           {stablesOf(config)
             .map((coin) => coin.symbol)
             .join(' or ') || 'USDC'}{' '}
-          on {config.spoke.name} plus a little ETH for gas. The bridge fee is zero.
+          on {config.spoke.name} plus a little ETH for gas. The quote shows the bridge fee,
+          if the route has one.
         </p>
       </div>
     );

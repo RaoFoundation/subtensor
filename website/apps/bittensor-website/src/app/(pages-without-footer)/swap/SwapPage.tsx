@@ -48,7 +48,7 @@ import {loadOrders, saveOrder, updateOrder, type StoredOrder} from './rails/hist
 import {useElapsed, useQuote, type QuoteState} from './rails/hooks';
 import type {MockOrderRecord, PipelineStep, StepState} from './rails/mock/store';
 import {scenarioById} from './rails/mock/scenarios';
-import {explainRefusal, type Source, type Target} from './rails/orders';
+import {bridgeFee, explainRefusal, type Source, type Target} from './rails/orders';
 import {
   exactAmount,
   formatAmount,
@@ -1061,6 +1061,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           receiveUnit: trade.receiveUnit,
           receiveDigits: trade.receiveDigits,
           route: trade.route,
+          bridgeFee: bridgeFee(trade.source, trade.target, trade.amountHub, quote.amountOut),
           recipient: reviewedDestination.full,
           recipientKind: reviewedDestination.kind,
           quoteAgeSeconds: quoteAge,
@@ -1792,8 +1793,7 @@ function ModeFields(props: {
             rails.bridgeOut({config.hub.bridge}, Tusd, amount, Stable{'{'} to:{' '}
             {account ? short(account) : '0x…'} {'}'}, minOut)
           </code>{' '}
-          on Bittensor, for example in Polkadot.js.
-
+          on Bittensor, for example in Polkadot.js. The way back has a bridge fee too.
         </p>
       </>
     );
@@ -2236,7 +2236,9 @@ function QuoteBox({
           </p>
           <p className={styles.row}>
             <span className={styles.label}>Bridge fee</span>
-            <span className={styles.value}>None</span>
+            <span className={styles.value}>
+              {bridgeFee(trade.source, trade.target, trade.amountHub, quote.amountOut)}
+            </span>
           </p>
           <p className={styles.row}>
             <span className={styles.label}>Quote</span>

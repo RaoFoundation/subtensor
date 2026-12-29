@@ -59,6 +59,13 @@ export function lessBps(amount: bigint, bps: number): bigint {
   return (amount * (BPS - BigInt(bps))) / BPS;
 }
 
+/** `part` of `whole` as a percentage with at most two decimals, rounded to the nearest. */
+export function percentOf(part: bigint, whole: bigint): string {
+  if (whole === ZERO) return '0%';
+  const hundredths = (part * BPS + whole / BigInt(2)) / whole;
+  return `${formatAmount(hundredths, 2, 2)}%`;
+}
+
 /** The change from `from` to `to` as a signed percentage with two decimals, or `null`. */
 export function percentChange(from: bigint, to: bigint): string | null {
   if (from === ZERO) return null;

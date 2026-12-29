@@ -42,8 +42,10 @@ export default function Page() {
                        +---->  validator basket (TAO staked on root)`}</code>
           </pre>
           <p>
-            The payer needs USDC and the gas of its own transaction on Base. It pays nothing else:
-            the protocol pays to carry each message between the chains, in both directions.
+            The payer needs USDC and the gas of its own transaction on Base. The protocol pays to
+            carry each message between the chains, in both directions. The hub keeps a fee,
+            0.1% by default, only of USDC that becomes tUSD on Bittensor and of tUSD that leaves as
+            USDC. Every quote is net of it.
           </p>
           <p>This release is runtime spec version 499.</p>
         </section>

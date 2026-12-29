@@ -94,7 +94,7 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
     return {
       title: 'Not enough ETH for gas',
       detail:
-        'You need a little ETH on Base (about a few cents) to pay for your own transaction. The bridge fee is still zero.',
+        'You need a little ETH on Base (about a few cents) to pay for your own transaction.',
       action: {label: 'Dismiss', kind: 'dismiss'},
       code,
     };

@@ -4,6 +4,7 @@
  */
 
 import {AbiCoder, ZeroAddress, zeroPadValue} from 'ethers';
+import {formatUnits9, percentOf, ZERO} from './units';
 
 /** What an order pays with. */
 export type Source =
@@ -25,6 +26,26 @@ export type Target =
   /** tUSD at an account on Bittensor: 32 bytes, hex. */
   | {kind: 'tusd'; account: string}
   | {kind: 'basket'; basket: number; to: string};
+
+/**
+ * The bridge fee of an order, as the page shows it. Of the orders of this page the hub
+ * charges one: the stablecoin for tUSD (`Rails.TusdFee`, which the admin can change). Such
+ * an order is one for one but for the fee, so the fee is what the quote leaves out.
+ *
+ * @param amount What is paid, in the hub's 9 decimals.
+ * @param amountOut What the hub would deliver now, in the same decimals.
+ */
+export function bridgeFee(
+  source: Source,
+  target: Target,
+  amount: bigint,
+  amountOut: bigint,
+): string {
+  if (source.kind !== 'stable' || target.kind !== 'tusd') return 'None';
+  const fee = amount > amountOut ? amount - amountOut : ZERO;
+  if (fee === ZERO) return 'None';
+  return `${formatUnits9(fee, 6)} tUSD (${percentOf(fee, amount)})`;
+}
 
 /** The `Wire.Destination` struct of the contracts. */
 export type Destination = {kind: number; netuid: number; recipient: string; beneficiary: string};
