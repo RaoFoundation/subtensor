@@ -48,6 +48,7 @@ jobs:
         with:
           sparse-checkout: runtime/src/lib.rs
           sparse-checkout-cone-mode: false
+          path: .proposed-runtime
           persist-credentials: false
 
       - name: Compare against mainnet
@@ -103,7 +104,7 @@ jobs:
             fi
           fi
 
-          state=$(.trusted-spec-check/.github/scripts/release-tests-on-main.sh pending < runtime/src/lib.rs)
+          state=$(.trusted-spec-check/.github/scripts/release-tests-on-main.sh pending < .proposed-runtime/runtime/src/lib.rs)
           echo "$state"
           spec=$(sed -n 's/^spec_version=//p' <<<"$state")
           mainnet=$(sed -n 's/^mainnet=//p' <<<"$state")
