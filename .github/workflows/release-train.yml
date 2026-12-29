@@ -47,10 +47,12 @@ name: Release Train
 #   - human gates live in environment settings, not in this file: `devnet`
 #     has no required reviewers (automatic), `testnet`/`mainnet` gates are
 #     whatever reviewers are configured on those environments
-#   - devnet deploys queue (no cancel) so back-to-back pushes never race on
-#     devnet or its mirror branch; stale trains no-op at each deploy guard.
-#     Manual-approval stages and enactment waiters do not hold a workflow-wide
-#     lock, so an old unapproved job never blocks a newer release.
+#   - devnet and testnet deploys each have their own queue (no cancel) so
+#     concurrent deploys cannot contend on the signing nonce or move a mirror
+#     branch backwards; superseded trains stop before downstream promotion.
+#     Unrelated approval and enactment jobs (`publish-sdk-rc`, PyPI/docs
+#     enactment waiters) do not hold a workflow-wide lock, so an old waiting
+#     publication never blocks a newer release.
 #
 # One mainnet approval. GitHub asks for a new approval for every job that
 # reaches a protected environment after the click, so everything that needs
@@ -440,6 +442,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      promoted: ${{ steps.guard.outputs.promoted }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -455,8 +459,10 @@ jobs:
           WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
         run: .github/scripts/check-train-runtime.sh wasm
 
-      # Guard: skip (successfully) if the chain already runs >= this spec.
-      # This is what makes queued/stale trains no-op instead of failing.
+      # Guard: deploy when SPEC > chain; allow downstream promotion only when
+      # this train deploys or devnet already runs this exact wasm (retry).
+      # A superseded train (devnet already on a newer spec or different wasm)
+      # stops here instead of promoting an untested runtime to testnet.
       - name: Check whether an upgrade is needed
         id: guard
         env:
@@ -465,16 +471,22 @@ jobs:
           chain=$(.github/scripts/chain-spec-version.sh https://dev.chain.opentensor.ai)
           if [ "$SPEC" -gt "$chain" ]; then
             echo "should_deploy=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "devnet already on $chain; skipping."
+            echo "promoted=true" >> "$GITHUB_OUTPUT"
+          elif [ "$SPEC" -eq "$chain" ] \
+              && WAIT_SECONDS=30 .github/scripts/await-chain-runtime.sh \
+                https://dev.chain.opentensor.ai "$SPEC" wasm/subtensor.wasm; then
+            echo "devnet already runs spec $SPEC with this exact wasm; skipping deploy."
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            echo "promoted=true" >> "$GITHUB_OUTPUT"
             # An upgrade that went live after the first attempt gave up still has
             # to move the mirror branch.
-            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && [ "$SPEC" -eq "$chain" ] \
-                && WAIT_SECONDS=30 .github/scripts/await-chain-runtime.sh \
-                  https://dev.chain.opentensor.ai "$SPEC" wasm/subtensor.wasm; then
+            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
               echo "move_mirror=true" >> "$GITHUB_OUTPUT"
             fi
+          else
+            echo "devnet already on $chain (newer or different wasm than spec $SPEC); stopping this superseded train."
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            echo "promoted=false" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -493,9 +505,10 @@ jobs:
       # Nobody approves this deploy, and pull requests run Shield with 2 s blocks
       # only. The tests normally end before the srtool build. A step and not a
       # job in `needs`, so that after a red test was re-run, "Re-run failed jobs"
-      # continues here without building again.
+      # continues here without building again. Also runs on promoted retries so
+      # nothing reaches testnet without passing main's chain tests.
       - name: Wait for the chain tests on main
-        if: steps.guard.outputs.should_deploy == 'true' && !inputs.skip_chain_tests
+        if: steps.guard.outputs.promoted == 'true' && !inputs.skip_chain_tests
         env:
           GH_TOKEN: ${{ github.token }}
           WAIT_MINUTES: "30"
@@ -534,6 +547,7 @@ jobs:
   check-devnet:
     name: Smoke-check devnet
     needs: [build, deploy-devnet]
+    if: needs.deploy-devnet.outputs.promoted == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -558,7 +572,12 @@ jobs:
     # Gate is configured on the environment: required reviewers = one-click
     # promotion; no reviewers = automatic after devnet checks.
     environment: testnet
+    concurrency:
+      group: release-train-testnet
+      cancel-in-progress: false # serialize testnet deploys + mirror pushes
     timeout-minutes: 30
+    outputs:
+      promoted: ${{ steps.guard.outputs.promoted }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -581,16 +600,22 @@ jobs:
           chain=$(.github/scripts/chain-spec-version.sh https://test.finney.opentensor.ai)
           if [ "$SPEC" -gt "$chain" ]; then
             echo "should_deploy=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "testnet already on $chain; skipping."
+            echo "promoted=true" >> "$GITHUB_OUTPUT"
+          elif [ "$SPEC" -eq "$chain" ] \
+              && WAIT_SECONDS=30 .github/scripts/await-chain-runtime.sh \
+                https://test.finney.opentensor.ai "$SPEC" wasm/subtensor.wasm; then
+            echo "testnet already runs spec $SPEC with this exact wasm; skipping deploy."
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            echo "promoted=true" >> "$GITHUB_OUTPUT"
             # An upgrade that went live after the first attempt gave up still has
             # to move the mirror branch.
-            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && [ "$SPEC" -eq "$chain" ] \
-                && WAIT_SECONDS=30 .github/scripts/await-chain-runtime.sh \
-                  https://test.finney.opentensor.ai "$SPEC" wasm/subtensor.wasm; then
+            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
               echo "move_mirror=true" >> "$GITHUB_OUTPUT"
             fi
+          else
+            echo "testnet already on $chain (newer or different wasm than spec $SPEC); stopping this superseded train."
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            echo "promoted=false" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -633,6 +658,7 @@ jobs:
   check-testnet:
     name: Smoke-check testnet
     needs: [build, deploy-testnet]
+    if: needs.deploy-testnet.outputs.promoted == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -660,9 +686,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          sparse-checkout: |
-            .github
-            runtime/src
       - name: Read spec_version
         id: spec
         run: |
@@ -745,7 +768,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          sparse-checkout: .github
       - name: Require notes for the stable versions behind this rc
         env:
           SDK_VERSION: ${{ needs.stable-python-plan.outputs.sdk }}
@@ -860,11 +882,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          sparse-checkout: |
-            .github
-            runtime/src
-            sdk/python
-            sdk/bittensor-core-py
       - name: Read spec_version
         id: spec
         run: |
@@ -1363,10 +1380,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          sparse-checkout: |
-            .github
-            sdk/python
-            sdk/bittensor-core-py
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
@@ -1716,7 +1729,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          sparse-checkout: .github
       - name: Find Python release notes
         id: facts
         env:
