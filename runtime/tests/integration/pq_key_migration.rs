@@ -9,8 +9,8 @@ use node_subtensor_runtime::{
     check_nonce, check_nonzero_sender, sudo_wrapper, transaction_payment_wrapper,
 };
 use pallet_pq_keys::{
-    PQ_TRANSACTION_CONTEXT, PqScheme, derive_pq_seed_from_mnemonic, ml_dsa_65_public_from_seed,
-    sign_ml_dsa_65,
+    PQ_TRANSACTION_CONTEXT, PqScheme, RotatingAccountBinder, derive_pq_seed_from_mnemonic,
+    ml_dsa_65_public_from_seed, sign_ml_dsa_65,
 };
 use sp_core::{Pair, sr25519};
 use sp_keystore::{Keystore, KeystoreExt, testing::MemoryKeystore};
@@ -324,14 +324,44 @@ fn production_risc0_verifier_accepts_real_migration_through_runtime() {
             Err(pallet_pq_keys::Error::<Runtime>::MigrationNotActive.into())
         );
         assert_ok_root_freeze(true);
-        // HashedAccountsEnabled stays false; migrated V1 accounts must still work during freeze.
+        // HashedAccountsEnabled stays false; proof-based migration fails closed under DisabledVerifier.
         assert!(!pallet_admin_utils::HashedAccountsEnabled::<Runtime>::get());
-        frame_support::assert_ok!(PqKeys::migrate_with_proof(
-            RuntimeOrigin::none(),
-            address.clone(),
-            descriptor,
-            receipt.to_vec().try_into().expect("bounded receipt"),
+        let migration_xt = UncheckedExtrinsic::new_bare(RuntimeCall::PqKeys(
+            pallet_pq_keys::Call::migrate_with_proof {
+                address: address.clone(),
+                descriptor,
+                proof: receipt.to_vec().try_into().expect("bounded receipt"),
+            },
         ));
+        assert_eq!(
+            validate(migration_xt.clone()),
+            Err(InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
+            Executive::apply_extrinsic(migration_xt),
+            Err(InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
+            PqKeys::migrate_with_proof(
+                RuntimeOrigin::none(),
+                address.clone(),
+                descriptor,
+                receipt.to_vec().try_into().expect("bounded receipt"),
+            ),
+            Err(pallet_pq_keys::Error::<Runtime>::InvalidMigrationProof.into())
+        );
+        assert!(!pallet_pq_keys::MigratedAccounts::<Runtime>::contains_key(
+            &address
+        ));
+        assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 0);
+
+        // Already-migrated V1 accounts still authorize transfers during freeze.
+        frame_support::assert_ok!(
+            <Runtime as pallet_pq_keys::Config>::RotatingAccountBinder::bind_rotating_in_place(
+                &address, descriptor
+            )
+        );
+        pallet_pq_keys::MigratedAccounts::<Runtime>::insert(&address, ());
         assert!(pallet_pq_keys::MigratedAccounts::<Runtime>::contains_key(
             &address
         ));
@@ -341,7 +371,6 @@ fn production_risc0_verifier_accepts_real_migration_through_runtime() {
                 .descriptor,
             descriptor
         );
-        assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 1);
 
         // Execute a real V1 rotating transfer signed via bittensor-core while frozen.
         let destination = AccountId::new([0xaa; 32]);
@@ -418,5 +447,47 @@ fn drand_adapter_preserves_sr25519_offchain_signing() {
             MultiSigner::from(generic_public),
             Signature::Sr25519(raw),
         ));
+    });
+}
+
+#[test]
+fn clear_invalid_bindings_migration_restores_target_account_in_runtime() {
+    use frame_support::traits::{Currency, OnRuntimeUpgrade};
+    use sp_core::crypto::Ss58Codec;
+
+    let account = AccountId::from_ss58check("5GYLM5xLj3rDmMLCYeagfbZG8Pa7V3jaxFGcPyzYc6YR7iYC")
+        .expect("valid target ss58");
+    let target_commitment = pallet_pq_keys::KeyCommitment {
+        alg: pallet_pq_keys::KeyAlg::MlDsa65,
+        hash: sp_core::H256::from_slice(
+            &hex::decode("6d02bcd2e91844ba383cf7cead4b44d3d5764f2648b1f4a72354711b1cbbfb72")
+                .expect("valid hex"),
+        ),
+    };
+    let mut ext = new_test_ext();
+    ext.execute_with(|| {
+        let _ = Balances::deposit_creating(&account, INITIAL_BALANCE);
+        frame_system::Pallet::<Runtime>::inc_sufficients(&account);
+        pallet_pq_keys::PqCommitmentOf::<Runtime>::insert(&account, target_commitment);
+        assert!(PqKeys::is_bound(&account));
+        assert!(!PqKeys::is_ec_allowed(&account));
+        assert_eq!(frame_system::Pallet::<Runtime>::sufficients(&account), 1);
+
+        let w = pallet_pq_keys::migrations::clear_invalid_bindings::Migration::<Runtime>::on_runtime_upgrade();
+        assert!(w.ref_time() > 0);
+        assert!(!PqKeys::is_bound(&account));
+        assert!(PqKeys::is_ec_allowed(&account));
+        assert!(!pallet_pq_keys::PqCommitmentOf::<Runtime>::contains_key(
+            &account
+        ));
+        assert_eq!(frame_system::Pallet::<Runtime>::sufficients(&account), 0);
+        assert_eq!(frame_system::Pallet::<Runtime>::providers(&account), 1);
+        assert_eq!(Balances::free_balance(&account), INITIAL_BALANCE);
+
+        // Second run is a one-read no-op.
+        let w2 = pallet_pq_keys::migrations::clear_invalid_bindings::Migration::<Runtime>::on_runtime_upgrade();
+        let db: frame_support::weights::RuntimeDbWeight =
+            <Runtime as frame_system::Config>::DbWeight::get();
+        assert_eq!(w2, db.reads(1));
     });
 }

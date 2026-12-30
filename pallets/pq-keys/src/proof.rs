@@ -362,6 +362,10 @@ pub trait MigrationProofVerifier {
 /// Production fail-closed implementation. This cannot be used for migration.
 pub struct DisabledVerifier;
 impl MigrationProofVerifier for DisabledVerifier {
+    fn valid_proof_shape(_: &[u8]) -> bool {
+        false
+    }
+
     fn verify(_: &[u8; MIGRATION_PROOF_JOURNAL_LEN], _: &[u8]) -> bool {
         false
     }

@@ -197,7 +197,6 @@ class SubtensorModule:
     PriceGateEnabled = Item('SubtensorModule', 'PriceGateEnabled', 'bool')
     FlowPriceMaturityLambda = Item('SubtensorModule', 'FlowPriceMaturityLambda', 'FixedU128')
     FlowPriceLiquidityK = Item('SubtensorModule', 'FlowPriceLiquidityK', 'u64')
-    MaxSubnetEmissionShare = Item('SubtensorModule', 'MaxSubnetEmissionShare', 'u16')
     SubnetInitialFunding = Item('SubtensorModule', 'SubnetInitialFunding', '(u64, (FixedU128, FixedU128))')
     FlowMaturityRate = Item('SubtensorModule', 'FlowMaturityRate', 'u64')
     FlowCoverCapBps = Item('SubtensorModule', 'FlowCoverCapBps', 'u64')

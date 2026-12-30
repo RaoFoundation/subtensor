@@ -1270,16 +1270,6 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn sudo_set_max_subnet_emission_share() {
-        #[extrinsic_call]
-        _(RawOrigin::Root, 2_500u16);
-        assert_eq!(
-            pallet_subtensor::MaxSubnetEmissionShare::<T>::get(),
-            2_500u16
-        );
-    }
-
-    #[benchmark]
     fn sudo_set_price_gate_enabled() {
         #[extrinsic_call]
         _(RawOrigin::Root, false);

@@ -30,7 +30,7 @@ mod tests;
 
 mod crypto;
 mod extension;
-mod migrations;
+pub mod migrations;
 mod proof;
 #[cfg(feature = "risc0-verifier")]
 pub mod risc0;

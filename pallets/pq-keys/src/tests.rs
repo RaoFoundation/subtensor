@@ -539,8 +539,23 @@ fn freeze_is_root_only_and_reversible() {
 
 #[test]
 fn disabled_verifier_fails_closed() {
+    let journal =
+        MigrationProofJournal::new([1; 32], PqScheme::MlDsa65, &[2; 1952], [3; 32]).to_bytes();
+    assert!(!DisabledVerifier::valid_proof_shape(
+        b"\x01valid mock migration proof"
+    ));
     assert!(!DisabledVerifier::verify(
-        &MigrationProofJournal::new([1; 32], PqScheme::MlDsa65, &[2; 1952], [3; 32]).to_bytes(),
+        &journal,
+        b"valid mock migration proof"
+    ));
+    assert!(!DisabledVerifier::verify_commitment_statement(
+        MigrationProofStatement::MiniSecret,
+        &journal,
+        b"valid mock migration proof"
+    ));
+    assert!(!DisabledVerifier::verify_rotating_statement(
+        MigrationProofStatement::MiniSecret,
+        &journal,
         b"valid mock migration proof"
     ));
 }

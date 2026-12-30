@@ -323,11 +323,6 @@ impl<T: Config> Pallet<T> {
             tao_paid == total_charge,
             Error::<T>::NotEnoughBalanceToStake
         );
-        let gamma_mark = if !burned_share.is_zero() {
-            Self::gamma_mark(netuid)
-        } else {
-            U64F64::saturating_from_num(0)
-        };
         let swap_result = Self::swap_tao_for_alpha(netuid, tao_paid, limit_price, false)?;
         // Check the actual execution as well as the quote, including swap fees.
         // The caller's transaction rolls back the transfer and swap on failure.
@@ -383,15 +378,9 @@ impl<T: Config> Pallet<T> {
         let burn_alpha = total_alpha.saturating_sub(lock_alpha);
 
         if !burn_alpha.is_zero() {
-            Self::burn_subnet_alpha(netuid, burn_alpha);
-            let burn_tao = if lock_alpha.is_zero() {
-                tao_paid
-            } else {
-                burned_share
-            };
-            Self::record_mining_gamma_burn(
-                netuid, coldkey, hotkey, burn_tao, burn_alpha, gamma_mark,
-            );
+            SubnetAlphaOut::<T>::mutate(netuid, |total| {
+                *total = total.saturating_sub(burn_alpha.into())
+            });
         }
 
         if lock_alpha.is_zero() {

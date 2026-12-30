@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 607,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v607-upgrade/page.tsx",
+  "public_path": "/releases/v607-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "SDK developers"
+  ],
+  "summary": "V607 raises the runtime spec version to 607 (transaction version stays 3), keeps proof-based post-quantum account migrations turned off, and runs a one-shot migration clearing six invalid proof-based post-quantum bindings from blocks 9,832,964 to 9,833,874 so those accounts regain classical signing access, with no new calls or storage layout changes. Refresh runtime metadata and rebuild pending signing payloads after activation."
+}

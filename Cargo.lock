@@ -11565,6 +11565,7 @@ dependencies = [
  "frame-system",
  "hex",
  "hex-literal",
+ "log",
  "p384",
  "pallet-balances",
  "pallet-evm",

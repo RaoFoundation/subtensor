@@ -1,4 +1,6 @@
 //! Rebuild native/H160 commitment and binding indexes in bounded pages.
+pub mod clear_invalid_bindings;
+
 use crate::{
     BindingIndexProgress, CommitmentIndexRepair, Config, H160IndexProgress, KeyAlg, MigratedH160,
     Pallet, PqCommitmentAccountOfH160, PqCommitmentH160OfAccount, PqCommitmentOf,

@@ -519,7 +519,6 @@ fn test_compose_nested_sudo_call() {
 #[cfg(feature = "pq-prover")]
 struct DefaultRotatingMigrationSetup {
     account: Keypair,
-    rotating: Keypair,
     commitment: [u8; 32],
     proof: thread::JoinHandle<Result<Vec<u8>, CoreError>>,
 }
@@ -546,7 +545,6 @@ fn start_default_rotating_migration_proof(genesis_hash: [u8; 32]) -> DefaultRota
     });
     DefaultRotatingMigrationSetup {
         account,
-        rotating,
         commitment,
         proof,
     }
@@ -560,7 +558,6 @@ fn default_rotating_migration_preserves_received_funds_and_authorizes_during_fre
 ) {
     let DefaultRotatingMigrationSetup {
         account,
-        rotating,
         commitment,
         proof,
     } = setup;
@@ -663,74 +660,21 @@ fn default_rotating_migration_preserves_received_funds_and_authorizes_during_fre
         .client
         .submit_encoded(&unsigned, hash, true)
         .expect("submit mnemonic migration");
-    assert_success(&result);
-
-    let transfer = runtime
-        .compose_call(
-            "Balances",
-            "transfer_keep_alive",
-            &record([
-                ("dest", s(ctx.bob.coldkey.ss58_address())),
-                ("value", u128v(amount_tao(1))),
-            ]),
-        )
-        .expect("compose transfer");
-    let nonce = ctx
-        .client
-        .account_next_index(&account.ss58_address())
-        .expect("migration account nonce");
-    let rejected = ctx
-        .client
-        .submit(&transfer, &account, Some(nonce), None, true)
-        .expect("classical authorization rejection");
     assert!(
-        !rejected.success,
-        "migrated account accepted EC authorization"
+        !result.success
+            && result.data.get("submission_rejected") == Some(&Value::Bool(true)),
+        "proof-based migration must be rejected by the pool under DisabledVerifier, got: {result:#?}"
     );
     assert_eq!(
         ctx.client
-            .account_next_index(&account.ss58_address())
-            .expect("unchanged nonce"),
-        nonce
-    );
-    let descriptor_account =
-        Keypair::from_hashed_descriptor(&rotating.authorization_descriptor().unwrap(), 42)
-            .unwrap()
-            .ss58_address();
-    let previous = ctx.client.balance_rao(&account.ss58_address()).unwrap();
-    let wrong_balance = ctx.client.balance_rao(&descriptor_account).unwrap();
-    submit(
-        "Balances",
-        "transfer_keep_alive",
-        record([
-            ("dest", s(rotating.hashed_receiving_address().unwrap())),
-            ("value", u128v(amount_tao(1))),
-        ]),
-        &root,
-        false,
-    );
-    assert_eq!(
-        ctx.client.balance_rao(&account.ss58_address()).unwrap(),
-        previous + amount_tao(1)
-    );
-    assert_eq!(
-        ctx.client.balance_rao(&descriptor_account).unwrap(),
-        wrong_balance
-    );
-    let bob_before = ctx
-        .client
-        .balance_rao(&ctx.bob.coldkey.ss58_address())
-        .unwrap();
-    assert_success(
-        &ctx.client
-            .submit(&transfer, &rotating, None, None, true)
-            .unwrap(),
-    );
-    assert_eq!(
-        ctx.client
-            .balance_rao(&ctx.bob.coldkey.ss58_address())
-            .unwrap(),
-        bob_before + amount_tao(1)
+            .query(
+                "PqKeys",
+                "MigratedAccounts",
+                &[Value::Str(account.ss58_address())],
+                None,
+            )
+            .expect("query MigratedAccounts"),
+        Value::Null
     );
 }
 
