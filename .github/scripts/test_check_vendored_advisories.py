@@ -270,38 +270,96 @@ class AuditorAndPipelineTests(unittest.TestCase):
         with self.assertRaises(MOD.AuditorError):
             MOD.validate_verdict({"verdict": "blocking"})
 
-    def test_missing_api_key_fails_closed_exit_2(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            (root / ".github" / "workflows").mkdir(parents=True)
-            (root / ".cargo").mkdir()
-            (root / ".github" / "workflows" / "cargo-audit.yml").write_text(
-                "      - run: cargo audit --ignore RUSTSEC-2099-9999\n", encoding="utf-8"
-            )
-            (root / ".cargo" / "audit.toml").write_text("[advisories]\nignore = []\n", encoding="utf-8")
-            (root / "Cargo.toml").write_text('[workspace]\nmembers = []\n', encoding="utf-8")
-            (root / "Cargo.lock").write_text(
-                '[[package]]\nname = "example-crate"\nversion = "1.0.0"\n', encoding="utf-8"
-            )
-            fake_detail = {
-                "id": "GHSA-2222-3333-4444",
-                "summary": "Example bug",
-                "details": "Details",
-                "affected": [{
-                    "package": {"name": "example-crate", "ecosystem": "crates.io"},
-                    "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.0.1"}]}],
-                }],
-            }
-            buf = io.StringIO()
-            env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY", "GITHUB_STEP_SUMMARY")}
-            with mock.patch.dict(os.environ, env, clear=True):
-                with mock.patch.object(MOD, "osv_query", return_value={("example-crate", "1.0.0"): ["GHSA-2222-3333-4444"]}):
-                    with mock.patch.object(MOD, "osv_details", return_value={"GHSA-2222-3333-4444": fake_detail}):
-                        with mock.patch.object(MOD, "crates_io_status", return_value={}):
+    def _fixture(self, root: Path):
+        (root / ".github" / "workflows").mkdir(parents=True)
+        (root / ".cargo").mkdir()
+        (root / ".github" / "workflows" / "cargo-audit.yml").write_text(
+            "      - run: cargo audit --ignore RUSTSEC-2099-9999\n", encoding="utf-8"
+        )
+        (root / ".cargo" / "audit.toml").write_text("[advisories]\nignore = []\n", encoding="utf-8")
+        (root / "Cargo.toml").write_text('[workspace]\nmembers = []\n', encoding="utf-8")
+        (root / "Cargo.lock").write_text(
+            '[[package]]\nname = "example-crate"\nversion = "1.0.0"\n', encoding="utf-8"
+        )
+
+    def _detail(self, adv_id: str) -> dict:
+        return {
+            "id": adv_id,
+            "summary": "Example bug",
+            "details": "Details",
+            "affected": [{
+                "package": {"name": "example-crate", "ecosystem": "crates.io"},
+                "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.0.1"}]}],
+            }],
+        }
+
+    def _run_mocked(self, root: Path, ids: list[str], env_extra: dict | None = None) -> tuple[int, str]:
+        details = {i: self._detail(i) for i in ids}
+        buf = io.StringIO()
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("OPENAI_API_KEY", "GITHUB_STEP_SUMMARY", "ADVISORY_AUDITOR_NO_KEY")}
+        env.update(env_extra or {})
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch.object(MOD, "osv_query", return_value={("example-crate", "1.0.0"): ids}):
+                with mock.patch.object(MOD, "osv_details", return_value=details):
+                    with mock.patch.object(MOD, "crates_io_status", return_value={}):
+                        with mock.patch.object(MOD, "call_llm_auditor", side_effect=AssertionError("LLM must not be called")):
                             with mock.patch("sys.stdout", buf):
                                 rc = MOD.run(root, cache_dir=root / ".cache")
-            self.assertEqual(rc, 2)
-            self.assertTrue(buf.getvalue().splitlines()[0].startswith("ERROR: auditor "))
+        return rc, buf.getvalue()
+
+    def _cache_verdict(self, root: Path, adv_id: str, verdict: str, severity: str, reachable: str):
+        crate = MOD.Crate("Cargo.lock", "example-crate", "1.0.0", None)
+        cand = MOD.Candidate(crate, adv_id, [adv_id], ["OSV"], "s", "d", "1.0.1", [], {})
+        cache = root / ".cache"
+        cache.mkdir(exist_ok=True)
+        (cache / f"{MOD.cache_key(cand, MOD.DEFAULT_MODEL)}.json").write_text(json.dumps({
+            "verdict": verdict, "severity_for_subtensor": severity, "reachable": reachable,
+            "rationale": "Cached verdict.", "evidence": [],
+        }), encoding="utf-8")
+        return cache / f"{MOD.cache_key(cand, MOD.DEFAULT_MODEL)}.json"
+
+    def test_no_key_all_cached_uses_cached_verdicts(self):
+        for verdict, severity, reachable, rc, first in [
+            ("blocking", "high", "yes", 1, "FAIL: 1 blocking advisories"),
+            ("non_blocking", "low", "no", 0, "PASS: no blocking advisories"),
+        ]:
+            with self.subTest(verdict=verdict):
+                with tempfile.TemporaryDirectory() as td:
+                    root = Path(td)
+                    self._fixture(root)
+                    self._cache_verdict(root, "GHSA-2222-3333-4444", verdict, severity, reachable)
+                    code, out = self._run_mocked(root, ["GHSA-2222-3333-4444"],
+                                                 {"OPENAI_API_KEY": "present", "ADVISORY_AUDITOR_NO_KEY": "1"})
+                    self.assertEqual(code, rc, out)
+                    self.assertEqual(out.splitlines()[0], first)
+                    self.assertIn("| Auditor cache hits / misses | 1 / 0 |", out)
+
+    def test_no_key_uncached_candidate_needs_maintainer_rerun(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._fixture(root)
+            self._cache_verdict(root, "GHSA-2222-3333-4444", "blocking", "high", "yes")
+            code, out = self._run_mocked(root, ["GHSA-2222-3333-4444", "GHSA-5555-6666-7777"])
+            self.assertEqual(code, 3, out)
+            lines = out.splitlines()
+            self.assertEqual(lines[0], "NEEDS MAINTAINER RE-RUN: 1 uncached candidate(s) and OPENAI_API_KEY unavailable")
+            self.assertIn("example-crate 1.0.0 (Cargo.lock): GHSA-5555-6666-7777", out)
+            self.assertIn("| example-crate | 1.0.0 | GHSA-2222-3333-4444 |", out)
+            self.assertIn("::error::NEEDS MAINTAINER RE-RUN", out)
+            self.assertNotIn("ERROR:", lines[0])
+
+    def test_corrupt_or_mismatched_cache_fails_closed(self):
+        for content in ["{not json", json.dumps({"verdict": "maybe"}), json.dumps(["blocking"])]:
+            with self.subTest(content=content):
+                with tempfile.TemporaryDirectory() as td:
+                    root = Path(td)
+                    self._fixture(root)
+                    cfile = self._cache_verdict(root, "GHSA-2222-3333-4444", "blocking", "high", "yes")
+                    cfile.write_text(content, encoding="utf-8")
+                    code, out = self._run_mocked(root, ["GHSA-2222-3333-4444"], {"OPENAI_API_KEY": "present"})
+                    self.assertEqual(code, 2, out)
+                    self.assertTrue(out.splitlines()[0].startswith("ERROR: auditor corrupt cached verdict"), out)
 
     def test_report_format_and_yanked_warning(self):
         c1 = MOD.Crate("vendor/example", "example-crate", "1.0.0", "org/example")

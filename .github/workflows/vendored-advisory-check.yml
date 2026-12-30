@@ -21,6 +21,11 @@ on:
   schedule:
     - cron: '17 8 * * *'
   workflow_dispatch:
+    inputs:
+      simulate_missing_openai_key:
+        description: Behave as if OPENAI_API_KEY is unavailable (fork-style check)
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -30,45 +35,49 @@ permissions:
   contents: read
 
 jobs:
-  fork-pr-guard:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Fail closed on fork PRs
-        run: |
-          MSG="ERROR: auditor cannot run on fork pull requests (secrets and self-hosted runners are unavailable to forks)"
-          echo "$MSG"
-          echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
-          exit 2
-
   check-vendored-advisories:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ci-light
+    # Fork pull requests run the checked-out PR code on a GitHub-hosted runner
+    # and never receive OPENAI_API_KEY; they judge candidates from the base
+    # branch verdict cache only.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || 'ci-light' }}
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 1
 
+      - name: Resolve auditor cache prefix
+        id: auditor-cache
+        run: |
+          script=.github/scripts/check-vendored-advisories.py
+          prompt=$(sed -n 's/^PROMPT_VERSION = "\(.*\)"/\1/p' "$script")
+          model=$(sed -n 's/^DEFAULT_MODEL = "\(.*\)"/\1/p' "$script")
+          if [ -z "$prompt" ] || [ -z "$model" ]; then
+            echo "ERROR: cannot read PROMPT_VERSION or DEFAULT_MODEL from $script"
+            exit 2
+          fi
+          echo "prefix=advisory-auditor-${prompt}-${model}-" >> "$GITHUB_OUTPUT"
+
       - name: Restore auditor verdict cache
         id: cache-restore
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .cache/advisory-auditor
-          key: advisory-auditor-v1-${{ hashFiles('Cargo.lock', '.github/scripts/check-vendored-advisories.py') }}
+          key: ${{ steps.auditor-cache.outputs.prefix }}${{ hashFiles('Cargo.lock', '.github/scripts/check-vendored-advisories.py') }}
           restore-keys: |
-            advisory-auditor-v1-
+            ${{ steps.auditor-cache.outputs.prefix }}
 
       - name: Check Cargo.lock and vendored crate advisories
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_API_KEY: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '' || secrets.OPENAI_API_KEY }}
+          ADVISORY_AUDITOR_NO_KEY: ${{ inputs.simulate_missing_openai_key && '1' || '' }}
         run: python3 .github/scripts/check-vendored-advisories.py
 
       - name: Save auditor verdict cache
-        if: always() && steps.cache-restore.outputs.cache-hit != 'true'
+        # Only main writes the shared cache; pull request caches stay in their own ref scope.
+        if: always() && github.ref == 'refs/heads/main' && steps.cache-restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .cache/advisory-auditor
-          key: advisory-auditor-v1-${{ hashFiles('Cargo.lock', '.github/scripts/check-vendored-advisories.py') }}
+          key: ${{ steps.auditor-cache.outputs.prefix }}${{ hashFiles('Cargo.lock', '.github/scripts/check-vendored-advisories.py') }}

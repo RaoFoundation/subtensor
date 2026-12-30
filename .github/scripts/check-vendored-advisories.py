@@ -13,6 +13,18 @@ candidate is evaluated by an LLM auditor using read-only repository context
 hits). Only blocking findings fail the check (exit 1); non-blocking findings
 are reported as warnings. Source, parsing, or auditor errors exit 2.
 
+Exit codes:
+  0  PASS: no blocking advisories.
+  1  FAIL: one or more blocking advisories.
+  2  ERROR: a source, parsing, cache, or auditor failure (fail closed).
+  3  NEEDS MAINTAINER RE-RUN: OPENAI_API_KEY is unavailable (for example on a
+     fork pull request) and at least one candidate has no cached verdict from
+     the base branch. Candidates with a cached verdict are still reported.
+     Setting ADVISORY_AUDITOR_NO_KEY=1 makes the script behave as if the key
+     were unavailable.
+A cached verdict file that exists but cannot be read or does not match the
+verdict schema fails closed (exit 2) instead of being re-audited.
+
 Usage: check-vendored-advisories.py [--root DIR] [--cache-dir DIR]
 """
 
@@ -1375,34 +1387,46 @@ def call_llm_auditor(candidate: Candidate, context: dict, api_key: str, model: s
     return validate_verdict(parsed)
 
 
+def auditor_key() -> str:
+    """Return the OpenAI key, or "" when unavailable or disabled by ADVISORY_AUDITOR_NO_KEY."""
+    if os.environ.get("ADVISORY_AUDITOR_NO_KEY", "").strip().lower() in ("1", "true", "yes"):
+        return ""
+    return os.environ.get("OPENAI_API_KEY", "").strip()
+
+
 def audit_candidates(candidates: list[Candidate], ctx: RepoContext,
-                     cache_dir: Path, model: str) -> tuple[int, int]:
-    """Evaluate all non-cargo-audit-accepted candidates using cache + concurrent LLM calls."""
+                     cache_dir: Path, model: str) -> tuple[int, int, list[Candidate]]:
+    """Evaluate candidates from cache, calling the LLM only for misses when a key is available.
+
+    Returns (cache hits, cache misses, uncached candidates left unjudged because no key).
+    """
     to_audit = [c for c in candidates if not c.cargo_audit_id]
     if not to_audit:
-        return 0, 0
-    cache_dir.mkdir(parents=True, exist_ok=True)
+        return 0, 0, []
     misses: list[tuple[Candidate, Path]] = []
     hits = 0
     for c in to_audit:
         key = cache_key(c, model)
         cfile = cache_dir / f"{key}.json"
-        if cfile.is_file():
+        if cfile.exists() or cfile.is_symlink():
             try:
                 cached = json.loads(cfile.read_text(encoding="utf-8"))
                 c.verdict = validate_verdict(cached)
-                hits += 1
-                continue
-            except (OSError, json.JSONDecodeError, AuditorError):
-                pass
+            except (OSError, UnicodeError, json.JSONDecodeError, AuditorError) as e:
+                raise AuditorError(f"corrupt cached verdict for {c.crate.name} {c.crate.version} "
+                                   f"{c.advisory}: {e}")
+            hits += 1
+            continue
         misses.append((c, cfile))
 
     if not misses:
-        return hits, 0
+        return hits, 0, []
 
-    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    api_key = auditor_key()
     if not api_key:
-        raise AuditorError("OPENAI_API_KEY is not set; cannot audit uncached advisories")
+        return hits, len(misses), [c for c, _ in misses]
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
 
     def evaluate(item: tuple[Candidate, Path]) -> tuple[Candidate, Path, dict]:
         cand, cfile = item
@@ -1417,7 +1441,7 @@ def audit_candidates(candidates: list[Candidate], ctx: RepoContext,
             tmp.write_text(json.dumps(verdict, sort_keys=True), encoding="utf-8")
             tmp.replace(cfile)
 
-    return hits, len(misses)
+    return hits, len(misses), []
 
 
 # --------------------------------------------------------------------------
@@ -1431,7 +1455,8 @@ def _clean(text: str) -> str:
 def build_report(crates: list[Crate], candidates: list[Candidate], unchecked: list[Crate],
                  not_published: list[tuple[str, str]], errors: list[str], yanked: list[Crate],
                  locked_count: int, unused: list[Crate], cache_hits: int, cache_misses: int,
-                 collapse: bool = False) -> str:
+                 collapse: bool = False, needs_rerun: list[Candidate] | None = None) -> str:
+    needs_rerun = needs_rerun or []
     blocking = [c for c in candidates if not c.cargo_audit_id and c.verdict and c.verdict["verdict"] == "blocking"]
     non_blocking = [c for c in candidates if not c.cargo_audit_id and c.verdict and c.verdict["verdict"] == "non_blocking"]
     accepted = [c for c in candidates if c.cargo_audit_id]
@@ -1440,6 +1465,9 @@ def build_report(crates: list[Crate], candidates: list[Candidate], unchecked: li
         first = _clean(errors[0])
         more = f" (+{len(errors) - 1} more error(s); see details)" if len(errors) > 1 else ""
         verdict_line = f"ERROR: {first}{more}"
+    elif needs_rerun:
+        verdict_line = (f"NEEDS MAINTAINER RE-RUN: {len(needs_rerun)} uncached "
+                        f"candidate(s) and OPENAI_API_KEY unavailable")
     elif blocking:
         verdict_line = f"FAIL: {len(blocking)} blocking advisories"
     else:
@@ -1485,6 +1513,20 @@ def build_report(crates: list[Crate], candidates: list[Candidate], unchecked: li
 
     if errors:
         lines += ["## Errors (check failed)", ""] + [f"- {e}" for e in errors] + [""]
+
+    if needs_rerun and not errors:
+        lines += [
+            f"## Needs maintainer re-run: {len(needs_rerun)}", "",
+            "OPENAI_API_KEY is unavailable in this run, so these candidates have no cached "
+            "verdict from the base branch. A maintainer must re-run this check with the secret "
+            "available. This is not a blocking verdict and not a tool error.", "",
+        ] + [
+            f"- {c.crate.name} {c.crate.version} ({c.crate.path}): {c.advisory}"
+            for c in needs_rerun
+        ] + [""]
+        if blocking:
+            lines += [f"Cached verdicts already show {len(blocking)} blocking "
+                      f"advisor{'y' if len(blocking) == 1 else 'ies'} (table above).", ""]
 
     if non_blocking:
         lines += [f"## Non-blocking advisories (warnings): {len(non_blocking)}", ""]
@@ -1623,28 +1665,35 @@ def run(root: Path, cache_dir: Path | None = None, model: str | None = None) -> 
     errors += [f"unparseable advisory range: {u}" for u in dict.fromkeys(unparsed)]
     candidates = dedupe_candidates(raw_hits, accepted)
     cache_hits, cache_misses = 0, 0
+    needs_rerun: list[Candidate] = []
     if not errors:
         effective_model = model or os.environ.get("ADVISORY_AUDITOR_MODEL", DEFAULT_MODEL)
         effective_cache = cache_dir if cache_dir is not None else root / DEFAULT_CACHE_DIR
         ctx = RepoContext(root, lock_packages)
         try:
-            cache_hits, cache_misses = audit_candidates(candidates, ctx, effective_cache, effective_model)
+            cache_hits, cache_misses, needs_rerun = audit_candidates(
+                candidates, ctx, effective_cache, effective_model)
         except AuditorError as e:
             errors.append(f"auditor {e}")
 
     unchecked = [c for c in crates if not c.repo]
     report = build_report(crates, candidates, unchecked, not_published, errors, yanked,
-                          len(locked), unused, cache_hits, cache_misses)
+                          len(locked), unused, cache_hits, cache_misses, needs_rerun=needs_rerun)
     print(report)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as fh:
             fh.write(build_report(crates, candidates, unchecked, not_published, errors, yanked,
-                                  len(locked), unused, cache_hits, cache_misses, collapse=True) + "\n")
+                                  len(locked), unused, cache_hits, cache_misses, collapse=True,
+                                  needs_rerun=needs_rerun) + "\n")
     for c in yanked:
         print(f"::warning::yanked vendored crate {c.name} {c.version} ({c.path})")
     if errors:
         return 2
+    if needs_rerun:
+        print(f"::error::NEEDS MAINTAINER RE-RUN: {len(needs_rerun)} uncached candidate(s) "
+              f"and OPENAI_API_KEY unavailable")
+        return 3
     blocking = any(not c.cargo_audit_id and c.verdict and c.verdict["verdict"] == "blocking" for c in candidates)
     return 1 if blocking else 0
 
