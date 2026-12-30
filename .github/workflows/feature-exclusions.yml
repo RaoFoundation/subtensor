@@ -1,0 +1,36 @@
+name: Feature Exclusions
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: feature-exclusions-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  feature-exclusions:
+    name: feature exclusions
+    runs-on: ci-light
+    environment:
+      name: sccache-reader
+      deployment: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          sccache-credential-mode: reader
+
+      - name: Verify dependency feature exclusions
+        run: |
+          python3 .github/scripts/test_audit_feature_exclusions.py
+          python3 .github/scripts/check-audit-feature-exclusions.py
+
+      - name: Test bounded DNS decoder allocation
+        run: |
+          cargo test --locked -p hickory-0244-allocation --test allocation_limit
+          cargo test --locked -p hickory-0252-allocation --test allocation_limit
