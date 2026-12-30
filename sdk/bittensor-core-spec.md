@@ -302,7 +302,7 @@ moves (and doubles as the cheap-exit point if the direction is wrong):
 1. **Crate skeleton**: `bittensor-core` + `bittensor-core-py` in the
    workspace (zepter picks them up automatically), wheel workflow
    `build-core-wheels.yml` (merging the sp-core and drand matrices),
-   `cargo-audit` coverage, `tool.uv.sources` path override wired but the
+   `tool.uv.sources` path override wired but the
    SDK not yet depending on it.
 2. **Shape corpus** (§4.1): recorded from cyscale while cyscale is still the
    production codec — this must exist *before* the Rust codec is written,
@@ -328,7 +328,7 @@ Every artifact the migration touches, so nothing is discovered mid-flight:
 **CI/CD**: `build-sp-core-wheels.yml` + `build-drand-wheels.yml` → merged
 `build-core-wheels.yml`; `publish-sdk-dev.yml` path triggers; `release-train.yml`
 (the sed-stamping of two package versions into `sdk/python/pyproject.toml`
-becomes one — lines ~300–380 today); `cargo-audit.yml`; SDK test workflows
+becomes one — lines ~300–380 today); SDK test workflows
 (unchanged but re-verified).
 
 **Python SDK**: `pyproject.toml` deps + uv sources + `uv.lock`; the modules
@@ -431,8 +431,7 @@ go/no-go. The Python API freeze (§1) is what makes every gate a real exit.
   IR, proven by the existing `--drift` gate against a live node.
 - **`fake_node.py` untouched** — the transport still speaks Python
   websockets.
-- Rust: `cargo test -p bittensor-core` in workspace CI; `cargo-audit` covers
-  the new dependency tree (HID, merkleized-metadata).
+- Rust: `cargo test -p bittensor-core` in workspace CI.
 
 ## 14. Risks
 

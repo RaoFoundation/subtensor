@@ -1,8 +1,29 @@
 name: Feature Exclusions
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "vendor/**"
+      - "support/hickory-*-allocation/**"
+      - ".github/workflows/feature-exclusions.yml"
+      - ".github/scripts/check-feature-exclusions.py"
+      - ".github/scripts/test_feature_exclusions.py"
   pull_request:
     types: [opened, synchronize, reopened]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "vendor/**"
+      - "support/hickory-*-allocation/**"
+      - ".github/workflows/feature-exclusions.yml"
+      - ".github/scripts/check-feature-exclusions.py"
+      - ".github/scripts/test_feature_exclusions.py"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,21 +35,17 @@ concurrency:
 jobs:
   feature-exclusions:
     name: feature exclusions
-    runs-on: ci-light
-    environment:
-      name: sccache-reader
-      deployment: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: ./.github/actions/rust-setup
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          sccache-credential-mode: reader
+          persist-credentials: false
 
-      - name: Verify dependency feature exclusions
+      - name: Verify workspace feature exclusions
         run: |
-          python3 .github/scripts/test_audit_feature_exclusions.py
-          python3 .github/scripts/check-audit-feature-exclusions.py
+          python3 .github/scripts/test_feature_exclusions.py
+          python3 .github/scripts/check-feature-exclusions.py
 
       - name: Test bounded DNS decoder allocation
         run: |

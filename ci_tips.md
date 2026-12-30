@@ -584,12 +584,6 @@ when 98/100 tests already hit the chain. Read the real assertion.
 
 Label `skip-bittensor-e2e-tests` skips the Rust SDK e2e suite.
 
-### `cargo audit`
-
-Label `skip-cargo-audit` skips it. Do not add advisory ignores just
-to go green. Do not refresh `Cargo.lock` unless the lockfile change
-is the task.
-
 ### `cargo test` (workspace)
 
 Leave to CI unless you know the failing test name. Then:
@@ -635,7 +629,6 @@ own gate.
 | `skip-clone-upgrade` | Skip clone-upgrade; required fan-in still passes |
 | `fresh-mainnet-clone` | Live scrape; one `combined` job |
 | `fresh-try-runtime-state` | Live RPC instead of cached try-runtime snap |
-| `skip-cargo-audit` | Skip audit |
 | `skip-bittensor-e2e-tests` | Skip Rust SDK e2e |
 | `shield-12s` | Shield E2E on the production runtime with 12 s blocks instead of 2 s |
 | `run-benchmarks` | Run `validate-benchmarks` on the PR |

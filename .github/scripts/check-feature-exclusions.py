@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail closed if a feature-dependent RustSec exclusion becomes reachable."""
+"""Fail closed if disallowed workspace dependency features or crates appear."""
 
 import re
 import subprocess
@@ -41,61 +41,38 @@ def violations(tree: str) -> list[str]:
         if name == "ruzstd" and (
             version < (0, 9, 1) or (version == (0, 9, 1) and features.startswith("-"))
         ):
-            failures.add(
-                "RUSTSEC-2026-0344: affected ruzstd is in the active build graph"
-            )
+            failures.add("disallowed ruzstd version in the active build graph")
         if name == "wasmtime" and any(
             feature in {"async", "gc"} or feature.startswith("gc-")
             for feature in re.split(r"[,\s]+", features)
         ):
-            failures.add(
-                "RUSTSEC-2026-0691/0693: Wasmtime async or GC enabled; "
-                "reassess the executor exclusions"
-            )
+            failures.add("wasmtime async or gc feature is enabled")
         if name == "wasmtime" and "component-model" in re.split(r"[,\s]+", features):
-            failures.add(
-                "Wasmtime component-model is enabled; reassess RustSec exclusions"
-            )
+            failures.add("wasmtime component-model feature is enabled")
         if name == "wasmtime" and any(
             feature.startswith(("wasi", "component-model", "runtime"))
             for feature in re.split(r"[,\s]+", features)
         ):
-            failures.add(
-                "RUSTSEC-2026-0566/0569/0571: Wasmtime WASI or host-runtime "
-                "features changed; reassess the reviewed exclusions"
-            )
+            failures.add("wasmtime wasi or host-runtime feature is enabled")
         if name in {"wasmtime-wasi", "wasmtime-wasi-http", "wasi-common"}:
-            failures.add(
-                "RUSTSEC-2026-0566/0569/0571: WASI filesystem or HTTP support "
-                "entered the build graph; reassess the reviewed exclusions"
-            )
+            failures.add("wasi crate entered the build graph")
         if name in {"libp2p-quic", "quinn", "quinn-proto", "quinn-udp"}:
-            failures.add(
-                "RUSTSEC-2026-0523/0524/0525/0538: QUIC entered the build graph; "
-                "reassess the reviewed exclusions"
-            )
+            failures.add("quic crate entered the build graph")
         if name == "libp2p":
             active_features = set(re.split(r"[,\s]+", features.split(" (*")[0]))
             if not {"dns", "noise"} <= active_features or "quic" in active_features:
-                failures.add(
-                    "RUSTSEC-2026-0487..0551: libp2p DNS/Noise/QUIC features "
-                    "changed; reassess the reviewed DNS and QUIC exclusions"
-                )
+                failures.add("libp2p dns/noise/quic feature set changed")
         if name in {"hickory-proto", "hickory-resolver"}:
             active_features = set(
                 filter(None, re.split(r"[,\s]+", features.split(" (*")[0]))
             )
-            reviewed_features = HICKORY_FEATURES.get((name, version))
+            allowed_features = HICKORY_FEATURES.get((name, version))
             if (
-                reviewed_features is None
-                or active_features != reviewed_features
+                allowed_features is None
+                or active_features != allowed_features
                 or any(feature.startswith("dnssec") for feature in active_features)
             ):
-                failures.add(
-                    "RUSTSEC-2026-0118/0119/0487..0551: Hickory version or "
-                    "reviewed features (including DNSSEC backends) changed; "
-                    "reassess the DNSSEC exclusions and residual DNS codec risk"
-                )
+                failures.add("hickory version or feature set changed")
     return sorted(failures)
 
 
@@ -123,9 +100,7 @@ def main() -> None:
     failures = violations(tree)
     if failures:
         raise SystemExit("\n".join(failures))
-    print(
-        "RustSec feature exclusions verified against all workspace features and targets"
-    )
+    print("workspace feature exclusions verified")
 
 
 if __name__ == "__main__":

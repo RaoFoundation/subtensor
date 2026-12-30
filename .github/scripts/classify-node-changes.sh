@@ -61,7 +61,7 @@ while IFS= read -r path; do
       verdict=node ;;
     pallets/*|runtime/*|precompiles/*|chain-extensions/*|primitives/*)
       verdict=runtime ;;
-    .github/release-notes/*|.github/actionlint.yaml|.cargo/audit.toml|.gitignore)
+    .github/release-notes/*|.github/actionlint.yaml|.gitignore)
       verdict=unlinked ;;
     *.md|LICENSE|docs/*|website/*|sdk/*|ts-tests/*|eco-tests/*|clones/*|ink-contract/*|.maintain/*|.vscode/*|.agents/*|.claude/*)
       verdict=unlinked ;;
