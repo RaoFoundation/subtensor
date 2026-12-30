@@ -1,0 +1,231 @@
+# Accepted advisories for vendored crates, read by
+# .github/scripts/check-vendored-advisories.py.
+#
+# Each [[ignore]] entry needs an advisory "id" and a non-empty "reason".
+# An optional "crate" limits the entry to one crate. An id also matches a
+# finding reported under an alias (for example the RUSTSEC id of a GHSA).
+# Unknown keys, missing reasons, and malformed entries fail the check.
+# Entries that match nothing are reported as warnings.
+
+# --- Vendored hickory-proto 0.24.4 and 0.25.2 -------------------------------
+# The Cargo Audit workflow records the review of these vendored copies: the
+# zone-file/text parser is behind the disabled text-parsing feature, DNSSEC
+# validation is not compiled because every dnssec* feature is disabled (the
+# feature-exclusion check fails if that changes), RUSTSEC-2026-0491 is fixed
+# by the local backport of upstream 280c0e5c, and RUSTSEC-2026-0119 is an
+# accepted residual CPU-DoS risk.
+
+[[ignore]]
+id = "RUSTSEC-2026-0491"
+crate = "hickory-proto"
+reason = "Fixed in both vendored copies by the backport of upstream 280c0e5c (see vendor/hickory-dns/README.md)."
+
+[[ignore]]
+id = "GHSA-67wc-6jq8-ghrc"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0491; fixed by the backport of upstream 280c0e5c, which caps the query and record vector pre-allocation at eight entries."
+
+[[ignore]]
+id = "GHSA-jwf5-j4q9-4jj8"
+crate = "hickory-proto"
+reason = "QDCOUNT variant of GHSA-67wc-6jq8-ghrc; the same backport caps the query vector pre-allocation with Ord::min(count, 8) in both vendored copies."
+
+[[ignore]]
+id = "RUSTSEC-2026-0119"
+crate = "hickory-proto"
+reason = "Accepted residual CPU-DoS risk in DNS message encoding, as recorded in the Cargo Audit workflow."
+
+[[ignore]]
+id = "GHSA-q2qq-hmj6-3wpp"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0119; accepted residual CPU-DoS risk in DNS message encoding."
+
+[[ignore]]
+id = "GHSA-37wc-h8xc-5hc4"
+crate = "hickory-proto"
+reason = "False positive: the repository advisory range '>= 0.8.0' was not updated for the backports; its patched versions are >= 0.24.3 and >= 0.25.0-alpha.5, and OSV records 0.24.4 and 0.25.2 as fixed."
+
+# Zone-file/text parsing panics; the parser is behind the disabled text-parsing feature.
+[[ignore]]
+id = "RUSTSEC-2026-0487"
+crate = "hickory-proto"
+reason = "Zone-file/text parsing panic; the parser is behind the text-parsing feature, which is off."
+
+[[ignore]]
+id = "GHSA-hx8c-fjhc-hmf5"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0487; zone-file/text parsing is behind the disabled text-parsing feature."
+
+[[ignore]]
+id = "RUSTSEC-2026-0489"
+crate = "hickory-proto"
+reason = "Zone-file/text parsing panic; the parser is behind the text-parsing feature, which is off."
+
+[[ignore]]
+id = "GHSA-wgfr-mphw-j5g4"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0489; zone-file/text parsing is behind the disabled text-parsing feature."
+
+[[ignore]]
+id = "RUSTSEC-2026-0490"
+crate = "hickory-proto"
+reason = "Zone-file lexer panic; the parser is behind the text-parsing feature, which is off."
+
+[[ignore]]
+id = "GHSA-4rph-pmrw-mwpw"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0490; zone-file parsing is behind the disabled text-parsing feature."
+
+# DNSSEC validation issues; no dnssec* feature is enabled for the vendored copies.
+[[ignore]]
+id = "RUSTSEC-2026-0118"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-3v94-mw7p-v465"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0118; DNSSEC validation is not compiled because no dnssec* feature is enabled."
+
+[[ignore]]
+id = "RUSTSEC-2026-0504"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-588m-chg6-8jqj"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0504; DNSSEC validation is not compiled because no dnssec* feature is enabled."
+
+[[ignore]]
+id = "RUSTSEC-2026-0505"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-p2jv-r3m3-7wf4"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0505; DNSSEC validation is not compiled because no dnssec* feature is enabled."
+
+[[ignore]]
+id = "RUSTSEC-2026-0511"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-86vr-jm6c-7cpg"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0511; DNSSEC validation is not compiled because no dnssec* feature is enabled."
+
+[[ignore]]
+id = "RUSTSEC-2026-0512"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-929p-gjf6-5hqj"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0512; DNSSEC validation is not compiled because no dnssec* feature is enabled."
+
+[[ignore]]
+id = "RUSTSEC-2026-0530"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-3r6v-f3jh-vvqm"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0530; DNSSEC validation is not compiled because no dnssec* feature is enabled."
+
+[[ignore]]
+id = "RUSTSEC-2026-0531"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-7php-9j59-g3ch"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0531; DNSSEC validation is not compiled because no dnssec* feature is enabled."
+
+[[ignore]]
+id = "RUSTSEC-2026-0532"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-624w-vvww-xvpw"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0532; DNSSEC validation is not compiled because no dnssec* feature is enabled."
+
+[[ignore]]
+id = "RUSTSEC-2026-0549"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-3jvh-8vj5-65rq"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0549; DNSSEC validation is not compiled because no dnssec* feature is enabled."
+
+[[ignore]]
+id = "RUSTSEC-2026-0550"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-57pw-897j-v4j6"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0550; DNSSEC validation is not compiled because no dnssec* feature is enabled."
+
+[[ignore]]
+id = "RUSTSEC-2026-0551"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-wjgj-fvg9-65w9"
+crate = "hickory-proto"
+reason = "Same issue as RUSTSEC-2026-0551; DNSSEC validation is not compiled because no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-vrv5-968r-5ggm"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-j2rc-wxwh-62g9"
+crate = "hickory-proto"
+reason = "DNSSEC trust-anchor issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-w7cq-9r7j-xc7m"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-2vgh-3wfw-qj7c"
+crate = "hickory-proto"
+reason = "DNSSEC validation issue, reachable only with a dnssec-ring or dnssec-aws-lc-rs feature; no dnssec* feature is enabled."
+
+[[ignore]]
+id = "GHSA-xv7c-h5g9-x25x"
+crate = "hickory-proto"
+reason = "DNSSEC validation cache issue in DnssecDnsHandle; no dnssec* feature is enabled."
+
+# --- Vendored fips204 0.4.6 ---------------------------------------------------
+# vendor/fips204/SUBTENSOR.md records the backport of the upstream 0.5.1 fixes.
+
+[[ignore]]
+id = "GHSA-qm6h-6xvj-x26r"
+crate = "fips204"
+reason = "Backported upstream 0.5.1 fix: inv_ntt reduces every input coefficient before the butterfly sums (vendor/fips204/SUBTENSOR.md)."
+
+[[ignore]]
+id = "RUSTSEC-2026-0682"
+crate = "fips204"
+reason = "Same issue as GHSA-qm6h-6xvj-x26r; the upstream 0.5.1 fix is backported (vendor/fips204/SUBTENSOR.md)."
+
+[[ignore]]
+id = "GHSA-76g4-mq38-7mcv"
+crate = "fips204"
+reason = "Backported upstream 0.5.1 fix: branch-free masked and wrapping arithmetic in the reductions, norm check, decompose and signing (vendor/fips204/SUBTENSOR.md)."

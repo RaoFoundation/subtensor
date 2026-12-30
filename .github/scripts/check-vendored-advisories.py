@@ -1,0 +1,630 @@
+#!/usr/bin/env python3
+"""Check vendored crates for published security advisories.
+
+Enumerates every crate under vendor/ (including the vendor/polkadot-sdk and
+vendor/frontier workspaces) and checks each one against three sources:
+
+  * published repository security advisories of the crate's upstream GitHub
+    repository (catches advisories that never reached the global databases),
+  * OSV (RustSec and the GitHub global advisory database), one querybatch,
+  * crates.io, for versions that were yanked.
+
+Registry dependencies are covered by the existing cargo audit workflow; this
+check only looks at vendored crates.
+
+Usage: check-vendored-advisories.py [--root DIR] [--ignore FILE] [--offline-test]
+
+Exit status: 0 = no findings, 1 = findings, 2 = a source or input failed
+(never treated as a pass). Requires Python 3.11+ (tomllib) and no packages.
+GITHUB_TOKEN, when set, authenticates the GitHub API requests.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+USER_AGENT = "subtensor-vendored-advisory-check (https://github.com/RaoFoundation/subtensor)"
+GITHUB_API = "https://api.github.com"
+OSV_API = "https://api.osv.dev"
+CRATES_API = "https://crates.io/api/v1"
+CRATES_WORKERS = 12
+DEFAULT_IGNORE = ".github/vendored-advisory-ignores.toml"
+RUST_ECOSYSTEMS = {"rust", "cargo", "crates.io"}
+
+
+class SourceError(Exception):
+    """A data source could not be read; the check must fail."""
+
+
+# --------------------------------------------------------------------------
+# HTTP
+# --------------------------------------------------------------------------
+
+class HttpError(SourceError):
+    def __init__(self, url: str, status: int | None, msg: str):
+        super().__init__(f"{url}: {msg}")
+        self.status = status
+
+
+class HttpError(SourceError):
+    def __init__(self, url: str, status: int | None, msg: str):
+        super().__init__(f"{url}: {msg}")
+        self.status = status
+
+
+def http(url: str, *, data: bytes | None = None, headers: dict | None = None,
+         allow_404: bool = False, retries: int = 4):
+    """Return (status, parsed JSON or None, response headers)."""
+    hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    hdrs.update(headers or {})
+    last, status = None, None
+    for attempt in range(retries):
+        req = urllib.request.Request(url, data=data, headers=hdrs,
+                                     method="POST" if data is not None else "GET")
+        delay = 2 * (attempt + 1)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = resp.read()
+                return resp.status, (json.loads(body) if body else None), resp.headers
+        except urllib.error.HTTPError as e:
+            status = e.code
+            if e.code == 404 and allow_404:
+                return 404, None, e.headers
+            last = f"HTTP {e.code}"
+            # Retry rate limits and server errors; other 4xx fail immediately.
+            if e.code not in (403, 429) and e.code < 500:
+                break
+            ra = e.headers.get("Retry-After")
+            if ra and ra.isdigit():
+                delay = min(int(ra), 60)
+            elif e.code in (403, 429):
+                delay = 5 * (attempt + 1)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError) as e:
+            status = None
+            last = f"{type(e).__name__}: {e}"
+        if attempt + 1 < retries:
+            time.sleep(delay)
+    raise HttpError(url, status, last)
+
+
+# --------------------------------------------------------------------------
+# Semver
+# --------------------------------------------------------------------------
+
+_NUM = r"(?:0|[1-9]\d*|\d+)"
+_VER_RE = re.compile(
+    rf"^v?({_NUM})(?:\.({_NUM}))?(?:\.({_NUM}))?"
+    r"(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$"
+)
+
+
+@dataclass(frozen=True)
+class Version:
+    core: tuple
+    pre: tuple
+    text: str
+
+    def _key(self):
+        # A prerelease sorts before the same release.
+        pre_key = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in self.pre)
+        return self.core, (0, pre_key) if self.pre else (1, ())
+
+    def __lt__(self, other): return self._key() < other._key()
+    def __le__(self, other): return self._key() <= other._key()
+    def __gt__(self, other): return self._key() > other._key()
+    def __ge__(self, other): return self._key() >= other._key()
+    def __eq__(self, other): return isinstance(other, Version) and self._key() == other._key()
+    def __hash__(self): return hash(self._key())
+
+
+def parse_version(text: str) -> Version | None:
+    m = _VER_RE.match(text.strip())
+    if not m:
+        return None
+    core = tuple(int(x) if x is not None else 0 for x in m.group(1, 2, 3))
+    pre = tuple(m.group(4).split(".")) if m.group(4) else ()
+    return Version(core, pre, text.strip())
+
+
+class UnparsedRange(Exception):
+    pass
+
+
+_VERSION_TOKEN = r"v?\d[0-9A-Za-z.\-+]*"
+
+
+def _ver(tok: str) -> Version:
+    v = parse_version(tok)
+    if v is None:
+        raise UnparsedRange(tok)
+    return v
+
+
+def _matches_clause(version: Version, clause: str) -> bool:
+    """One OR-clause: comma-separated constraints (AND), '..'/'...' ranges, lists."""
+    clause = clause.strip()
+    if clause in ("", "*", "all", "all versions"):
+        return True
+    # Drop a leading package name, e.g. "hickory-proto 0.3.1 .. 0.26.0".
+    clause = re.sub(r"^[A-Za-z][A-Za-z0-9_-]*\s+(?=v?\d)", "", clause)
+    clause = re.sub(r"\s+and\s+", ", ", clause)
+
+    m = re.fullmatch(rf"({_VERSION_TOKEN})\s*(\.\.\.|\.\.)\s*({_VERSION_TOKEN})", clause)
+    if m:
+        lo, hi = _ver(m.group(1)), _ver(m.group(3))
+        # Ruby/Cargo-style: '..' includes the end, '...' excludes it.
+        return version >= lo and (version <= hi if m.group(2) == ".." else version < hi)
+
+    parts = [p.strip() for p in clause.split(",")]
+    if any(not p for p in parts):
+        raise UnparsedRange(clause)
+    # A comma list of bare versions is a list of exact versions (OR).
+    if len(parts) > 1 and all(re.fullmatch(rf"(?:==|=)?\s*{_VERSION_TOKEN}", p) for p in parts):
+        return any(version == _ver(re.sub(r"^(==|=)\s*", "", p)) for p in parts)
+
+    for part in parts:
+        plus = part.endswith("+")
+        if plus:
+            part = part[:-1].strip()
+        m = re.fullmatch(rf"(>=|<=|==|=|>|<|\^|~)?\s*({_VERSION_TOKEN})", part)
+        if not m:
+            raise UnparsedRange(part)
+        op, bound = m.group(1) or "=", _ver(m.group(2))
+        if plus:  # "1.2.3+": this version and later
+            op = ">="
+        if op in ("=", "=="):
+            ok = version == bound
+        elif op == ">=":
+            ok = version >= bound
+        elif op == ">":
+            ok = version > bound
+        elif op == "<=":
+            ok = version <= bound
+        elif op == "<":
+            ok = version < bound
+        elif op == "^":
+            ok = version >= bound and version < _caret_upper(bound)
+        else:  # "~"
+            ok = version >= bound and version < Version((bound.core[0], bound.core[1] + 1, 0), (), "")
+        if not ok:
+            return False
+    return True
+
+
+def _caret_upper(b: Version) -> Version:
+    major, minor, patch = b.core
+    if major:
+        return Version((major + 1, 0, 0), (), "")
+    if minor:
+        return Version((0, minor + 1, 0), (), "")
+    return Version((0, 0, patch + 1), (), "")
+
+
+def range_matches(version: str, vrange: str | None) -> bool:
+    """True if version is inside a GitHub vulnerable_version_range.
+
+    '||' separates alternatives. Raises UnparsedRange if the range cannot be
+    interpreted, so callers can fail loudly instead of silently passing.
+    """
+    v = parse_version(version)
+    if v is None:
+        raise UnparsedRange(f"crate version {version!r}")
+    if vrange is None:
+        return True
+    clauses = vrange.split("||")
+    return any(_matches_clause(v, c) for c in clauses)
+
+
+# --------------------------------------------------------------------------
+# Vendored crates
+# --------------------------------------------------------------------------
+
+@dataclass
+class Crate:
+    path: str
+    name: str
+    version: str
+    repo: str | None  # "owner/repo" on GitHub
+    repo_note: str = ""
+
+
+_GH_RE = re.compile(r"github\.com[:/]+([^/\s]+)/([^/\s#?]+)", re.I)
+
+
+def github_repo(url) -> str | None:
+    if not isinstance(url, str):
+        return None
+    m = _GH_RE.search(url)
+    if not m:
+        return None
+    return f"{m.group(1)}/{m.group(2).removesuffix('.git')}"
+
+
+def _load_toml(path: Path) -> dict:
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise SourceError(f"cannot read {path}: {e}")
+
+
+def _workspace_package(manifest: Path, vendor: Path, cache: dict) -> dict:
+    """[workspace.package] of the nearest ancestor workspace (including itself)."""
+    for d in [manifest.parent, *manifest.parent.parents]:
+        ws = d / "Cargo.toml"
+        if ws not in cache:
+            cache[ws] = _load_toml(ws).get("workspace") if ws.exists() else None
+        if cache[ws] is not None:
+            return cache[ws].get("package", {}) or {}
+        if d == vendor:
+            break
+    return {}
+
+
+def _inherit(value, key, manifest, vendor, cache):
+    if isinstance(value, dict) and value.get("workspace") is True:
+        return _workspace_package(manifest, vendor, cache).get(key)
+    return value
+
+
+def enumerate_crates(root: Path) -> list[Crate]:
+    vendor = root / "vendor"
+    if not vendor.is_dir():
+        raise SourceError(f"{vendor} not found")
+    cache: dict = {}
+    crates = []
+    for manifest in sorted(vendor.rglob("Cargo.toml")):
+        if "target" in manifest.relative_to(vendor).parts:
+            continue
+        pkg = _load_toml(manifest).get("package")
+        if not isinstance(pkg, dict) or "name" not in pkg:
+            continue  # virtual workspace manifest
+        version = _inherit(pkg.get("version"), "version", manifest, vendor, cache)
+        if not isinstance(version, str):
+            raise SourceError(f"{manifest}: cannot resolve package version")
+        repo_field = _inherit(pkg.get("repository"), "repository", manifest, vendor, cache)
+        note = ""
+        repo = github_repo(repo_field)
+        vcs = manifest.parent / ".cargo_vcs_info.json"
+        if repo is None and repo_field:
+            note = f"repository {repo_field!r} is not on GitHub"
+        elif repo is None:
+            note = "no repository field"
+        crates.append(Crate(str(manifest.parent.relative_to(root)), pkg["name"], version, repo, note))
+        if vcs.exists() and repo is None:
+            crates[-1].repo_note += " (.cargo_vcs_info.json has no repository URL)"
+    if not crates:
+        raise SourceError("no vendored crates found")
+    return crates
+
+
+# --------------------------------------------------------------------------
+# Sources
+# --------------------------------------------------------------------------
+
+def _norm(name: str) -> str:
+    return name.strip().lower().replace("_", "-")
+
+
+def github_headers() -> dict:
+    h = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        h["Authorization"] = f"Bearer {token}"
+    return h
+
+
+UNAUTH_FALLBACK: set = set()
+
+
+def fetch_repo_advisories(repo: str) -> list[dict]:
+    try:
+        return _fetch_repo_advisories(repo, github_headers())
+    except HttpError as e:
+        # Published advisories on public repositories are readable without
+        # authentication. If the token is refused, retry without it; a failure
+        # there still fails the check.
+        if e.status in (401, 403, 404) and os.environ.get("GITHUB_TOKEN"):
+            result = _fetch_repo_advisories(repo, {"Accept": "application/vnd.github+json"})
+            UNAUTH_FALLBACK.add(repo)
+            return result
+        raise
+
+
+def _fetch_repo_advisories(repo: str, headers: dict) -> list[dict]:
+    out, url = [], f"{GITHUB_API}/repos/{repo}/security-advisories?per_page=100&state=published"
+    while url:
+        _, data, resp_headers = http(url, headers=headers)
+        if not isinstance(data, list):
+            raise SourceError(f"{repo}: unexpected advisories response")
+        out.extend(data)
+        url = None
+        for part in (resp_headers.get("Link") or "").split(","):
+            m = re.match(r'\s*<([^>]+)>;\s*rel="next"', part)
+            if m:
+                url = m.group(1)
+    return [a for a in out if a.get("state", "published") == "published" and not a.get("withdrawn_at")]
+
+
+@dataclass
+class Finding:
+    crate: Crate
+    source: str
+    advisory: str
+    summary: str
+    patched: str
+    aliases: set = field(default_factory=set)
+    ignored_by: dict | None = None
+
+    def ids(self):
+        return {self.advisory, *self.aliases}
+
+
+def match_repo_advisories(crates: list[Crate], advisories: dict[str, list[dict]],
+                          unparsed: list[str]) -> list[Finding]:
+    findings = []
+    for c in crates:
+        if not c.repo:
+            continue
+        for adv in advisories.get(c.repo.lower(), []):
+            for vuln in adv.get("vulnerabilities") or []:
+                pkg = vuln.get("package") or {}
+                eco = (pkg.get("ecosystem") or "").lower()
+                if eco and eco not in RUST_ECOSYSTEMS:
+                    continue
+                if _norm(pkg.get("name") or "") != _norm(c.name):
+                    continue
+                vrange = vuln.get("vulnerable_version_range")
+                try:
+                    hit = range_matches(c.version, vrange)
+                except UnparsedRange:
+                    unparsed.append(f"{c.name} {c.version} ({c.path}): {adv.get('ghsa_id')} range {vrange!r} "
+                                    f"is not a version range; not evaluated")
+                    continue
+                if hit:
+                    findings.append(Finding(c, f"repo advisory ({c.repo})", adv.get("ghsa_id", "?"),
+                                            adv.get("summary") or "", vuln.get("patched_versions") or "none listed",
+                                            {i["value"] for i in adv.get("identifiers") or [] if isinstance(i, dict) and i.get("value")}))
+    return findings
+
+
+def osv_query(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], list[str]]:
+    """One querybatch for all unique (name, version) pairs; returns hit ids."""
+    hits: dict[tuple[str, str], list[str]] = {}
+    pending = list(pairs)
+    while pending:
+        chunk, pending = pending[:1000], pending[1000:]
+        body = json.dumps({"queries": [
+            {"package": {"name": n, "ecosystem": "crates.io"}, "version": v} for n, v in chunk]}).encode()
+        _, data, _ = http(f"{OSV_API}/v1/querybatch", data=body, headers={"Content-Type": "application/json"})
+        results = (data or {}).get("results")
+        if not isinstance(results, list) or len(results) != len(chunk):
+            raise SourceError("OSV querybatch: unexpected response")
+        for pair, res in zip(chunk, results):
+            ids = [v["id"] for v in res.get("vulns") or []]
+            token = res.get("next_page_token")
+            while token:
+                q = {"package": {"name": pair[0], "ecosystem": "crates.io"}, "version": pair[1], "page_token": token}
+                _, page, _ = http(f"{OSV_API}/v1/query", data=json.dumps(q).encode(),
+                                  headers={"Content-Type": "application/json"})
+                ids += [v["id"] for v in page.get("vulns") or []]
+                token = page.get("next_page_token")
+            if ids:
+                hits[pair] = ids
+    return hits
+
+
+def osv_details(ids: set[str]) -> dict[str, dict]:
+    def get(i):
+        _, d, _ = http(f"{OSV_API}/v1/vulns/{urllib.parse.quote(i)}")
+        return i, d
+    with ThreadPoolExecutor(max_workers=CRATES_WORKERS) as pool:
+        return dict(pool.map(get, sorted(ids)))
+
+
+def osv_fixed(detail: dict, name: str) -> str:
+    fixed = []
+    for aff in detail.get("affected") or []:
+        pkg = aff.get("package") or {}
+        if _norm(pkg.get("name") or "") != _norm(name):
+            continue
+        for r in aff.get("ranges") or []:
+            fixed += [e["fixed"] for e in r.get("events") or [] if "fixed" in e]
+    return ", ".join(dict.fromkeys(fixed)) or "none listed"
+
+
+def crates_io_status(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """'yanked', 'ok' or 'not-published' per unique (name, version)."""
+    def check(pair):
+        n, v = pair
+        status, data, _ = http(f"{CRATES_API}/crates/{urllib.parse.quote(n)}/{urllib.parse.quote(v)}", allow_404=True)
+        if status == 404:
+            return pair, "not-published"
+        ver = (data or {}).get("version")
+        if not isinstance(ver, dict) or "yanked" not in ver:
+            raise SourceError(f"crates.io {n} {v}: unexpected response")
+        return pair, "yanked" if ver["yanked"] else "ok"
+    with ThreadPoolExecutor(max_workers=CRATES_WORKERS) as pool:
+        return dict(pool.map(check, pairs))
+
+
+# --------------------------------------------------------------------------
+# Ignore list
+# --------------------------------------------------------------------------
+
+def load_ignores(path: Path) -> list[dict]:
+    if not path.exists():
+        raise SourceError(f"ignore list {path} not found")
+    data = _load_toml(path)
+    unknown = set(data) - {"ignore"}
+    if unknown:
+        raise SourceError(f"{path}: unknown top-level keys {sorted(unknown)}")
+    entries = data.get("ignore", [])
+    if not isinstance(entries, list):
+        raise SourceError(f"{path}: 'ignore' must be an array of tables")
+    for i, e in enumerate(entries, 1):
+        if not isinstance(e, dict):
+            raise SourceError(f"{path}: ignore entry {i} is not a table")
+        extra = set(e) - {"id", "reason", "crate"}
+        if extra:
+            raise SourceError(f"{path}: ignore entry {i} has unknown keys {sorted(extra)}")
+        if not isinstance(e.get("id"), str) or not e["id"].strip():
+            raise SourceError(f"{path}: ignore entry {i} needs an advisory 'id'")
+        if not isinstance(e.get("reason"), str) or not e["reason"].strip():
+            raise SourceError(f"{path}: ignore entry {i} ({e['id']}) needs a non-empty 'reason'")
+        if "crate" in e and (not isinstance(e["crate"], str) or not e["crate"].strip()):
+            raise SourceError(f"{path}: ignore entry {i} ({e['id']}) has an invalid 'crate'")
+        e["used"] = False
+    return entries
+
+
+def apply_ignores(findings: list[Finding], ignores: list[dict]) -> None:
+    for f in findings:
+        for e in ignores:
+            if e["id"] in f.ids() and ("crate" not in e or _norm(e["crate"]) == _norm(f.crate.name)):
+                e["used"] = True
+                if f.ignored_by is None:
+                    f.ignored_by = e
+
+
+# --------------------------------------------------------------------------
+# Report
+# --------------------------------------------------------------------------
+
+def _row(f: Finding) -> str:
+    c = f.crate
+    return (f"| {c.name} | {c.version} | {c.path} | {f.source} | {f.advisory} | "
+            f"{f.summary.replace('|', '/')} | {f.patched} |")
+
+
+HEADER = ("| Crate | Version | Path | Source | Advisory | Summary | Patched |\n"
+          "|---|---|---|---|---|---|---|")
+
+
+def build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors) -> str:
+    active = [f for f in findings if not f.ignored_by]
+    ignored = [f for f in findings if f.ignored_by]
+    repos = {c.repo.lower() for c in crates if c.repo}
+    lines = ["# Vendored crate advisory check", "",
+             f"Checked {len(crates)} vendored crates from {len(repos)} upstream GitHub repositories.", ""]
+    if errors:
+        lines += ["## Errors (check failed)", ""] + [f"- {e}" for e in errors] + [""]
+    if active:
+        lines += [f"## Findings: {len(active)}", "", HEADER] + [_row(f) for f in active] + [""]
+    elif not errors:
+        lines += ["No unignored findings.", ""]
+    if ignored:
+        hdr = HEADER.replace("| Patched |", "| Patched | Ignore reason |")
+        lines += [f"## Ignored findings: {len(ignored)}", "", hdr, hdr.splitlines()[1] + "---|"] + [
+            _row(f) + f" {f.ignored_by['reason'].replace('|', '/')} |" for f in ignored] + [""]
+    stale = [e for e in ignores if not e["used"]]
+    if stale:
+        lines += ["## Warnings: stale ignore entries", ""] + [
+            f"- {e['id']}{' (' + e['crate'] + ')' if 'crate' in e else ''} matched nothing" for e in stale] + [""]
+    if unparsed:
+        lines += ["## Warnings: advisory ranges not evaluated", ""] + [f"- {u}" for u in unparsed] + [""]
+    if UNAUTH_FALLBACK:
+        lines += ["## Notes", "", "- GitHub token refused for repository advisories of "
+                  + ", ".join(sorted(UNAUTH_FALLBACK)) + "; read without authentication.", ""]
+    if unchecked:
+        lines += [f"## Not checked against repository advisories: {len(unchecked)}", ""] + [
+            f"- {c.name} {c.version} ({c.path}): {c.repo_note}" for c in unchecked] + [""]
+    if not_published:
+        lines += [f"## Not published on crates.io (yank status not applicable): {len(not_published)}", ""] + [
+            f"- {n} {v}" for n, v in not_published] + [""]
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------
+
+def run(root: Path, ignore_path: Path) -> int:
+    errors: list[str] = []
+    crates = enumerate_crates(root)
+    ignores = load_ignores(ignore_path)
+    findings: list[Finding] = []
+    unparsed: list[str] = []
+
+    repos = sorted({c.repo for c in crates if c.repo}, key=str.lower)
+    advisories: dict[str, list[dict]] = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {r: pool.submit(fetch_repo_advisories, r) for r in repos}
+        for r, fut in futures.items():
+            try:
+                advisories[r.lower()] = fut.result()
+            except SourceError as e:
+                errors.append(f"repository advisories for {r}: {e}")
+    findings += match_repo_advisories(crates, advisories, unparsed)
+
+    pairs = sorted({(c.name, c.version) for c in crates})
+    try:
+        hits = osv_query(pairs)
+        details = osv_details({i for ids in hits.values() for i in ids})
+        by_pair: dict[tuple[str, str], list[Crate]] = {}
+        for c in crates:
+            by_pair.setdefault((c.name, c.version), []).append(c)
+        for pair, ids in hits.items():
+            for i in ids:
+                d = details[i]
+                if d.get("withdrawn"):
+                    continue
+                for c in by_pair[pair]:
+                    findings.append(Finding(c, "OSV", i, d.get("summary") or "", osv_fixed(d, c.name),
+                                            set(d.get("aliases") or [])))
+    except SourceError as e:
+        errors.append(f"OSV: {e}")
+
+    not_published = []
+    try:
+        status = crates_io_status(pairs)
+        not_published = [p for p in pairs if status[p] == "not-published"]
+        for c in crates:
+            if status[(c.name, c.version)] == "yanked":
+                findings.append(Finding(c, "crates.io", "yanked", "This version is yanked on crates.io", "n/a"))
+    except SourceError as e:
+        errors.append(f"crates.io: {e}")
+
+    apply_ignores(findings, ignores)
+    unchecked = [c for c in crates if not c.repo]
+    report = build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors)
+    print(report)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(report + "\n")
+    for e in ignores:
+        if not e["used"]:
+            print(f"::warning::stale ignore entry {e['id']} matched nothing")
+    if errors:
+        return 2
+    return 1 if any(not f.ignored_by for f in findings) else 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--root", default=".", help="repository root (default: current directory)")
+    ap.add_argument("--ignore", default=None, help=f"ignore list (default: <root>/{DEFAULT_IGNORE})")
+    args = ap.parse_args(argv)
+    root = Path(args.root).resolve()
+    ignore = Path(args.ignore) if args.ignore else root / DEFAULT_IGNORE
+    try:
+        return run(root, ignore)
+    except SourceError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

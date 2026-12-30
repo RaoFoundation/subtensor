@@ -1,0 +1,59 @@
+name: Vendored Crate Advisories
+
+# Checks crates vendored under vendor/ against upstream repository security
+# advisories, OSV, and crates.io yank status. Registry dependencies are covered
+# by the Cargo Audit workflow.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "vendor/**"
+      - "Cargo.lock"
+      - ".github/scripts/check-vendored-advisories.py"
+      - ".github/scripts/test_check_vendored_advisories.py"
+      - ".github/vendored-advisory-ignores.toml"
+      - ".github/workflows/vendored-advisory-check.yml"
+  push:
+    branches: [main]
+    paths:
+      - "vendor/**"
+      - "Cargo.lock"
+      - ".github/scripts/check-vendored-advisories.py"
+      - ".github/scripts/test_check_vendored_advisories.py"
+      - ".github/vendored-advisory-ignores.toml"
+      - ".github/workflows/vendored-advisory-check.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vendored-advisory-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vendored-advisories:
+    name: vendored crate advisories
+    runs-on: ci-light
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            vendor/**/Cargo.toml
+            vendor/**/.cargo_vcs_info.json
+            .github/scripts/check-vendored-advisories.py
+            .github/scripts/test_check_vendored_advisories.py
+            .github/vendored-advisory-ignores.toml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Test matching logic
+        run: python3 .github/scripts/test_check_vendored_advisories.py
+
+      - name: Check vendored crates
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/check-vendored-advisories.py
