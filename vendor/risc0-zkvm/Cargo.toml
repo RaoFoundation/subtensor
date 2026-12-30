@@ -13,7 +13,7 @@
 exclude = [".cargo_vcs_info.json"]
 edition = "2021"
 name = "risc0-zkvm"
-version = "3.1.0"
+version = "3.2.0"
 build = false
 autolib = false
 autobins = false
@@ -189,15 +189,15 @@ version = "3.0.6"
 default-features = false
 
 [dependencies.risc0-circuit-keccak]
-version = "4.1.0"
+version = "4.2.0"
 default-features = false
 
 [dependencies.risc0-circuit-recursion]
-version = "4.1.0"
+version = "4.2.0"
 default-features = false
 
 [dependencies.risc0-circuit-rv32im]
-version = "4.1.0"
+version = "4.2.0"
 default-features = false
 
 [dependencies.risc0-core]
@@ -205,7 +205,7 @@ version = "3.0.2"
 default-features = false
 
 [dependencies.risc0-groth16]
-version = "3.0.6"
+version = "3.0.7"
 default-features = false
 
 [dependencies.risc0-zkos-v1compat]
@@ -392,6 +392,11 @@ default-features = false
 [target.'cfg(not(target_os = "zkvm"))'.dependencies.risc0-binfmt]
 version = "3.0.6"
 features = ["rand"]
+default-features = false
+
+[target.'cfg(not(target_os = "zkvm"))'.dependencies.risc0-build]
+version = "3.0.8"
+optional = true
 default-features = false
 
 [target.'cfg(not(target_os = "zkvm"))'.dependencies.rustc-demangle]

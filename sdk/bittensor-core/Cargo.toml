@@ -72,7 +72,7 @@ zeroize = "1"
 
 # Local RISC Zero migration proving. The guest remains an independent RISC-V
 # build; these host-only dependencies never enter the portable core.
-risc0-zkvm = { version = "3.1.0", default-features = false, features = ["client", "prove"], optional = true }
+risc0-zkvm = { version = "3.2.0", default-features = false, features = ["client", "prove"], optional = true }
 risc0-binfmt = { version = "3.0.6" }
 risc0-zkos-v1compat = { version = "2.2.3" }
 borsh = { version = "1.5", default-features = false, optional = true }

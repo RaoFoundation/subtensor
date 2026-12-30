@@ -15,7 +15,7 @@ default = []
 [dependencies]
 pq-statement = { path = "../statement" }
 serde = { version = "1", default-features = false }
-risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
+risc0-zkvm = { version = "3.2.0", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "pq-guest-r0"

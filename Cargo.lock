@@ -15507,9 +15507,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-keccak"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b7eacd7699646e47b0f4563304feb13ac5e4ea7ba9e48cf5f950328ded10035"
+checksum = "a440e2f46c4aaa8cc88257854548e575651a698aa0a6483d608973478ab90d3e"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -15529,9 +15529,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-keccak-sys"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32f0b69c8a3a54643e848da1e9838056531ee6b3b2db006e37b909964bc78ca3"
+checksum = "d9f6621d6259b36e68ea0118e03b64774e05ae1a592f3296c5ab7ad13f717d1d"
 dependencies = [
  "cc",
  "derive_more 2.0.1",
@@ -15543,9 +15543,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-recursion"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7669f85fd71e871d4de56bdd5964e951132b4e0be39846982fd8517ee66678a9"
+checksum = "251c24206d03ed241cf81c07e270801af13b36451342fbd8d18bd33ca3481f15"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -15569,9 +15569,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-recursion-control-zkrs"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc7f8b264ea4dea2909c2dea39fd1952b835d4688a45ac7b0eed07c642df1667"
+checksum = "87c9d69a85915acc468be35fcc7230228f225f1e233e81588524194091b157bf"
 dependencies = [
  "liblzma",
  "phf",
@@ -15580,9 +15580,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-recursion-sys"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77af839ca6a70e21558e13c4944570b9752bd788fccd09618683fc231f449d80"
+checksum = "18e645329e7ebe97214b64201de06142edefaa3219e175aefa57d149a5c7d025"
 dependencies = [
  "glob",
  "risc0-build-kernel",
@@ -15592,9 +15592,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-recursion-zkrs"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "667665b4fafafeb5b589aaf2cc825ec688bdb2b6cddad5ce9d28001d5366fb5d"
+checksum = "25e6efbd89d0238b792fe129f003a3b0ba4e9853579fc6ea5c8161b50868795a"
 dependencies = [
  "liblzma",
  "phf",
@@ -15603,7 +15603,7 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-rv32im"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "anyhow",
  "bit-vec",
@@ -15635,9 +15635,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-rv32im-sys"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd5f63778e20992647b631ee33839c0f6ece244d6480df45c6eb1f20e85017fc"
+checksum = "27dfc34b92ac1f128184e948c9dde9a7eba2faa59fcc6d34d1555914632b4361"
 dependencies = [
  "cc",
  "derive_more 2.0.1",
@@ -15661,9 +15661,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-groth16"
-version = "3.0.6"
+version = "3.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "386b24397b788d034a4c77d8be2f53eb897e663848437ed13e23c43b8a3c8370"
+checksum = "b1086fd13cb9721108f2063f07d8e05dc1db5be927acf7958edf4f117d4f8e34"
 dependencies = [
  "anyhow",
  "ark-bn254",
@@ -15734,7 +15734,7 @@ dependencies = [
 
 [[package]]
 name = "risc0-zkvm"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "addr2line 0.24.2",
  "anyhow",

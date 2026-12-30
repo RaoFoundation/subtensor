@@ -10,7 +10,7 @@ The core ships the Docker-built `pq-guest-r0` ELF under
 guest build or RISC Zero toolchain. The core wraps that ELF once with the v1
 compatibility kernel and refuses to prove unless its computed image ID matches
 `RISC0_MIGRATION_IMAGE_ID`:
-`9f6c612dbd0923a227c3dec53a2bc587f1e1eeadd692736ca0f3919d43772534`.
+`c33151b70012df873340fae01cd7be808f8e804d9153eeb9be4fb7a34657ea70`.
 
 To reproduce the shipped bytes or audit all pins:
 
@@ -58,5 +58,6 @@ cargo test -p pallet-pq-keys --features risc0-verifier \
 ```
 
 Run only one local prover at a time under the host's memory limit. The runtime
-unconditionally selects `Risc0Verifier`; the SDK's optional prover feature does
-not change runtime activation or submit a transaction.
+selects `Risc0Verifier` but currently disables all proof-based migration calls
+while the 3.2 upgrade is reviewed. The SDK's optional prover feature does not
+change runtime activation or submit a transaction.

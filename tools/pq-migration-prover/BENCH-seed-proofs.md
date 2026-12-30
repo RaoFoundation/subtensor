@@ -1,6 +1,9 @@
 # Seed-proof benchmark protocol
 
-These are local engineering measurements, not reference-hardware runtime weights.
+These are historical RISC Zero 3.1.0 engineering measurements, not
+reference-hardware runtime weights. The 3.1.0 proof system is unsound and its
+receipts must not be accepted after the 3.2.0 verifier upgrade. Current guest
+IDs and hashes are recorded in `guests.toml`.
 The two new pallet weight methods deliberately retain the explicitly provisional
 mini-secret value until CI performs reference measurements.
 
@@ -28,7 +31,7 @@ ML-DSA key generation happen only on the host. The guests do **not** establish
 that the PQ key is recoverable from the phrase. The with-keygen measurements
 below are retained as a historical benchmark.
 
-Current canonical stripped image IDs in `guests.toml` are
+The canonical stripped image IDs at the time of these measurements were
 `9f6c612dbd0923a227c3dec53a2bc587f1e1eeadd692736ca0f3919d43772534`
 (mini-secret, Sr25519 + Ed25519),
 `1046db446d4ab0730c93757a87b9e5adb32a0a22f6efa082f3b74429e0a09127` (Ledger),
