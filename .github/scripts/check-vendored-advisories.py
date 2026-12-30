@@ -15,12 +15,14 @@ locked packages by package name. cargo audit covers only RustSec; this check
 adds GitHub advisories through OSV and upstream repositories.
 
 Advisories already accepted by cargo audit are read from
-.github/workflows/cargo-audit.yml and .cargo/audit.toml. Informational RustSec
-advisories are warnings, matching cargo audit's default policy.
+.github/workflows/cargo-audit.yml and .cargo/audit.toml.
+Only high and critical vulnerabilities, and vulnerabilities without severity
+data, fail the check. Other findings are warnings.
 
 Usage: check-vendored-advisories.py [--root DIR] [--ignore FILE]
 
-Exit status: 0 = no advisory findings, 1 = advisory findings, 2 = a source or input failed
+
+Exit status: 0 = no blocking findings, 1 = blocking advisory findings, 2 = a source or input failed
 (never treated as a pass). Requires Python 3.11+ (tomllib) and no packages.
 GITHUB_TOKEN, when set, authenticates the GitHub API requests.
 """
@@ -29,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shlex
@@ -164,7 +167,7 @@ def _matches_clause(version: Version, clause: str) -> bool:
     clause = clause.strip()
     if clause in ("", "*", "all", "all versions"):
         return True
-    # Drop a leading package name, e.g. "hickory-proto 0.3.1 .. 0.26.0".
+    # Drop a leading package name, e.g. "example-crate 0.3.1 .. 0.26.0".
     clause = re.sub(r"^[A-Za-z][A-Za-z0-9_-]*\s+(?=v?\d)", "", clause)
     clause = re.sub(r"\s+and\s+", ", ", clause)
 
@@ -395,16 +398,19 @@ class Finding:
     ignored_by: dict | None = None
     cargo_audit_id: str | None = None
     informational: str | None = None
+    severity_data: list = field(default_factory=list)
+    severity: str = ""
+    warning_category: str | None = None
 
     def open(self):
-        return not (self.ignored_by or self.cargo_audit_id or self.informational)
+        return not (self.ignored_by or self.cargo_audit_id or self.informational or self.warning_category)
 
     def ids(self):
         return {self.advisory, *self.aliases}
 
 
 def match_repo_advisories(crates: list[Crate], advisories: dict[str, list[dict]],
-                          unparsed: list[str]) -> list[Finding]:
+                          unparsed: list[str], severity_errors: list | None = None) -> list[Finding]:
     findings = []
     for c in crates:
         if not c.repo:
@@ -427,7 +433,10 @@ def match_repo_advisories(crates: list[Crate], advisories: dict[str, list[dict]]
                 if hit:
                     findings.append(Finding(c, f"repo advisory ({c.repo})", adv.get("ghsa_id", "?"),
                                             adv.get("summary") or "", vuln.get("patched_versions") or "none listed",
-                                            {i["value"] for i in adv.get("identifiers") or [] if isinstance(i, dict) and i.get("value")}))
+                                            {i["value"] for i in adv.get("identifiers") or [] if isinstance(i, dict) and i.get("value")},
+                                            severity_data=recorded_severity(
+                                                severity_errors if severity_errors is not None else [],
+                                                c, adv.get("ghsa_id", "?"), lambda: repo_severity(adv, c))))
     return findings
 
 
@@ -723,74 +732,304 @@ def apply_cargo_audit(findings: list[Finding], accepted: set[str], denied: set[s
                 f.informational = None
         else:
             f.informational = None
-        if f.informational and ("warnings" in denied or f.informational in denied):
-            f.informational = None
+
+
+# --------------------------------------------------------------------------
+# Severity
+# --------------------------------------------------------------------------
+
+def _metrics(vector: str, required: dict, optional: dict) -> dict:
+    parts = vector.split("/")
+    metrics = {}
+    allowed = {**required, **optional}
+    for part in parts[1:]:
+        key, sep, value = part.partition(":")
+        if not sep or key in metrics or key not in allowed or value not in allowed[key].split():
+            raise SourceError(f"unparseable CVSS vector {vector!r}")
+        metrics[key] = value
+    if not set(required) <= set(metrics):
+        raise SourceError(f"unparseable CVSS vector {vector!r}: missing base metrics")
+    return metrics
+
+
+def parse_cvss(vector) -> float | None:
+    """CVSS v3.x base score, or None for a valid v4 vector (classified by label)."""
+    if not isinstance(vector, str):
+        raise SourceError(f"unparseable CVSS vector {vector!r}")
+    version = vector.split("/", 1)[0]
+    if version in ("CVSS:3.0", "CVSS:3.1"):
+        required = {"AV": "N A L P", "AC": "L H", "PR": "N L H", "UI": "N R", "S": "U C",
+                    "C": "N L H", "I": "N L H", "A": "N L H"}
+        optional = {"E": "X U P F H", "RL": "X O T W U", "RC": "X U R C",
+                    "CR": "X L M H", "IR": "X L M H", "AR": "X L M H",
+                    "MAV": "X N A L P", "MAC": "X L H", "MPR": "X N L H", "MUI": "X N R",
+                    "MS": "X U C", "MC": "X N L H", "MI": "X N L H", "MA": "X N L H"}
+        m = _metrics(vector, required, optional)
+        changed = m["S"] == "C"
+        av = {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2}[m["AV"]]
+        ac = {"L": 0.77, "H": 0.44}[m["AC"]]
+        pr = ({"N": 0.85, "L": 0.68, "H": 0.5} if changed else
+              {"N": 0.85, "L": 0.62, "H": 0.27})[m["PR"]]
+        ui = {"N": 0.85, "R": 0.62}[m["UI"]]
+        cia = {"N": 0.0, "L": 0.22, "H": 0.56}
+        iss = 1 - (1 - cia[m["C"]]) * (1 - cia[m["I"]]) * (1 - cia[m["A"]])
+        impact = 7.52 * (iss - 0.029) - 3.25 * (iss - 0.02) ** 15 if changed else 6.42 * iss
+        if impact <= 0:
+            return 0.0
+        exploitability = 8.22 * av * ac * pr * ui
+        value = min((1.08 if changed else 1) * (impact + exploitability), 10.0)
+        scaled = math.floor(value * 100000 + 0.5)
+        if scaled % 10000 == 0:
+            return scaled / 100000.0
+        return (scaled // 10000 + 1) / 10.0
+    if version == "CVSS:4.0":
+        required = {"AV": "N A L P", "AC": "L H", "AT": "N P", "PR": "N L H", "UI": "N P A",
+                    "VC": "H L N", "VI": "H L N", "VA": "H L N",
+                    "SC": "H L N", "SI": "H L N", "SA": "H L N"}
+        optional = {"E": "X A P U", "CR": "X H M L", "IR": "X H M L", "AR": "X H M L",
+                    "MAV": "X N A L P", "MAC": "X L H", "MAT": "X N P", "MPR": "X N L H",
+                    "MUI": "X N P A", "MVC": "X H L N", "MVI": "X H L N", "MVA": "X H L N",
+                    "MSC": "X H L N", "MSI": "X S H L N", "MSA": "X S H L N",
+                    "S": "X N P", "AU": "X N Y", "R": "X A U I", "V": "X D C", "RE": "X L M H"}
+        _metrics(vector, required, optional)
+        return None
+    raise SourceError(f"unparseable CVSS vector {vector!r}")
+
+
+def _score_name(score: float) -> str:
+    if score >= 9:
+        return "critical"
+    if score >= 7:
+        return "high"
+    if score >= 4:
+        return "medium"
+    if score > 0:
+        return "low"
+    return "none"
+
+
+def _add_vector(data: list, vector, source: str) -> None:
+    score = parse_cvss(vector)
+    if score is None:
+        item = ("v4", None, f"{source} CVSS v4")
+    else:
+        item = ("score", _score_name(score), f"{source} {vector.split('/')[0][5:]} {score:.1f}")
+    if item not in data:
+        data.append(item)
+
+
+def _add_label(data: list, label, source: str) -> None:
+    if label is None or label == "":
+        return
+    if not isinstance(label, str):
+        raise SourceError(f"unparseable severity label {label!r} in {source}")
+    value = label.strip().lower()
+    value = {"moderate": "medium"}.get(value, value)
+    if value not in ("none", "low", "medium", "high", "critical"):
+        raise SourceError(f"unparseable severity label {label!r} in {source}")
+    item = ("label", value, f"{source} severity={value}")
+    if item not in data:
+        data.append(item)
+
+
+def repo_severity(adv: dict, c: Crate) -> list:
+    source = f"repo {c.repo}"
+    data = []
+    entries = []
+    if adv.get("cvss") is not None:
+        entries.append(("cvss", adv["cvss"]))
+    multiple = adv.get("cvss_severities")
+    if multiple is not None:
+        if not isinstance(multiple, dict):
+            raise SourceError("malformed cvss_severities")
+        for key in ("cvss_v3", "cvss_v4"):
+            if multiple.get(key) is not None:
+                entries.append((key, multiple[key]))
+    for key, entry in entries:
+        if not isinstance(entry, dict):
+            raise SourceError(f"malformed repository {key}")
+        vector = entry.get("vector_string")
+        score = entry.get("score")
+        if vector is not None and vector != "":
+            if key in ("cvss_v3", "cvss_v4") and (
+                    not isinstance(vector, str) or
+                    not vector.startswith("CVSS:3." if key == "cvss_v3" else "CVSS:4.0")):
+                raise SourceError(f"unparseable CVSS vector {vector!r}")
+            _add_vector(data, vector, source)
+        elif score is not None:
+            if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 10:
+                raise SourceError(f"unparseable CVSS score {score!r}")
+            item = ("score", _score_name(score), f"{source} {key} {score:.1f}")
+            if item not in data:
+                data.append(item)
+    _add_label(data, adv.get("severity"), source)
+    return data
+
+
+def osv_severity(detail: dict, c: Crate, advisory: str) -> list:
+    data = []
+    source = f"OSV {advisory}"
+    affected = []
+    for aff in detail.get("affected") or []:
+        pkg = aff.get("package") or {}
+        if _norm(pkg.get("name") or "") == _norm(c.name) and (pkg.get("ecosystem") or "crates.io") == "crates.io":
+            affected.append(aff)
+    for record in [detail, *affected]:
+        entries = record.get("severity")
+        if entries is not None:
+            if not isinstance(entries, list):
+                raise SourceError("malformed OSV severity")
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    raise SourceError("malformed OSV severity entry")
+                kind = entry.get("type")
+                vector = entry.get("score")
+                if kind == "CVSS_V3":
+                    if not isinstance(vector, str) or not vector.startswith("CVSS:3."):
+                        raise SourceError(f"unparseable CVSS vector {vector!r}")
+                    _add_vector(data, vector, source)
+                elif kind == "CVSS_V4":
+                    if not isinstance(vector, str) or not vector.startswith("CVSS:4.0/"):
+                        raise SourceError(f"unparseable CVSS vector {vector!r}")
+                    _add_vector(data, vector, source)
+                elif kind not in ("CVSS_V2", "Ubuntu"):
+                    raise SourceError(f"unparseable CVSS severity type {kind!r}")
+        db = record.get("database_specific")
+        if db is not None:
+            if not isinstance(db, dict):
+                raise SourceError("malformed OSV database_specific")
+            _add_label(data, db.get("severity"), source)
+            if record is not detail and advisory.startswith("RUSTSEC-") and db.get("cvss"):
+                _add_vector(data, db["cvss"], source)
+    return data
+
+
+def recorded_severity(errors: list, c: Crate, advisory: str, extract) -> list:
+    try:
+        return extract()
+    except SourceError as e:
+        errors.append(f"{c.name} {c.version} ({c.path}): {advisory}: {e}")
+        return []
+
+
+def apply_severity(findings: list[Finding]) -> None:
+    # Use severity recorded by any alias of the same advisory for the same package.
+    by_package = {}
+    for f in findings:
+        by_package.setdefault((f.crate.name, f.crate.version), []).append(f)
+    rank = {"none": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+    seen = set()
+    for group in by_package.values():
+        for first in group:
+            if id(first) in seen:
+                continue
+            ids = first.ids()
+            related = [first]
+            changed = True
+            while changed:
+                changed = False
+                for f in group:
+                    if all(f is not g for g in related) and f.ids() & ids:
+                        related.append(f)
+                        ids |= f.ids()
+                        changed = True
+            for f in related:
+                seen.add(id(f))
+            for f in related:
+                sources = [f] + [g for g in related if g is not f]
+                own = [x for x in f.severity_data if x[0] != "v4"]
+                evidence = list(own)
+                for g in sources[1:]:
+                    for x in g.severity_data:
+                        if x[0] != "v4" and x not in evidence:
+                            evidence.append(x)
+                if f.informational:
+                    f.severity = f"informational ({f.informational})"
+                    f.warning_category = "informational"
+                elif evidence:
+                    # Blocking if any computed score or database label is high or critical.
+                    top = max(evidence, key=lambda x: rank[x[1]])
+                    details = "; ".join(dict.fromkeys(x[2] for x in evidence))
+                    f.severity = f"{top[1]} ({details})"
+                    f.warning_category = None if rank[top[1]] >= 3 else top[1]
+                else:
+                    v4 = [x[2] for g in sources for x in g.severity_data if x[0] == "v4"]
+                    f.severity = ("unknown (CVSS v4 without a severity label; blocking)" if v4
+                                  else "unknown (no severity data; blocking)")
+                    f.warning_category = None
 
 
 # --------------------------------------------------------------------------
 # Report
 # --------------------------------------------------------------------------
 
+def _clean(text: str) -> str:
+    return " ".join(text.splitlines()).replace("|", "/")
+
+
 def _row(f: Finding) -> str:
     c = f.crate
     return (f"| {c.name} | {c.version} | {c.path} | {f.source} | {f.advisory} | "
-            f"{' '.join(f.summary.splitlines()).replace('|', '/')} | {f.patched} |")
+            f"{_clean(f.severity)} | {_clean(f.summary)} | {f.patched} |")
 
 
-HEADER = ("| Crate | Version | Path | Source | Advisory | Summary | Patched |\n"
-          "|---|---|---|---|---|---|---|")
+HEADER = ("| Crate | Version | Path | Source | Advisory | Severity | Summary | Patched |\n"
+          "|---|---|---|---|---|---|---|---|")
 
 
 def build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors, yanked=(),
-                 locked_count=0, unused_count=0) -> str:
+                 locked_count=0, unused=()) -> str:
     active = [f for f in findings if f.open()]
     ignored = [f for f in findings if f.ignored_by]
     accepted = [f for f in findings if not f.ignored_by and f.cargo_audit_id]
-    informational = [f for f in findings if not f.ignored_by and not f.cargo_audit_id and f.informational]
+    warnings = [f for f in findings if not f.ignored_by and not f.cargo_audit_id and f.warning_category]
     repos = {c.repo.lower() for c in crates if c.repo}
     lines = ["# Crate advisory check", "",
              f"Checked {locked_count} unique Cargo.lock packages and {len(crates)} vendored crates present in Cargo.lock "
-             f"from {len(repos)} upstream GitHub repositories. Skipped {unused_count} vendored crates not in Cargo.lock.", ""]
+             f"from {len(repos)} upstream GitHub repositories. Skipped {len(unused)} vendored crates not in Cargo.lock.", ""]
     if errors:
         lines += ["## Errors (check failed)", ""] + [f"- {e}" for e in errors] + [""]
     if active:
         lines += [f"## Findings: {len(active)}", "", HEADER] + [_row(f) for f in active] + [""]
     elif not errors:
-        lines += ["No unignored findings.", ""]
+        lines += ["No blocking findings.", ""]
     if accepted:
+        crates_accepted = sorted({f.crate.name for f in accepted})
         lines += [f"## Accepted by cargo-audit: {len(accepted)}", "",
-                  "<details>", f"<summary>Show {len(accepted)} findings accepted in {AUDIT_WORKFLOW} or {AUDIT_CONFIG}</summary>", "",
+                  f"Accepted in {AUDIT_WORKFLOW} or {AUDIT_CONFIG}, for: {', '.join(crates_accepted)}.", "",
+                  "<details>", f"<summary>Show {len(accepted)} accepted findings</summary>", "",
                   "| Crate | Version | Advisory | Accepted cargo-audit ID |", "|---|---|---|---|"] + [
                   f"| {f.crate.name} | {f.crate.version} | {f.advisory} | {f.cargo_audit_id} |" for f in accepted] + [
                   "", "</details>", ""]
-    if informational:
-        lines += [f"## Warnings: informational RustSec advisories: {len(informational)}", "",
-                  "<details>", f"<summary>Show {len(informational)} informational advisories</summary>", "",
-                  "| Crate | Version | Advisory | Category | Summary |", "|---|---|---|---|---|"] + [
-                  f"| {f.crate.name} | {f.crate.version} | {f.advisory} | {f.informational} | "
-                  f"{' '.join(f.summary.splitlines()).replace('|', '/')} |" for f in informational] + [
-                  "", "</details>", ""]
-    if yanked:
-        lines += [f"## Warnings: yanked versions on crates.io: {len(yanked)}", "",
-                  "| Crate | Version | Path |", "|---|---|---|"] + [
-            f"| {c.name} | {c.version} | {c.path} |" for c in yanked] + [""]
     if ignored:
         hdr = HEADER.replace("| Patched |", "| Patched | Ignore reason |")
         lines += [f"## Ignored findings: {len(ignored)}", "", hdr, hdr.splitlines()[1] + "---|"] + [
-            _row(f) + f" {f.ignored_by['reason'].replace('|', '/')} |" for f in ignored] + [""]
-    stale = [e for e in ignores if not e["used"]]
-    if stale:
-        lines += ["## Warnings: stale ignore entries", ""] + [
-            f"- {e['id']} ({e['crate']} {e['version']}) matched nothing" for e in stale] + [""]
+            _row(f) + f" {_clean(f.ignored_by['reason'])} |" for f in ignored] + [""]
+
+    warn = []
+    for f in warnings:
+        warn.append(f"- Warning: {f.crate.name} {f.crate.version} ({f.crate.path}): {f.source} "
+                    f"{f.advisory}: {_clean(f.severity)}. {_clean(f.summary)} Patched: {f.patched}")
+    for c in yanked:
+        warn.append(f"- Warning: {c.name} {c.version} ({c.path}): yanked on crates.io.")
+    for e in ignores:
+        if not e["used"]:
+            warn.append(f"- Warning: stale ignore entry {e['id']} ({e['crate']} {e['version']}) matched nothing.")
+    for c in unchecked:
+        warn.append(f"- Warning: {c.name} {c.version} ({c.path}): not checked against repository advisories: {c.repo_note}.")
+    for n, v in not_published:
+        warn.append(f"- Warning: {n} {v}: not published on crates.io; yank status not applicable.")
+    if unused:
+        warn.append(f"- Warning: skipped {len(unused)} vendored crates whose name and version are not in Cargo.lock.")
+    if warn:
+        informational = sum(f.warning_category == "informational" for f in warnings)
+        lines += [f"## Warnings: {len(warn)}", "",
+                  f"Low/medium or other nonblocking advisories: {len(warnings) - informational}. "
+                  f"Informational RustSec advisories: {informational}. Yanked: {len(yanked)}. "
+                  f"Other warnings: {len(warn) - len(warnings) - len(yanked)}.", ""] + warn + [""]
     if UNAUTH_FALLBACK:
         lines += ["## Notes", "", "- GitHub token refused for repository advisories of "
                   + ", ".join(sorted(UNAUTH_FALLBACK)) + "; read without authentication.", ""]
-    if unchecked:
-        lines += [f"## Not checked against repository advisories: {len(unchecked)}", ""] + [
-            f"- {c.name} {c.version} ({c.path}): {c.repo_note}" for c in unchecked] + [""]
-    if not_published:
-        lines += [f"## Not published on crates.io (yank status not applicable): {len(not_published)}", ""] + [
-            f"- {n} {v}" for n, v in not_published] + [""]
     return "\n".join(lines)
 
 
@@ -808,6 +1047,7 @@ def run(root: Path, ignore_path: Path) -> int:
     accepted, denied = load_cargo_audit(root)
     findings: list[Finding] = []
     unparsed: list[str] = []
+    severity_errors: list[str] = []
 
     unique_repos = {}
     for c in crates:
@@ -822,7 +1062,7 @@ def run(root: Path, ignore_path: Path) -> int:
                 advisories[r.lower()] = fut.result()
             except SourceError as e:
                 errors.append(f"repository advisories for {r}: {e}")
-    findings += match_repo_advisories(crates, advisories, unparsed)
+    findings += match_repo_advisories(crates, advisories, unparsed, severity_errors)
     vendored_pairs = {(c.name, c.version) for c in crates}
     # Reuse the fetched repository advisories for locked packages from the same
     # upstream projects; some of these advisories are absent from OSV.
@@ -835,7 +1075,7 @@ def run(root: Path, ignore_path: Path) -> int:
     for repo in repos:
         names = advisory_names.get(repo.lower(), set())
         related = [Crate(c.path, c.name, c.version, repo) for c in others if _norm(c.name) in names]
-        findings += match_repo_advisories(related, advisories, unparsed)
+        findings += match_repo_advisories(related, advisories, unparsed, severity_errors)
 
     pairs = sorted({(c.name, c.version) for c in crates})
     try:
@@ -857,7 +1097,9 @@ def run(root: Path, ignore_path: Path) -> int:
                         continue
                     findings.append(Finding(c, "OSV", i, d.get("summary") or "", osv_fixed(d, c.name),
                                             set(d.get("aliases") or []),
-                                            informational=osv_informational(d, c, i)))
+                                            informational=osv_informational(d, c, i),
+                                            severity_data=recorded_severity(
+                                                severity_errors, c, i, lambda: osv_severity(d, c, i))))
     except SourceError as e:
         errors.append(f"OSV: {e}")
 
@@ -873,11 +1115,13 @@ def run(root: Path, ignore_path: Path) -> int:
         errors.append(f"crates.io: {e}")
 
     errors += [f"unparseable advisory range: {u}" for u in dict.fromkeys(unparsed)]
+    errors += [f"severity data: {e}" for e in dict.fromkeys(severity_errors)]
+    apply_severity(findings)
     apply_ignores(findings, ignores)
     apply_cargo_audit(findings, accepted, denied)
     unchecked = [c for c in crates if not c.repo]
     report = build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors, yanked,
-                          len(locked), len(all_vendored) - len(crates))
+                          len(locked), [c for c in all_vendored if (c.name, c.version) not in locked_pairs])
     print(report)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

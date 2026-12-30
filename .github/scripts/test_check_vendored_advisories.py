@@ -18,20 +18,20 @@ checker = importlib.util.module_from_spec(spec)
 sys.modules["checker"] = checker
 spec.loader.exec_module(checker)
 
-# Repository advisory GHSA-2hwm-f3w3-mqh4 as published on risc0/risc0.
-GHSA_2HWM = {
-    "ghsa_id": "GHSA-2hwm-f3w3-mqh4",
+# Synthetic repository advisory.
+EXAMPLE_ADVISORY = {
+    "ghsa_id": "GHSA-xxxx-xxxx-xxxx",
     "state": "published",
-    "summary": "Forged receipts in RISC Zero zkVM",
-    "identifiers": [{"type": "GHSA", "value": "GHSA-2hwm-f3w3-mqh4"}],
+    "summary": "Synthetic advisory for example-crate",
+    "identifiers": [{"type": "GHSA", "value": "GHSA-xxxx-xxxx-xxxx"}],
     "vulnerabilities": [
-        {"package": {"ecosystem": "rust", "name": "risc0-zkvm"},
+        {"package": {"ecosystem": "rust", "name": "example-crate"},
          "vulnerable_version_range": "< 3.2.0", "patched_versions": "3.2.0"},
-        {"package": {"ecosystem": "rust", "name": "risc0-circuit-rv32im"},
+        {"package": {"ecosystem": "rust", "name": "example-unused"},
          "vulnerable_version_range": "< 4.2.0", "patched_versions": "4.2.0"},
-        {"package": {"ecosystem": "rust", "name": "risc0-circuit-recursion"},
+        {"package": {"ecosystem": "rust", "name": "example-other"},
          "vulnerable_version_range": "< 4.2.0", "patched_versions": "4.2.0"},
-        {"package": {"ecosystem": "rust", "name": "risc0-groth16"},
+        {"package": {"ecosystem": "rust", "name": "example-locked"},
          "vulnerable_version_range": "< 3.0.7", "patched_versions": "3.0.7"},
     ],
 }
@@ -41,7 +41,7 @@ class RangeTests(unittest.TestCase):
     def check(self, version, vrange, expected):
         self.assertEqual(checker.range_matches(version, vrange), expected, f"{version} in {vrange!r}")
 
-    def test_risc0_advisory_ranges(self):
+    def test_example_advisory_ranges(self):
         self.check("3.1.0", "< 3.2.0", True)
         self.check("3.2.0", "< 3.2.0", False)
         self.check("3.2.1", "< 3.2.0", False)
@@ -80,7 +80,7 @@ class RangeTests(unittest.TestCase):
         self.check("0.23.0", "v0.20.1 .. v0.26.1", True)
         self.check("0.25.2", "0.25.0-alpha.3 ... 0.25.2", False)
         self.check("0.25.1", "0.25.0-alpha.3 ... 0.25.2", True)
-        self.check("0.25.2", "hickory-proto 0.3.1 .. 0.26.0", True)
+        self.check("0.25.2", "example-crate 0.3.1 .. 0.26.0", True)
 
     def test_prereleases(self):
         self.check("0.26.0-alpha.1", "<= 0.26.0-alpha.1", True)
@@ -99,37 +99,37 @@ class RangeTests(unittest.TestCase):
 
 
 class AdvisoryMatchTests(unittest.TestCase):
-    def crate(self, name, version, repo="risc0/risc0"):
+    def crate(self, name, version, repo="example/project"):
         return checker.Crate(f"vendor/{name}", name, version, repo)
 
     def match(self, crates):
         unparsed = []
-        found = checker.match_repo_advisories(crates, {"risc0/risc0": [GHSA_2HWM]}, unparsed)
+        found = checker.match_repo_advisories(crates, {"example/project": [EXAMPLE_ADVISORY]}, unparsed)
         return [(f.crate.name, f.crate.version, f.advisory, f.patched) for f in found], unparsed
 
     def test_vendored_3_1_0_is_flagged(self):
-        found, unparsed = self.match([self.crate("risc0-zkvm", "3.1.0"),
-                                      self.crate("risc0-circuit-rv32im", "4.1.0")])
+        found, unparsed = self.match([self.crate("example-crate", "3.1.0"),
+                                      self.crate("example-unused", "4.1.0")])
         self.assertEqual(found, [
-            ("risc0-zkvm", "3.1.0", "GHSA-2hwm-f3w3-mqh4", "3.2.0"),
-            ("risc0-circuit-rv32im", "4.1.0", "GHSA-2hwm-f3w3-mqh4", "4.2.0"),
+            ("example-crate", "3.1.0", "GHSA-xxxx-xxxx-xxxx", "3.2.0"),
+            ("example-unused", "4.1.0", "GHSA-xxxx-xxxx-xxxx", "4.2.0"),
         ])
         self.assertEqual(unparsed, [])
 
     def test_fixed_3_2_0_is_not_flagged(self):
-        found, _ = self.match([self.crate("risc0-zkvm", "3.2.0"),
-                               self.crate("risc0-circuit-rv32im", "4.2.0")])
+        found, _ = self.match([self.crate("example-crate", "3.2.0"),
+                               self.crate("example-unused", "4.2.0")])
         self.assertEqual(found, [])
 
     def test_other_package_or_repo_is_not_flagged(self):
-        found, _ = self.match([self.crate("risc0-zkp", "3.0.6"),
-                               self.crate("risc0-zkvm", "3.1.0", repo="example/other")])
+        found, _ = self.match([self.crate("example-zkp", "3.0.6"),
+                               self.crate("example-crate", "3.1.0", repo="example/other")])
         self.assertEqual(found, [])
 
     def test_underscore_names_match(self):
-        adv = dict(GHSA_2HWM, vulnerabilities=[{"package": {"ecosystem": "rust", "name": "risc0_zkvm"},
+        adv = dict(EXAMPLE_ADVISORY, vulnerabilities=[{"package": {"ecosystem": "rust", "name": "example_crate"},
                                                 "vulnerable_version_range": "< 3.2.0", "patched_versions": "3.2.0"}])
-        found = checker.match_repo_advisories([self.crate("risc0-zkvm", "3.1.0")], {"risc0/risc0": [adv]}, [])
+        found = checker.match_repo_advisories([self.crate("example-crate", "3.1.0")], {"example/project": [adv]}, [])
         self.assertEqual(len(found), 1)
 
 
@@ -213,7 +213,7 @@ def osv_detail(events=None):
     if events is None:
         events = [{"introduced": "0"}, {"fixed": "9.0.0"}]
     return {"summary": "test advisory", "affected": [
-        {"package": {"name": "risc0-zkvm", "ecosystem": "crates.io"},
+        {"package": {"name": "example-crate", "ecosystem": "crates.io"},
          "ranges": [{"type": "SEMVER", "events": events}]}]}
 
 
@@ -222,27 +222,27 @@ class RunTests(unittest.TestCase):
                     lock_vendor=True, workflow=None, audit_config=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            crate = root / "vendor" / "risc0-zkvm"
+            crate = root / "vendor" / "example-crate"
             crate.mkdir(parents=True)
             (crate / "Cargo.toml").write_text(
-                f'[package]\nname = "risc0-zkvm"\nversion = "{version}"\n'
-                'repository = "https://github.com/risc0/risc0"\n'
+                f'[package]\nname = "example-crate"\nversion = "{version}"\n'
+                'repository = "https://github.com/example/project"\n'
                 '[dependencies]\nregistry-dep = "1.0"\n')
             unused = root / "vendor" / "unused"
             unused.mkdir()
             (unused / "Cargo.toml").write_text(
-                '[package]\nname = "risc0-circuit-rv32im"\nversion = "4.1.0"\n'
-                'repository = "https://github.com/risc0/risc0"\n')
+                '[package]\nname = "example-unused"\nversion = "4.1.0"\n'
+                'repository = "https://github.com/example/project"\n')
             lock = ''
             if lock_vendor:
-                lock += f'[[package]]\nname = "risc0-zkvm"\nversion = "{version}"\n'
+                lock += f'[[package]]\nname = "example-crate"\nversion = "{version}"\n'
             lock += (
                 '[[package]]\nname = "registry-dep"\nversion = "1.0.0"\n'
                 'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
                 '[[package]]\nname = "registry-dep"\nversion = "1.0.0"\n'
                 'source = "git+https://github.com/example/registry-dep#abc"\n'
                 '[[package]]\nname = "local-dep"\nversion = "0.1.0"\n'
-                '[[package]]\nname = "risc0-groth16"\nversion = "3.0.6"\n'
+                '[[package]]\nname = "example-locked"\nversion = "3.0.6"\n'
                 'source = "registry+https://github.com/rust-lang/crates.io-index"\n')
             (root / "Cargo.lock").write_text(lock)
             (root / ".github" / "workflows").mkdir(parents=True)
@@ -259,14 +259,14 @@ class RunTests(unittest.TestCase):
 
             def osv(pairs):
                 queried.extend(pairs)
-                return {("risc0-zkvm", version): ["RUSTSEC-2099-0001"]} if osv_hit else {}
+                return {("example-crate", version): ["RUSTSEC-2099-0001"]} if osv_hit else {}
 
             def crates_io(pairs):
                 yanked_queried.extend(pairs)
                 return {p: "yanked" if yanked else "ok" for p in pairs}
 
             out = io.StringIO()
-            with mock.patch.object(checker, "fetch_repo_advisories", return_value=[advisory or GHSA_2HWM]), \
+            with mock.patch.object(checker, "fetch_repo_advisories", return_value=[advisory or EXAMPLE_ADVISORY]), \
                  mock.patch.object(checker, "osv_query", side_effect=osv), \
                  mock.patch.object(checker, "osv_details", return_value={
                      "RUSTSEC-2099-0001": detail if detail is not None else osv_detail()}), \
@@ -274,27 +274,26 @@ class RunTests(unittest.TestCase):
                  mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), \
                  contextlib.redirect_stdout(out):
                 code = checker.run(root, ignore)
-            expected = [("local-dep", "0.1.0"), ("registry-dep", "1.0.0"), ("risc0-groth16", "3.0.6")]
+            expected = [("local-dep", "0.1.0"), ("registry-dep", "1.0.0"), ("example-locked", "3.0.6")]
             if lock_vendor:
-                expected.append(("risc0-zkvm", version))
+                expected.append(("example-crate", version))
             self.assertEqual(sorted(queried), sorted(expected))
-            self.assertEqual(yanked_queried, [("risc0-zkvm", version)] if lock_vendor else [])
+            self.assertEqual(yanked_queried, [("example-crate", version)] if lock_vendor else [])
             self.assertEqual(out.getvalue().strip(), summary.read_text().strip())
             return code, out.getvalue()
 
     def test_yanked_version_is_only_a_warning(self):
-        code, out = self.run_checker("3.2.0", yanked=True, advisory=dict(GHSA_2HWM, vulnerabilities=[]))
+        code, out = self.run_checker("3.2.0", yanked=True, advisory=dict(EXAMPLE_ADVISORY, vulnerabilities=[]))
         self.assertEqual(code, 0)
-        self.assertIn("## Warnings: yanked versions on crates.io: 1", out)
-        self.assertIn("| risc0-zkvm | 3.2.0 | vendor/risc0-zkvm |", out)
-        self.assertIn("No unignored findings.", out)
+        self.assertIn("- Warning: example-crate 3.2.0 (vendor/example-crate): yanked on crates.io.", out)
+        self.assertIn("No blocking findings.", out)
 
     def test_advisories_fail_with_or_without_yank(self):
-        no_repo = dict(GHSA_2HWM, vulnerabilities=[])
+        no_repo = dict(EXAMPLE_ADVISORY, vulnerabilities=[])
         for yanked in (False, True):
             code, out = self.run_checker("3.1.0", yanked=yanked)
             self.assertEqual(code, 1)
-            self.assertIn("## Findings: 2", out)  # vendored risc0-zkvm and locked risc0-groth16
+            self.assertIn("## Findings: 2", out)  # vendored example-crate and locked example-locked
             code, out = self.run_checker("3.2.0", yanked=yanked, osv_hit=True, advisory=no_repo)
             self.assertEqual(code, 1)
             self.assertIn("RUSTSEC-2099-0001", out)
@@ -302,25 +301,25 @@ class RunTests(unittest.TestCase):
     def test_unused_vendored_crate_is_skipped(self):
         code, out = self.run_checker("3.2.0", yanked=False)
         self.assertIn("Skipped 1 vendored crates not in Cargo.lock.", out)
-        self.assertNotIn("risc0-circuit-rv32im", out)
+        self.assertNotIn("example-unused", out)
         code, out = self.run_checker("3.1.0", yanked=False, lock_vendor=False)
         self.assertIn("Skipped 2 vendored crates not in Cargo.lock.", out)
-        self.assertNotIn("| risc0-zkvm |", out)
+        self.assertNotIn("| example-crate |", out)
 
     def test_unparsed_repository_range_fails(self):
         for bad in ("< commit 0822030", ">= 1.0, nonsense", "* || bogus"):
-            advisory = dict(GHSA_2HWM, vulnerabilities=[{
-                "package": {"ecosystem": "rust", "name": "risc0-zkvm"},
+            advisory = dict(EXAMPLE_ADVISORY, vulnerabilities=[{
+                "package": {"ecosystem": "rust", "name": "example-crate"},
                 "vulnerable_version_range": bad, "patched_versions": ""}])
             with self.subTest(bad=bad):
                 code, out = self.run_checker("3.2.0", yanked=False, advisory=advisory)
                 self.assertEqual(code, 2)
                 self.assertIn("## Errors (check failed)", out)
-                self.assertIn("unparseable advisory range: risc0-zkvm 3.2.0", out)
-                self.assertIn("GHSA-2hwm-f3w3-mqh4", out)
+                self.assertIn("unparseable advisory range: example-crate 3.2.0", out)
+                self.assertIn("GHSA-xxxx-xxxx-xxxx", out)
 
     def test_unparsed_osv_range_fails(self):
-        no_repo = dict(GHSA_2HWM, vulnerabilities=[])
+        no_repo = dict(EXAMPLE_ADVISORY, vulnerabilities=[])
         for events in ([], [{"introduced": "0"}, {"fixed": "unknown"}],
                        [{"introduced": "0"}, {"unexpected": "1.0.0"}],
                        [{"introduced": "0", "fixed": "1.0.0"}]):
@@ -356,9 +355,9 @@ class RunTests(unittest.TestCase):
         return "\n".join(lines) + "\n"
 
     def test_cargo_audit_accepts_osv_and_repo_findings_by_alias(self):
-        advisory = dict(GHSA_2HWM, vulnerabilities=[GHSA_2HWM["vulnerabilities"][0]])
+        advisory = dict(EXAMPLE_ADVISORY, vulnerabilities=[EXAMPLE_ADVISORY["vulnerabilities"][0]])
         detail = osv_detail()
-        detail["aliases"] = [GHSA_2HWM["ghsa_id"]]
+        detail["aliases"] = [EXAMPLE_ADVISORY["ghsa_id"]]
         workflow = self.audit_workflow("--ignore RUSTSEC-2099-0001")
         code, out = self.run_checker("3.1.0", yanked=False, osv_hit=True, advisory=advisory,
                                      detail=detail, workflow=workflow)
@@ -370,26 +369,26 @@ class RunTests(unittest.TestCase):
         detail = osv_detail()
         detail["aliases"] = ["RUSTSEC-2099-0002"]
         code, out = self.run_checker("3.2.0", yanked=False, osv_hit=True,
-                                     advisory=dict(GHSA_2HWM, vulnerabilities=[]), detail=detail,
+                                     advisory=dict(EXAMPLE_ADVISORY, vulnerabilities=[]), detail=detail,
                                      audit_config='[advisories]\nignore = ["RUSTSEC-2099-0002"]\n')
         self.assertEqual(code, 0, out)
         self.assertIn("## Accepted by cargo-audit: 1", out)
 
         # A commented-out ID does not accept anything.
         code, out = self.run_checker("3.2.0", yanked=False, osv_hit=True,
-                                     advisory=dict(GHSA_2HWM, vulnerabilities=[]),
+                                     advisory=dict(EXAMPLE_ADVISORY, vulnerabilities=[]),
                                      workflow="# cargo audit --ignore RUSTSEC-2099-0001\ncargo audit\n")
         self.assertEqual(code, 1, out)
 
     def test_unrelated_advisory_is_not_accepted_by_cargo_audit(self):
         code, out = self.run_checker("3.2.0", yanked=False, osv_hit=True,
-                                     advisory=dict(GHSA_2HWM, vulnerabilities=[]),
+                                     advisory=dict(EXAMPLE_ADVISORY, vulnerabilities=[]),
                                      workflow="cargo audit --ignore RUSTSEC-2099-0002\n")
         self.assertEqual(code, 1, out)
         self.assertIn("## Findings: 1", out)
 
     def test_informational_rustsec_is_a_warning(self):
-        no_repo = dict(GHSA_2HWM, vulnerabilities=[])
+        no_repo = dict(EXAMPLE_ADVISORY, vulnerabilities=[])
         for category in ("unmaintained", "unsound", "notice"):
             for top_level in (False, True):
                 with self.subTest(category=category, top_level=top_level):
@@ -399,27 +398,27 @@ class RunTests(unittest.TestCase):
                     code, out = self.run_checker("3.2.0", yanked=False, osv_hit=True,
                                                  advisory=no_repo, detail=detail)
                     self.assertEqual(code, 0, out)
-                    self.assertIn("## Warnings: informational RustSec advisories: 1", out)
+                    self.assertIn("Informational RustSec advisories: 1.", out)
 
     def test_ghsa_and_repo_advisories_are_never_informational(self):
-        c = checker.Crate("vendor/risc0-zkvm", "risc0-zkvm", "3.1.0", None)
+        c = checker.Crate("vendor/example-crate", "example-crate", "3.1.0", None)
         detail = osv_detail()
         detail["database_specific"] = {"informational": "unmaintained"}
-        self.assertIsNone(checker.osv_informational(detail, c, "GHSA-2222-3333-4444"))
-        detail["aliases"] = [GHSA_2HWM["ghsa_id"]]
-        advisory = dict(GHSA_2HWM, vulnerabilities=[GHSA_2HWM["vulnerabilities"][0]])
+        self.assertIsNone(checker.osv_informational(detail, c, "GHSA-yyyy-yyyy-yyyy"))
+        detail["aliases"] = [EXAMPLE_ADVISORY["ghsa_id"]]
+        advisory = dict(EXAMPLE_ADVISORY, vulnerabilities=[EXAMPLE_ADVISORY["vulnerabilities"][0]])
         code, out = self.run_checker("3.1.0", yanked=False, osv_hit=True, advisory=advisory, detail=detail)
         self.assertEqual(code, 1, out)
         self.assertIn("## Findings: 1", out)
-        self.assertIn("## Warnings: informational RustSec advisories: 1", out)
+        self.assertIn("Informational RustSec advisories: 1.", out)
 
-    def test_cargo_audit_deny_makes_informational_a_failure(self):
+    def test_cargo_audit_deny_does_not_change_severity_policy(self):
         detail = osv_detail()
         detail["affected"][0]["database_specific"] = {"informational": "unmaintained"}
         code, out = self.run_checker("3.2.0", yanked=False, osv_hit=True,
-                                     advisory=dict(GHSA_2HWM, vulnerabilities=[]), detail=detail,
+                                     advisory=dict(EXAMPLE_ADVISORY, vulnerabilities=[]), detail=detail,
                                      workflow="cargo audit -D warnings\n")
-        self.assertEqual(code, 1, out)
+        self.assertEqual(code, 0, out)
 
     def test_malformed_cargo_audit_configuration_fails(self):
         cases = [
@@ -442,6 +441,113 @@ class RunTests(unittest.TestCase):
             root = Path(tmp)
             with self.assertRaises(checker.SourceError):
                 checker.load_cargo_audit(root)
+
+    def severity_run(self, detail=None, advisory=None):
+        if advisory is not None:
+            return self.run_checker("3.1.0", yanked=False, advisory=advisory)
+        return self.run_checker("3.2.0", yanked=False, osv_hit=True,
+                                advisory=dict(EXAMPLE_ADVISORY, vulnerabilities=[]), detail=detail)
+
+    def test_high_cvss_vector_blocks(self):
+        vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+        detail = osv_detail()
+        detail["severity"] = [{"type": "CVSS_V3", "score": vector}]
+        code, out = self.severity_run(detail=detail)
+        self.assertEqual(code, 1, out)
+        self.assertIn("high (OSV RUSTSEC-2099-0001", out)
+        self.assertIn("7.5", out)
+
+        advisory = dict(EXAMPLE_ADVISORY, cvss={"vector_string": vector})
+        code, out = self.severity_run(advisory=advisory)
+        self.assertEqual(code, 1, out)
+        self.assertIn("7.5", out)
+
+    def test_medium_cvss_vector_warns(self):
+        vector = "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N"
+        detail = osv_detail()
+        detail["severity"] = [{"type": "CVSS_V3", "score": vector}]
+        code, out = self.severity_run(detail=detail)
+        self.assertEqual(code, 0, out)
+        self.assertIn("- Warning: example-crate", out)
+        self.assertIn("5.3", out)
+        advisory = dict(EXAMPLE_ADVISORY, cvss_severities={"cvss_v3": {"vector_string": vector}})
+        code, out = self.severity_run(advisory=advisory)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("## Findings:", out)
+        self.assertIn("- Warning: example-crate", out)
+
+    def test_label_only_severity(self):
+        for label, expected in (("CRITICAL", 1), ("HIGH", 1), ("MODERATE", 0), ("LOW", 0)):
+            with self.subTest(label=label):
+                detail = osv_detail()
+                detail["database_specific"] = {"severity": label}
+                code, out = self.severity_run(detail=detail)
+                self.assertEqual(code, expected, out)
+                code, out = self.severity_run(advisory=dict(EXAMPLE_ADVISORY, severity=label.lower()))
+                self.assertEqual(code, expected, out)
+
+    def test_no_severity_data_blocks(self):
+        code, out = self.severity_run(detail=osv_detail())
+        self.assertEqual(code, 1, out)
+        self.assertIn("unknown (no severity data; blocking)", out)
+        code, out = self.severity_run(advisory=EXAMPLE_ADVISORY)
+        self.assertEqual(code, 1, out)
+        self.assertIn("unknown (no severity data; blocking)", out)
+
+    def test_unparseable_cvss_vector_fails(self):
+        for kind, vector in (("CVSS_V3", "garbage"),
+                             ("CVSS_V3", "CVSS:3.1/AV:N/AC:L"),
+                             ("CVSS_V3", "CVSS:3.1/AV:X/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"),
+                             ("CVSS_V3", "CVSS:3.1/AV:N/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"),
+                             ("CVSS_V4", "CVSS:4.0/AV:N")):
+            with self.subTest(vector=vector):
+                detail = osv_detail()
+                detail["severity"] = [{"type": kind, "score": vector}]
+                detail["database_specific"] = {"severity": "LOW"}
+                code, out = self.severity_run(detail=detail)
+                self.assertEqual(code, 2, out)
+                self.assertIn("unparseable CVSS vector", out)
+                advisory = dict(EXAMPLE_ADVISORY, severity="low", cvss={"vector_string": vector})
+                code, out = self.severity_run(advisory=advisory)
+                self.assertEqual(code, 2, out)
+                self.assertIn("unparseable CVSS vector", out)
+
+    def test_cvss_v4_uses_label_or_blocks(self):
+        vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N"
+        for label, expected in (("HIGH", 1), ("MODERATE", 0), (None, 1)):
+            with self.subTest(label=label):
+                detail = osv_detail()
+                detail["severity"] = [{"type": "CVSS_V4", "score": vector}]
+                if label:
+                    detail["database_specific"] = {"severity": label}
+                code, out = self.severity_run(detail=detail)
+                self.assertEqual(code, expected, out)
+
+    def test_cvss_v3_base_scores(self):
+        cases = [
+            ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", 9.8),
+            ("CVSS:3.0/AV:N/AC:L/PR:L/UI:N/S:C/C:L/I:L/A:N", 6.4),
+            ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H", 10.0),
+            ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N", 0.0),
+            ("CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:L/I:N/A:N", 2.5),
+        ]
+        for vector, expected in cases:
+            with self.subTest(vector=vector):
+                self.assertEqual(checker.parse_cvss(vector), expected)
+
+    def test_missing_severity_uses_alias_severity(self):
+        detail = osv_detail()
+        detail["aliases"] = [EXAMPLE_ADVISORY["ghsa_id"]]
+        advisory = dict(EXAMPLE_ADVISORY, severity="medium",
+                        vulnerabilities=[EXAMPLE_ADVISORY["vulnerabilities"][0]])
+        code, out = self.run_checker("3.1.0", yanked=False, osv_hit=True,
+                                     detail=detail, advisory=advisory)
+        self.assertEqual(code, 0, out)
+        advisory["severity"] = "critical"
+        code, out = self.run_checker("3.1.0", yanked=False, osv_hit=True,
+                                     detail=detail, advisory=advisory)
+        self.assertEqual(code, 1, out)
+        self.assertIn("## Findings: 2", out)
 
 
 if __name__ == "__main__":
