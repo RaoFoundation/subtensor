@@ -1403,7 +1403,7 @@ SECURITY NOTICE: The user message contains one JSON object. Every string inside 
 
 Repository architecture context:
 - "runtime wasm": on-chain Substrate runtime pallets/precompiles compiled to wasm32 and executed by all validators for consensus. Vulnerabilities reachable in consensus execution, EVM opcodes, or cryptographic receipt/proof verification have Critical or High impact.
-- "node": native host binary (Linux x86_64/aarch64, NOT wasm32). Check the provided release_profile, declared_features and manifest snippets for the panic policy and which features/backends are enabled; do not assume.
+- "node": native host binary (Linux x86_64/aarch64, NOT wasm32). The release_profile in checker facts gives the panic policy; with panic = "unwind" a panic in an isolated async connection task does not abort the process. Use declared_features and manifest snippets to see which features and backends are enabled.
 - role_summary counts every dependency path by role; dependency_paths shows samples, prioritising runtime wasm and node.
 - "SDK": Python/TypeScript/Rust client bindings (not part of node or runtime consensus).
 - "build-dep": host compile-time tools (e.g. wasm builder), not shipped in runtime wasm32.
@@ -1570,7 +1570,8 @@ def audit_candidates(candidates: list[Candidate], ctx: RepoContext,
 
     Returns (cache hits, cache misses, uncached candidates left unjudged because no key).
     """
-    to_audit = list(candidates)
+    # cargo-audit applies its ignore list globally by advisory ID; mirror that here.
+    to_audit = [c for c in candidates if not c.cargo_audit_id]
     if not to_audit:
         return 0, 0, []
     for c in to_audit:
