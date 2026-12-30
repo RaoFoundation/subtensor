@@ -47,8 +47,6 @@ def violations(tree: str) -> list[str]:
             for feature in re.split(r"[,\s]+", features)
         ):
             failures.add("wasmtime async or gc feature is enabled")
-        if name == "wasmtime" and "component-model" in re.split(r"[,\s]+", features):
-            failures.add("wasmtime component-model feature is enabled")
         if name == "wasmtime" and any(
             feature.startswith(("wasi", "component-model", "runtime"))
             for feature in re.split(r"[,\s]+", features)
@@ -95,7 +93,7 @@ def main() -> None:
         text=True,
     )
     if proc.returncode != 0:
-        raise SystemExit(proc.stderr.strip() or f"cargo tree failed with exit {proc.returncode}")
+        raise SystemExit((proc.stderr.strip() or f"cargo tree failed with exit {proc.returncode}")[:500])
     tree = proc.stdout
     if not tree.strip():
         raise SystemExit("Cargo returned an empty dependency graph")
