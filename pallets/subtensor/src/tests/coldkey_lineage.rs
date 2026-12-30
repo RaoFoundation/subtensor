@@ -126,6 +126,7 @@ fn test_coldkey_lineage_reverse_swap_does_not_cycle() {
 
         // c0 was killed; fund it again as a fresh destination for the reverse swap.
         add_balance_to_coldkey_account(&c0, ExistentialDeposit::get());
+        allow_coldkey_swap(c0, c1);
         assert_ok!(SubtensorModule::do_swap_coldkey(&c1, &c0));
 
         assert!(ColdkeySuccessor::<Test>::get(c0).is_none());
@@ -179,6 +180,7 @@ fn test_merge_into_used_destination_preserves_destination_lineage() {
         assert!(ColdkeyRoot::<Test>::get(victim).is_none());
         assert!(ColdkeySuccessor::<Test>::get(attacker).is_none());
 
+        allow_coldkey_swap(victim, attacker);
         assert_ok!(SubtensorModule::do_swap_coldkey(&attacker, &victim));
 
         // Destination identity unchanged; no shared lineage asserted.
@@ -208,6 +210,7 @@ fn test_merge_preserves_lineage_on_rotated_destination_without_staking() {
         assert_eq!(SubtensorModule::coldkey_root(&victim), prior_root);
 
         add_balance_to_coldkey_account(&attacker, ExistentialDeposit::get());
+        allow_coldkey_swap(victim, attacker);
         assert_ok!(SubtensorModule::do_swap_coldkey(&attacker, &victim));
 
         assert_eq!(ColdkeyRoot::<Test>::get(victim), Some(prior_root));

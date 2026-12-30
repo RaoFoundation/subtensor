@@ -6543,6 +6543,75 @@ fn sudo_set_flow_price_maturity_lambda() {
 }
 
 #[test]
+fn sudo_set_flow_price_liquidity_k() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(100);
+        assert_eq!(pallet_subtensor::FlowPriceLiquidityK::<Test>::get(), 0);
+        let value = 3_000_000_000_000u64;
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_set_flow_price_liquidity_k(origin, value),
+                DispatchError::BadOrigin
+            );
+        }
+        for extreme in [0u64, u64::MAX, value] {
+            assert_ok!(AdminUtils::sudo_set_flow_price_liquidity_k(
+                RuntimeOrigin::root(),
+                extreme
+            ));
+            assert_eq!(
+                pallet_subtensor::FlowPriceLiquidityK::<Test>::get(),
+                extreme
+            );
+        }
+        System::assert_last_event(RuntimeEvent::AdminUtils(
+            crate::Event::FlowPriceLiquidityKSet { value },
+        ));
+    });
+}
+
+#[test]
+fn sudo_set_max_subnet_emission_share() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(100);
+        assert_eq!(
+            pallet_subtensor::MaxSubnetEmissionShare::<Test>::get(),
+            10_000
+        );
+        let value = 2_500u16;
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_set_max_subnet_emission_share(origin, value),
+                DispatchError::BadOrigin
+            );
+        }
+        for invalid in [0u16, 10_001u16, u16::MAX] {
+            assert_noop!(
+                AdminUtils::sudo_set_max_subnet_emission_share(RuntimeOrigin::root(), invalid),
+                crate::Error::<Test>::ValueNotInBounds
+            );
+            assert_eq!(
+                pallet_subtensor::MaxSubnetEmissionShare::<Test>::get(),
+                10_000
+            );
+        }
+        for valid in [1u16, 10_000u16, value] {
+            assert_ok!(AdminUtils::sudo_set_max_subnet_emission_share(
+                RuntimeOrigin::root(),
+                valid
+            ));
+            assert_eq!(
+                pallet_subtensor::MaxSubnetEmissionShare::<Test>::get(),
+                valid
+            );
+        }
+        System::assert_last_event(RuntimeEvent::AdminUtils(
+            crate::Event::MaxSubnetEmissionShareSet { value },
+        ));
+    });
+}
+
+#[test]
 fn sudo_set_price_gate_enabled() {
     new_test_ext().execute_with(|| {
         System::set_block_number(100);

@@ -35,8 +35,15 @@ if (JSON.stringify(registeredSelectors) !== JSON.stringify(plannerSelectors)) {
     );
 }
 const plan = buildE2EPlan(manifest, all);
-assert.equal(plan.state_count, 9);
+assert.equal(plan.state_count, 13);
 assert.equal(plan.shield_count, 1);
+assert.deepEqual(
+    plan.state_matrix.include.filter(({ test }) => test === "zombienet_coldkey_swap" || test === "zombienet_subnets"),
+    [
+        { test: "zombienet_coldkey_swap", binary: "fast" },
+        { test: "zombienet_subnets", binary: "fast" },
+    ]
+);
 assert.deepEqual(
     plan.build_matrix.include.map(({ variant }) => variant),
     ["release", "fast"]
@@ -66,17 +73,36 @@ const evmOnly = buildE2EPlan(manifest, {
     subnets: false,
     shield: false,
 });
-assert.equal(evmOnly.state_count, 3);
+assert.equal(evmOnly.state_count, 4);
 assert.equal(evmOnly.build_count, 1);
 assert.equal(evmOnly.build_matrix.include[0].variant, "fast");
 
+const devOnly = buildE2EPlan(manifest, {
+    ...all,
+    evm: false,
+    staking: false,
+    coldkey_swap: false,
+    subnets: false,
+    shield: false,
+});
+assert.deepEqual(devOnly.state_matrix.include, [
+    { test: "dev_a", binary: "release" },
+    { test: "dev_b", binary: "release" },
+]);
+assert.equal(devOnly.build_count, 1);
+assert.equal(devOnly.build_matrix.include[0].variant, "release");
+
 const future = structuredClone(manifest);
 future.suites.evm.shards.push({
-    name: "zombienet_evm_d",
+    name: `zombienet_evm_${String.fromCharCode(97 + future.suites.evm.shards.length)}`,
     files: ["suites/zombienet_evm/future.test.ts"],
 });
 const futurePlan = buildE2EPlan(validateShardManifest(future), all);
-assert.equal(futurePlan.state_count, 10, "a proposed shard must enter the matrix without changing trusted code");
+assert.equal(
+    futurePlan.state_count,
+    plan.state_count + 1,
+    "a proposed shard must enter the matrix without changing trusted code"
+);
 
 const unsafe = structuredClone(manifest);
 unsafe.suites.evm.shards[0].files = ["suites/zombienet_evm/../zombienet_shield/00.00-basic.test.ts"];
@@ -98,22 +124,34 @@ try {
         /Unassigned test files: suites\/zombienet_evm\/nested\/future\.test\.ts[\s\S]*Fix: edit ts-tests\/e2e-shards\.json/,
         "nested test files must not bypass shard coverage"
     );
+    rmSync(nested);
+    const nestedDev = join(coverageRoot, "suites/dev/subtensor/limit-orders/test-future.ts");
+    mkdirSync(dirname(nestedDev), { recursive: true });
+    writeFileSync(nestedDev, "");
+    assert.throws(
+        () => validateManifestCoverage(manifest, coverageRoot),
+        /Unassigned test files: suites\/dev\/subtensor\/limit-orders\/test-future\.ts[\s\S]*Fix: edit ts-tests\/e2e-shards\.json/,
+        "nested dev test files must not bypass shard coverage"
+    );
 } finally {
     rmSync(coverageRoot, { recursive: true, force: true });
 }
 
 const baseConfig = {
     environments: [
+        { name: "dev", multiThreads: 6, runScripts: ["generate-types.sh", "build-dev-spec.sh"] },
         { name: "zombienet_evm", vitestArgs: { bail: 1 } },
         { name: "zombienet_staking", vitestArgs: { bail: 1 } },
         { name: "zombienet_shield", vitestArgs: { bail: 1 }, envVars: ["SHIELD_RUNTIME=release"] },
     ],
 };
 const materialized = materializeShardEnvironments(baseConfig, manifest);
-assert.equal(materialized.environments.length, 11);
+assert.equal(materialized.environments.length, 16);
 assert.deepEqual(materialized.environments.find(({ name }) => name === "zombienet_evm_a").include, [
     "suites/zombienet_evm/01-contract-deploy-call.test.ts",
 ]);
+assert.equal(materialized.environments.find(({ name }) => name === "dev_a").multiThreads, 6);
+assert.equal(materialized.environments.find(({ name }) => name === "dev_b").multiThreads, 6);
 assert.equal(materialized.environments.find(({ name }) => name === "zombienet_shield_a").vitestArgs.maxConcurrency, 6);
 
 // Pull requests may run the shards with 2 s blocks. The default, which pushes

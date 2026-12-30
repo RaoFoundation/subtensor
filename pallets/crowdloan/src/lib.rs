@@ -511,12 +511,6 @@ pub mod pallet {
                 Error::<T>::ContributionTooLow
             );
 
-            // Ensure the crowdloan has not reached the maximum number of contributors
-            ensure!(
-                crowdloan.contributors_count < T::MaxContributors::get(),
-                Error::<T>::MaxContributorsReached
-            );
-
             // Compute how much room is left before the crowdloan reaches its cap.
             let left_to_raise = crowdloan
                 .cap
@@ -556,6 +550,12 @@ pub mod pallet {
                         .checked_add(&amount)
                         .ok_or(Error::<T>::Overflow)?
                 } else {
+                    // Enforce MaxContributors only for new contributors so existing ones
+                    // (including the creator) can still top up when contributor slots are full.
+                    ensure!(
+                        crowdloan.contributors_count < T::MaxContributors::get(),
+                        Error::<T>::MaxContributorsReached
+                    );
                     // We have a new contribution
                     crowdloan.contributors_count = crowdloan
                         .contributors_count

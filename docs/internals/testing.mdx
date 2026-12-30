@@ -132,10 +132,12 @@ pnpm moonwall test zombienet_subnets
 sudo pnpm moonwall test zombienet_staking
 ```
 
-In CI, `zombienet_shield` runs with 12-second blocks on pushes to `main`, on
-pull requests that change Shield, consensus or block-time code, and on pull
-requests with the `shield-12s` label. Other pull requests run the same tests
-with 2-second blocks, on a runtime built with the `two-second-blocks` feature.
+In CI, `zombienet_shield` runs with 12-second blocks on pushes to `main` and on
+pull requests with the `shield-12s` label (re-run the check if added after
+opening). Other pull requests run the same tests with 2-second blocks, on a
+runtime built with the `two-second-blocks` feature. Add the label when a change
+waits a fixed time in Shield or consensus code: such a wait can fit 2-second
+blocks and fail with 12-second ones.
 
 Moonwall lets you also run the testing environment without performing any
 tests on it, as a method for you to manually test certain things:

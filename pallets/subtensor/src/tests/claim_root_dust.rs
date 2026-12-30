@@ -1343,3 +1343,326 @@ fn get_all_validator_baskets_excludes_zero_share_funds() {
         assert_eq!(reopened[0].shares, SHARE);
     });
 }
+
+#[test]
+fn swap_basket_alpha_for_tao_chunks_preserves_partial_proceeds_when_tail_hits_floor() {
+    new_test_ext(1).execute_with(|| {
+        let owner_hk = U256::from(21_001);
+        let owner_ck = U256::from(21_002);
+        let netuid = add_dynamic_network(&owner_hk, &owner_ck);
+        remove_owner_registration_stake(netuid);
+        let min_res = u64::from(SwapMinimumReserve::get());
+        let tao_before = min_res * 100;
+        let alpha_before = 1_000_000u64;
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(tao_before));
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha_before));
+
+        // 2000x the input reserve exceeds one chunk (`MAX_SWAP_INPUT_RESERVE_MULTIPLIER = 1000`).
+        // Chunk 1 realizes TAO and returns the unsellable tail without burning; sold + unsold == input.
+        let sell_alpha = AlphaBalance::from(alpha_before * 2_000);
+        let (realized, unsold) =
+            SubtensorModule::swap_basket_alpha_for_tao_chunks(netuid, sell_alpha)
+                .expect("partial proceeds must be preserved instead of rolling back");
+        assert!(realized > TaoBalance::ZERO);
+        assert!(unsold > AlphaBalance::ZERO);
+        assert!(SubnetTAO::<Test>::get(netuid).to_u64() >= min_res);
+        let sold = SubnetAlphaIn::<Test>::get(netuid)
+            .to_u64()
+            .saturating_sub(alpha_before);
+        assert_eq!(sold.saturating_add(unsold.to_u64()), sell_alpha.to_u64());
+
+        // On a dissolved subnet hitting PriceLimit (spot <= 1e-6 TAO/alpha, reserves > min_res),
+        // `convert_basket_holding_to_root` writes off the holding cleanly and returns true.
+        let escrow = SubtensorModule::get_beta_escrow_account_id();
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(min_res * 10));
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(min_res * 10_000_000_000));
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &owner_hk,
+            &escrow,
+            netuid,
+            AlphaBalance::from(1_000_000u64),
+        );
+        crate::NetworksAdded::<Test>::remove(netuid);
+        System::reset_events();
+        assert!(SubtensorModule::convert_basket_holding_to_root(
+            &owner_hk, &escrow, netuid
+        ));
+        assert_eq!(escrow_alpha(&owner_hk, netuid), 0);
+        assert!(System::events().iter().any(|r| matches!(
+            &r.event,
+            RuntimeEvent::SubtensorModule(crate::Event::BasketAlphaWrittenOff {
+                hotkey,
+                netuid: n,
+                alpha,
+            }) if *hotkey == owner_hk && *n == netuid && *alpha == AlphaBalance::from(1_000_000u64)
+        )));
+    });
+}
+
+#[test]
+fn consolidate_dust_basket_holdings_preserves_live_subnet_on_transient_reserve_dip() {
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund(&[20 * TAO], &[1]);
+        let netuid = fund.netuids[0];
+        let min_res = u64::from(SwapMinimumReserve::get());
+        RootClaimableThreshold::<Test>::insert(NetUid::ROOT, I96F32::from_num(TAO));
+        // Simulate a transient reserve dip below MinimumReserve on a still-live subnet.
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(min_res - 1));
+
+        let alpha_before = escrow_alpha(&fund.hotkey, netuid);
+        assert_eq!(
+            SubtensorModule::consolidate_dust_basket_holdings(&fund.hotkey),
+            0
+        );
+        assert_eq!(escrow_alpha(&fund.hotkey, netuid), alpha_before);
+
+        // Once dissolved, the terminal holding is cleaned up.
+        crate::NetworksAdded::<Test>::insert(netuid, false);
+        assert_eq!(
+            SubtensorModule::consolidate_dust_basket_holdings(&fund.hotkey),
+            1
+        );
+        assert_eq!(escrow_alpha(&fund.hotkey, netuid), 0);
+    });
+}
+
+// PROTECTED_REGRESSION: 1-rao dust deferred dividends on a dissolved subnet must burn cleanly instead of stalling dissolution; changes require explicit human approval.
+#[test]
+fn dissolve_deferred_dividend_writes_off_zero_output_dust_on_dissolved_subnet() {
+    new_test_ext(1).execute_with(|| {
+        let (hotkey, owner) = (U256::from(22_001), U256::from(22_002));
+        // Both ZeroOutput (healthy reserves, 1 rao -> 0 TAO) and PriceLimit (spot < min_price) write off cleanly.
+        for tao_res in [10_000_000u64, 10_000u64] {
+            let netuid = add_dynamic_network(&hotkey, &owner);
+            remove_owner_registration_stake(netuid);
+            SubnetTAO::<Test>::insert(netuid, TaoBalance::from(tao_res));
+            SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(10_000_000_000u64));
+            crate::NetworksAdded::<Test>::insert(netuid, false);
+            crate::DeferredBasketRates::<Test>::insert(
+                hotkey,
+                netuid,
+                crate::staking::DeferredBasketState {
+                    generation: 1,
+                    rate: substrate_fixed::types::I64F64::from_num(1),
+                    debt_count: 0,
+                },
+            );
+            System::reset_events();
+            assert_ok!(SubtensorModule::dissolve_deferred_dividend(
+                &hotkey,
+                netuid,
+                AlphaBalance::from(1u64),
+            ));
+            assert!(!crate::DeferredBasketRates::<Test>::contains_key(
+                hotkey, netuid
+            ));
+            assert!(System::events().iter().any(|r| matches!(
+                &r.event,
+                RuntimeEvent::SubtensorModule(crate::Event::BasketAlphaWrittenOff {
+                    hotkey: hk,
+                    netuid: n,
+                    alpha,
+                }) if *hk == hotkey && *n == netuid && *alpha == AlphaBalance::from(1u64)
+            )));
+        }
+    });
+}
+
+#[test]
+fn final_redeemer_is_not_blocked_by_zero_output_live_dust_row() {
+    new_test_ext(1).execute_with(|| {
+        // One healthy subnet (10 TAO) + one live subnet with 1 rao of alpha that swaps for 0 TAO.
+        let fund = setup_fund(&[10 * TAO, 1], &[1]);
+        let healthy = fund.netuids[0];
+        let dusty = fund.netuids[1];
+        // Make 1 rao on `dusty` yield 0 TAO while keeping healthy reserves above MinimumReserve.
+        SubnetTAO::<Test>::insert(dusty, TaoBalance::from(10_000_000u64));
+        SubnetAlphaIn::<Test>::insert(dusty, AlphaBalance::from(10_000_000_000u64));
+        let sole_holder = fund.stakers[0];
+        let bal_before = SubtensorModule::get_coldkey_balance(&sole_holder).to_u64();
+
+        // Final redeemer (owed_shares == shares_total, dust skipping disabled) still receives
+        // all healthy TAO and leaves the 1-rao live dust intact in escrow instead of rolling back.
+        assert_ok!(SubtensorModule::redeem_basket(
+            RuntimeOrigin::signed(sole_holder),
+            fund.hotkey,
+            None,
+            TaoBalance::ZERO,
+        ));
+        assert!(SubtensorModule::get_coldkey_balance(&sole_holder).to_u64() > bal_before + 9 * TAO);
+        assert_eq!(escrow_alpha(&fund.hotkey, healthy), 0);
+        assert_eq!(escrow_alpha(&fund.hotkey, dusty), 1);
+    });
+}
+
+#[test]
+fn dissolved_price_limit_and_zero_consumed_live_rows_do_not_wedge_basket_claims_or_consolidation() {
+    new_test_ext(1).execute_with(|| {
+        let min_res = u64::from(SwapMinimumReserve::get());
+        // Healthy subnet + dissolved subnet at min_price (<= 1e-6) + live subnet infinitesimally
+        // above min_price where delta_in clamps to 0 on chunk 1.
+        let fund = setup_fund(&[10 * TAO, TAO, TAO], &[1]);
+        let healthy = fund.netuids[0];
+        let at_limit = fund.netuids[1];
+        let just_above = fund.netuids[2];
+
+        SubnetTAO::<Test>::insert(at_limit, TaoBalance::from(min_res * 10));
+        SubnetAlphaIn::<Test>::insert(at_limit, AlphaBalance::from(min_res * 10_000_000_000));
+        // Live PriceLimit remains an explicit valuation error; once dissolved it values at 0.
+        assert!(
+            SubtensorModule::try_realizable_tao_for_alpha(
+                at_limit,
+                escrow_alpha(&fund.hotkey, at_limit),
+            )
+            .is_err()
+        );
+        crate::NetworksAdded::<Test>::remove(at_limit);
+        assert_eq!(
+            SubtensorModule::try_realizable_tao_for_alpha(
+                at_limit,
+                escrow_alpha(&fund.hotkey, at_limit),
+            ),
+            Ok(Some(0))
+        );
+
+        // Spot = 1_000_000 / 999_999_999_999 > 1e-6, so price_limit passes while delta_in
+        // floors to 0 (`consumed == 0` in chunk 1).
+        SubnetTAO::<Test>::insert(just_above, TaoBalance::from(min_res));
+        SubnetAlphaIn::<Test>::insert(just_above, AlphaBalance::from(min_res * 1_000_000 - 1));
+        let just_above_before = escrow_alpha(&fund.hotkey, just_above);
+        assert_eq!(
+            SubtensorModule::swap_basket_alpha_for_tao_chunks(
+                just_above,
+                AlphaBalance::from(just_above_before),
+            ),
+            Ok((TaoBalance::ZERO, AlphaBalance::from(just_above_before)))
+        );
+        assert_eq!(
+            SubtensorModule::try_realizable_tao_for_alpha(just_above, just_above_before),
+            Ok(Some(0))
+        );
+
+        let escrow = SubtensorModule::get_beta_escrow_account_id();
+        // Live no-op conversion must roll back (return false) and preserve escrow.
+        assert!(!SubtensorModule::convert_basket_holding_to_root(
+            &fund.hotkey,
+            &escrow,
+            just_above,
+        ));
+        assert_eq!(escrow_alpha(&fund.hotkey, just_above), just_above_before);
+
+        // Final redeemer collects the healthy subnet's TAO, writes off the dissolved PriceLimit
+        // row cleanly, and leaves the live zero-consumed row intact in escrow.
+        let sole_holder = fund.stakers[0];
+        let bal_before = SubtensorModule::get_coldkey_balance(&sole_holder).to_u64();
+        assert_ok!(SubtensorModule::redeem_basket(
+            RuntimeOrigin::signed(sole_holder),
+            fund.hotkey,
+            None,
+            TaoBalance::ZERO,
+        ));
+        assert!(SubtensorModule::get_coldkey_balance(&sole_holder).to_u64() > bal_before + 9 * TAO);
+        assert_eq!(escrow_alpha(&fund.hotkey, healthy), 0);
+        assert_eq!(escrow_alpha(&fund.hotkey, at_limit), 0);
+        assert_eq!(escrow_alpha(&fund.hotkey, just_above), just_above_before);
+
+        // Dissolved PriceLimit holdings are also written off cleanly by consolidation.
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &fund.hotkey,
+            &escrow,
+            at_limit,
+            AlphaBalance::from(1_000_000u64),
+        );
+        RootClaimableThreshold::<Test>::insert(NetUid::ROOT, I96F32::from_num(TAO));
+        assert_eq!(
+            SubtensorModule::consolidate_dust_basket_holdings(&fund.hotkey),
+            1
+        );
+        assert_eq!(escrow_alpha(&fund.hotkey, at_limit), 0);
+    });
+}
+
+#[test]
+fn partial_live_dust_conversion_rolls_back_and_live_terminal_row_respects_threshold() {
+    new_test_ext(1).execute_with(|| {
+        let min_res = u64::from(SwapMinimumReserve::get());
+        let escrow = SubtensorModule::get_beta_escrow_account_id();
+
+        // 1. Live partial multi-chunk conversion (tao > 0 && unsold > 0) must roll back so
+        // `consolidate_dust_basket_holdings` never increments `swept` while leaving the row.
+        let fund = setup_fund(&[15_000 * min_res], &[1]);
+        let live_partial = fund.netuids[0];
+        SubnetTAO::<Test>::insert(live_partial, TaoBalance::from(min_res * 10));
+        SubnetAlphaIn::<Test>::insert(live_partial, AlphaBalance::from(min_res * 10));
+        let alpha_before = escrow_alpha(&fund.hotkey, live_partial);
+        let root_before = escrow_alpha(&fund.hotkey, NetUid::ROOT);
+        let swaps_before_probe = basket_swap_ops();
+        let (partial_tao, partial_unsold) = frame_support::storage::with_transaction(|| {
+            frame_support::storage::TransactionOutcome::Rollback(
+                SubtensorModule::swap_basket_alpha_for_tao_chunks(
+                    live_partial,
+                    AlphaBalance::from(alpha_before),
+                ),
+            )
+        })
+        .unwrap();
+        let probe_swaps = basket_swap_ops().saturating_sub(swaps_before_probe);
+        assert!(probe_swaps > 0);
+        assert!(partial_tao > TaoBalance::ZERO && partial_unsold > AlphaBalance::ZERO);
+        assert!(!SubtensorModule::convert_basket_holding_to_root(
+            &fund.hotkey,
+            &escrow,
+            live_partial,
+        ));
+        assert_eq!(escrow_alpha(&fund.hotkey, live_partial), alpha_before);
+        assert_eq!(escrow_alpha(&fund.hotkey, NetUid::ROOT), root_before);
+        RootClaimableThreshold::<Test>::insert(NetUid::ROOT, I96F32::from_num(TAO));
+        let swaps_before_consolidate = basket_swap_ops();
+        assert_eq!(
+            SubtensorModule::consolidate_dust_basket_holdings(&fund.hotkey),
+            0
+        );
+        // Consolidation only ran the valuation quote and skipped conversion completely.
+        assert_eq!(
+            basket_swap_ops().saturating_sub(swaps_before_consolidate),
+            probe_swaps
+        );
+        assert_eq!(escrow_alpha(&fund.hotkey, live_partial), alpha_before);
+
+        // 2. A live subnet dipping below SwapMinimumReserve must not trigger the terminal
+        // write-off gate to burn shares for 0 TAO (even when threshold is 0); once dissolved,
+        // the terminal write-off gate opens cleanly.
+        let staker = fund.stakers[0];
+        let shares_before = BasketShares::<Test>::get(fund.hotkey);
+        SubnetTAO::<Test>::insert(live_partial, TaoBalance::from(min_res - 1));
+        let live_preview =
+            SubtensorModule::get_basket_claim_preview(&fund.hotkey, &staker).unwrap();
+        assert_eq!(live_preview.rows_to_sell, 0);
+        assert_eq!(live_preview.redeemable_tao, TaoBalance::ZERO);
+        assert_ok!(SubtensorModule::claim_root_with_hotkey(
+            RuntimeOrigin::signed(staker),
+            fund.hotkey,
+        ));
+        assert_eq!(BasketShares::<Test>::get(fund.hotkey), shares_before);
+        assert_eq!(escrow_alpha(&fund.hotkey, live_partial), alpha_before);
+
+        RootClaimableThreshold::<Test>::insert(NetUid::ROOT, I96F32::from_num(0));
+        assert_ok!(SubtensorModule::claim_root_with_hotkey(
+            RuntimeOrigin::signed(staker),
+            fund.hotkey,
+        ));
+        assert_eq!(BasketShares::<Test>::get(fund.hotkey), shares_before);
+        assert_eq!(escrow_alpha(&fund.hotkey, live_partial), alpha_before);
+
+        crate::NetworksAdded::<Test>::remove(live_partial);
+        let dissolved_preview =
+            SubtensorModule::get_basket_claim_preview(&fund.hotkey, &staker).unwrap();
+        assert_eq!(dissolved_preview.rows_to_sell, 1);
+        assert_ok!(SubtensorModule::claim_root_with_hotkey(
+            RuntimeOrigin::signed(staker),
+            fund.hotkey,
+        ));
+        assert_eq!(BasketShares::<Test>::get(fund.hotkey), 0);
+        assert_eq!(escrow_alpha(&fund.hotkey, live_partial), 0);
+    });
+}

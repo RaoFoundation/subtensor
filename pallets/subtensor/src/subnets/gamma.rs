@@ -8,7 +8,7 @@
 
 use frame_support::storage::with_storage_layer;
 use safe_math::*;
-use sp_runtime::ArithmeticError;
+use sp_runtime::{ArithmeticError, traits::AccountIdConversion};
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AlphaBalance, GammaBalance, NetUid, TaoBalance};
 use subtensor_swap_interface::SwapHandler;
@@ -212,6 +212,66 @@ impl<T: Config> Pallet<T> {
         Ok((value.into(), gamma.into()))
     }
 
+    /// Deterministic protocol service account for mining charges (neuron registration burns
+    /// and commitment burns). Derived from `SubtensorPalletId` with sub-account tag `b"mining"`,
+    /// so it carries the `modl*` prefix and is treated as a protocol system account.
+    pub fn get_mining_gamma_service_account_id() -> T::AccountId {
+        T::SubtensorPalletId::get().into_sub_account_truncating(b"mining")
+    }
+
+    /// Best-effort gamma accounting for mining charges (`burn_alpha` already burned via
+    /// [`Self::burn_subnet_alpha`]).
+    ///
+    /// Never fails and never blocks registration or commitments: ignores `GammaEnabled` /
+    /// `SubnetGammaEnabled` and `MIN_GAMMA_AMOUNT`. When the TAO/USD oracle is fresh and the
+    /// computed gamma is positive, credits [`GammaSpent`] on the protocol mining service account
+    /// and emits `GammaMinted` + `GammaSpent`. When the oracle is stale/unavailable or computed
+    /// gamma is zero, skips the gamma record without failing.
+    pub(crate) fn record_mining_gamma_burn(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        burn_tao: TaoBalance,
+        burn_alpha: AlphaBalance,
+        mark: U64F64,
+    ) {
+        if burn_alpha.is_zero() {
+            return;
+        }
+        let Ok(price) = Self::mint_tao_usd_price(Self::get_current_block_as_u64()) else {
+            return;
+        };
+        let value_u64 = mark
+            .saturating_mul(U64F64::saturating_from_num(burn_alpha.to_u64()))
+            .saturating_to_num::<u64>();
+        let gamma_u64 = Self::mul_div_u64(value_u64, price, 1_000_000_000);
+        if gamma_u64 == 0 {
+            return;
+        }
+        let value = TaoBalance::from(value_u64);
+        let gamma = GammaBalance::from(gamma_u64);
+        let service = Self::get_mining_gamma_service_account_id();
+        GammaSpent::<T>::mutate((netuid, &service, hotkey), |spent| {
+            *spent = spent.saturating_add(gamma);
+        });
+        Self::deposit_event(Event::GammaMinted {
+            netuid,
+            coldkey: coldkey.clone(),
+            hotkey: hotkey.clone(),
+            daily_spend_cap: None,
+            tao: burn_tao,
+            alpha: burn_alpha,
+            value,
+            gamma,
+        });
+        Self::deposit_event(Event::GammaSpent {
+            netuid,
+            hotkey: hotkey.clone(),
+            service,
+            amount: gamma,
+        });
+    }
+
     /// Buys alpha with `amount` of the coldkey's TAO, as staking does without a stake
     /// position, and burns it. Returns the TAO taken and the alpha burned.
     fn buy_and_burn_alpha(
@@ -364,7 +424,10 @@ impl<T: Config> Pallet<T> {
         let sale = Self::swap_alpha_for_tao(netuid, unconverted.min(room.into()), floor, false)?;
         let alpha_sold = sale.amount_paid_in.saturating_add(sale.fee_paid);
         let fee = Self::settle_alpha_fee_to_author(netuid, sale.fee_to_block_author)?;
-        Self::flow_out(netuid, sale.amount_paid_out);
+        // Emission alpha was never `flow_buy`-funded. Debit N without retiring U.withheld
+        // (same as lending mint/sell), so cross-subnet gamma routing cannot cancel pending
+        // inflows while the target receives immediate credited flow.
+        Self::flow_borrow_out(netuid, sale.amount_paid_out);
         Self::record_tao_outflow(netuid, sale.amount_paid_out.saturating_add(fee));
         let account = Self::get_subnet_account_id(netuid).ok_or(Error::<T>::SubnetNotExists)?;
         let (tao, alpha) = Self::buy_and_burn_alpha(target, &account, sale.amount_paid_out)?;
@@ -947,6 +1010,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Whether `coldkey` holds a gamma balance on any subnet.
+    #[cfg(test)]
     pub(crate) fn coldkey_has_gamma_balance(coldkey: &T::AccountId) -> bool {
         Self::get_all_subnet_netuids()
             .into_iter()

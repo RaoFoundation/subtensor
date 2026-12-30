@@ -1038,9 +1038,10 @@ fn regression_long_paths_use_formula_and_weights_drop_search_margin() {
 /// base-rate and the cap amounts of the same blocks; the charge sells the least collateral
 /// whose sale pays it and burns what the sale paid; and the TAO burned is the TAO that left
 /// issuance.
-#[test]
-fn property_every_long_charge_sells_what_pays_the_model_amount_and_burns_it() {
-    for seed in 1..=12u64 {
+fn check_every_long_charge_sells_what_pays_the_model_amount_and_burns_it(
+    seeds: std::ops::RangeInclusive<u64>,
+) {
+    for seed in seeds {
         new_test_ext().execute_with(|| {
             let mut rng = Rng(seed * 0x9E37_79B9 + 5);
             let netuid = long_subnet();
@@ -1137,6 +1138,21 @@ fn property_every_long_charge_sells_what_pays_the_model_amount_and_burns_it() {
             assert_eq!(tao_issuance(), issued - burned_total, "seed {seed}");
         });
     }
+}
+
+#[test]
+fn property_every_long_charge_sells_what_pays_the_model_amount_and_burns_it_seeds_1_to_4() {
+    check_every_long_charge_sells_what_pays_the_model_amount_and_burns_it(1..=4);
+}
+
+#[test]
+fn property_every_long_charge_sells_what_pays_the_model_amount_and_burns_it_seeds_5_to_8() {
+    check_every_long_charge_sells_what_pays_the_model_amount_and_burns_it(5..=8);
+}
+
+#[test]
+fn property_every_long_charge_sells_what_pays_the_model_amount_and_burns_it_seeds_9_to_12() {
+    check_every_long_charge_sells_what_pays_the_model_amount_and_burns_it(9..=12);
 }
 
 // A fresh chain caps the long rate at 200% (the shared launch short cap). A staker yield

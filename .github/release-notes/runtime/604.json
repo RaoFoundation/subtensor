@@ -1,0 +1,15 @@
+{
+  "kind": "runtime",
+  "spec_version": 604,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v604-upgrade/page.tsx",
+  "public_path": "/releases/v604-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "stakers",
+    "validators",
+    "subnet owners",
+    "SDK developers"
+  ],
+  "summary": "V604 raises the runtime spec version from 603 to 604 and keeps transaction version 3. Swapping a coldkey into an already-existing destination now requires one-shot consent via SubtensorModule::allow_coldkey_swap_from (call index 201), while fresh destinations, sponsor-registered blank hashed accounts, fresh pure-proxy migrations, and destinations controlled via an immediate Any proxy remain single-call. The upgrade also rejects protocol accounts as swap, stake-transfer, and hotkey targets, restricts create_pure and create_safe_pure to Any proxies, rejects external unsigned drand pulse submissions, fixes lending default deposit ordering and slow-price flat-pool rounding, allows existing crowdloan contributors to top up at MaxContributors, tightens CRv3 commit admission, hotkey-swap take/cooldown/owner safeguards, and beta-basket/dissolution accounting, and bounds precompile and RPC resource metering (restricting state_getKeys and childstate_getKeys to unsafe mode and capping state_queryStorageAt, read proofs, and storage subscriptions at 1,000 keys). Refresh runtime metadata and rebuild pending signing payloads after activation."
+}

@@ -84,6 +84,19 @@ pub fn decompress(blob: &[u8], bomb_limit: usize) -> Result<Cow<[u8]>, Error> {
 /// this will not compress the blob, as the decoder will not be able to be
 /// able to differentiate it from a compression bomb.
 pub fn compress(blob: &[u8], bomb_limit: usize) -> Option<Vec<u8>> {
+	compress_with_level(blob, bomb_limit, 3)
+}
+
+/// Strongly compress a blob who's size is limited by `bomb_limit`.
+///
+/// If the blob's size is over the bomb limit, this will not compress the blob, as the decoder will
+/// not be able to be able to differentiate it from a compression bomb.
+pub fn compress_strongly(blob: &[u8], bomb_limit: usize) -> Option<Vec<u8>> {
+	compress_with_level(blob, bomb_limit, 22)
+}
+
+/// The levels are passed through to `zstd` and can be in range [1, 22] (weakest to strongest).
+fn compress_with_level(blob: &[u8], bomb_limit: usize, level: i32) -> Option<Vec<u8>> {
 	if blob.len() > bomb_limit {
 		return None
 	}
@@ -91,7 +104,7 @@ pub fn compress(blob: &[u8], bomb_limit: usize) -> Option<Vec<u8>> {
 	let mut buf = ZSTD_PREFIX.to_vec();
 
 	{
-		let mut v = zstd::Encoder::new(&mut buf, 3).ok()?.auto_finish();
+		let mut v = zstd::Encoder::new(&mut buf, level).ok()?.auto_finish();
 		v.write_all(blob).ok()?;
 	}
 

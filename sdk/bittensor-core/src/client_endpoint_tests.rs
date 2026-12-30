@@ -21,6 +21,14 @@ fn inspected_server(
     replies: Vec<(&'static str, Option<JsonValue>)>,
     inspect: impl Fn(&JsonValue) + Send + 'static,
 ) -> (String, thread::JoinHandle<()>) {
+    inspected_server_with(replies, true, inspect)
+}
+
+fn inspected_server_with(
+    replies: Vec<(&'static str, Option<JsonValue>)>,
+    assert_genesis_hash_param: bool,
+    inspect: impl Fn(&JsonValue) + Send + 'static,
+) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
     let endpoint = format!("http://{}", listener.local_addr().expect("local address"));
     let worker = thread::spawn(move || {
@@ -58,7 +66,7 @@ fn inspected_server(
                 "unvalidated endpoint received application request"
             );
             inspect(&body);
-            if method == "chain_getBlockHash" {
+            if assert_genesis_hash_param && method == "chain_getBlockHash" {
                 assert_eq!(body["params"], json!([0]));
             }
             let (status, response) = match result {
@@ -1451,6 +1459,86 @@ fn query_batch_preserves_duplicate_and_reordered_keys() {
             Value::Bool(true),
             Value::Bool(false),
             Value::Bool(false),
+        ]
+    );
+    worker.join().unwrap();
+}
+
+#[test]
+fn query_batch_chunks_and_pins_head_above_page_size() {
+    let dummy = test_client(vec!["http://127.0.0.1:1".into()], HashMap::new());
+    let runtime = dummy.runtime().unwrap();
+    let info = storage_info(&runtime, "SubtensorModule", "NetworksAdded").unwrap();
+    let count = usize::try_from(STORAGE_PAGE_SIZE).unwrap() + 1;
+    let mut param_sets: Vec<Vec<Value>> =
+        (1..=count).map(|i| vec![Value::Uint(i as u128)]).collect();
+    param_sets.push(vec![Value::Uint(1)]); // duplicate of first key
+    let keys: Vec<String> = (1..=count)
+        .map(|i| {
+            hex_prefixed(
+                &runtime
+                    .storage_key(&info, &[Value::Uint(i as u128)])
+                    .unwrap(),
+            )
+        })
+        .collect();
+    let pinned = "0x1111111111111111111111111111111111111111111111111111111111111111";
+    let chunk1_changes: Vec<JsonValue> = keys[..count - 1]
+        .iter()
+        .enumerate()
+        .map(|(i, k)| json!([k, if i == 0 { "0x01" } else { "0x00" }]))
+        .collect();
+    let chunk2_changes = vec![json!([keys[count - 1], "0x01"])];
+    let seen_chunks =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::<(usize, Option<String>)>::new()));
+    let seen_ref = seen_chunks.clone();
+    let (endpoint, worker) = inspected_server_with(
+        vec![
+            (
+                "state_getRuntimeVersion",
+                Some(json!({"specVersion": 419, "transactionVersion": 1})),
+            ),
+            ("chain_getBlockHash", Some(json!(pinned))),
+            (
+                "state_queryStorageAt",
+                Some(json!([{ "changes": chunk1_changes }])),
+            ),
+            (
+                "state_queryStorageAt",
+                Some(json!([{ "changes": chunk2_changes }])),
+            ),
+        ],
+        false,
+        move |request| {
+            if request["method"] == "chain_getBlockHash" {
+                assert_eq!(request["params"], json!([]));
+            }
+            if request["method"] == "state_queryStorageAt" {
+                let params = request["params"].as_array().unwrap();
+                let len = params[0].as_array().unwrap().len();
+                let hash = params
+                    .get(1)
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_string);
+                seen_ref.lock().unwrap().push((len, hash));
+            }
+        },
+    );
+    let mut client = test_client(vec![endpoint], HashMap::from([(0, Instant::now())]));
+    client.runtime = dummy.runtime;
+    let out = client
+        .query_batch("SubtensorModule", "NetworksAdded", &param_sets, None)
+        .unwrap();
+    assert_eq!(out.len(), count + 1);
+    assert_eq!(out[0], Value::Bool(true));
+    assert_eq!(out[1], Value::Bool(false));
+    assert_eq!(out[count - 1], Value::Bool(true));
+    assert_eq!(out[count], Value::Bool(true));
+    assert_eq!(
+        *seen_chunks.lock().unwrap(),
+        vec![
+            (count - 1, Some(pinned.to_string())),
+            (1, Some(pinned.to_string())),
         ]
     );
     worker.join().unwrap();

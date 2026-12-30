@@ -25,6 +25,13 @@ const DEFAULT_WASM_PATH = path.join(
 );
 const WASM_PATH = process.env.RUNTIME_WASM_PATH ?? DEFAULT_WASM_PATH;
 
+// DEFAULT_BLOCK_SIZE_LIMIT in sc-basic-authorship; our node does not change it. A
+// block author never includes a larger transaction, and nobody reports an error.
+const BLOCK_SIZE_LIMIT = 4 * 1024 * 1024 + 512;
+// Room for the signature, the block header and the inherents.
+const BLOCK_OVERHEAD = 1024;
+const FINALIZE_TIMEOUT_MS = 5 * 60 * 1000;
+
 const keyring = new Keyring({ type: "sr25519" });
 const alice = keyring.addFromUri("//Alice");
 const logger = createTempLogger("runtime-update-alice.log");
@@ -47,9 +54,14 @@ async function submitAndWait(api, signer, tx, label) {
     const finish = (fn, value) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timeout);
       unsubscribe?.();
       fn(value);
     };
+    const timeout = setTimeout(
+      () => finish(reject, new Error(`${label} was not finalized within 5 minutes`)),
+      FINALIZE_TIMEOUT_MS
+    );
 
     tx.signAndSend(signer, ({ status, events, dispatchError }) => {
       if (dispatchError) {
@@ -90,9 +102,22 @@ async function connect() {
   return connectApi(WS_ENDPOINT, { log: console.log });
 }
 
+function assertFitsIntoBlock(size) {
+  const limit = BLOCK_SIZE_LIMIT - BLOCK_OVERHEAD;
+  if (size <= limit) return;
+  const message =
+    `the runtime has ${size} bytes, ${size - limit} more than fit into a block (${limit}). ` +
+    "No block author would include this upgrade. Make the runtime smaller. " +
+    "Release builds are about 8% smaller than this build.";
+  console.log(`::error title=Runtime too big::${message}`);
+  throw new Error(message);
+}
+
 async function main() {
   await logger.start();
   assert.ok(fs.existsSync(WASM_PATH), `runtime wasm not found: ${WASM_PATH}`);
+  const wasm = fs.readFileSync(WASM_PATH);
+  assertFitsIntoBlock(wasm.length);
 
   let api = await connect();
 
@@ -108,7 +133,6 @@ async function main() {
     );
 
     const before = await api.rpc.state.getRuntimeVersion();
-    const wasm = fs.readFileSync(WASM_PATH);
 
     console.log("endpoint:", WS_ENDPOINT);
     console.log("sudo:", alice.address);

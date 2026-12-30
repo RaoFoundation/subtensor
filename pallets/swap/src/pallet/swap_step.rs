@@ -108,7 +108,7 @@ where
             if delta_out >= reserve_out {
                 delta_out = reserve_out.saturating_sub(PaidOut::from(1));
             }
-            ensure!(!delta_out.is_zero(), Error::<T>::ReservesTooLow);
+            ensure!(!delta_out.is_zero(), Error::<T>::InsufficientInputAmount);
             (delta_out, fee)
         };
         log::trace!("\tDelta Out        : {delta_out}");

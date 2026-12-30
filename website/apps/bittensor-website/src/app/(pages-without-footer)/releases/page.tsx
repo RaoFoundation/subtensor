@@ -23,6 +23,33 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v605',
+    date: 'Proposed',
+    title: 'Mining gamma burns and max subnet emission share cap',
+    summary:
+      'Routes neuron registration burns and commitment burns through TAO -> alpha -> gamma burns on the deterministic protocol mining service account (incrementing AlphaBurned and recording GammaSpent without blocking on oracle or gamma flags), and adds a root-settable water-filling per-subnet max emission share cap (MaxSubnetEmissionShare / sudo_set_max_subnet_emission_share at call index 165). ' +
+      'Raises the runtime spec from 604 to 605 and pairs Python SDK 11.3.20 / bittensor-core 0.1.27.',
+    href: '/releases/v605-upgrade',
+  },
+  {
+    tag: 'v604',
+    date: 'Proposed',
+    title: 'Coldkey swap consent, protocol account safeguards, and lending hardening',
+    summary:
+      'Requires one-shot destination consent via allow_coldkey_swap_from (call index 201) when swapping into an existing coldkey, blocks protocol accounts from swap/stake/hotkey targets, restricts create_pure/create_safe_pure to Any proxies, and tightens lending, hotkey-swap, crowdloan, precompile, EVM, and RPC safeguards. ' +
+      'Raises the runtime spec from 603 to 604 and pairs Python SDK 11.3.19 / bittensor-core 0.1.26.',
+    href: '/releases/v604-upgrade',
+  },
+  {
+    tag: 'v603',
+    date: 'Proposed',
+    title: 'Credited flow short cover and circular gamma fixes',
+    summary:
+      'Closing or defaulting a short restores credited flow immediately (pending covers stay out of reported U/R but still count toward the short open-interest cap; cover credit capped at 100% of remaining debit), and emission-funded gamma sales no longer cancel pending inflows so circular gamma cannot mint credited flow. ' +
+      'Raises the runtime spec from 602 to 603. Fixes issue #3564.',
+    href: '/releases/v603-upgrade',
+  },
+  {
     tag: 'v602',
     date: 'Proposed',
     title: 'Direct basket redemption and runtime fixes',

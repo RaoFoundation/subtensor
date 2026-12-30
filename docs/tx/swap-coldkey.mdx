@@ -7,11 +7,16 @@ description: "Swap this coldkey to a new coldkey, immediately."
 
 Moves the signing coldkey's transferable TAO, stake, locks, subnet
 ownership, and hotkeys to `new_coldkey_ss58`, merging with any assets
-the destination already holds. Reserved TAO, such as proxy deposits, and
-proxy grants stay with the old coldkey. The destination must differ from the
-signing coldkey, must not be a hotkey, must not hold active locks or keep a
-different lock mode on a subnet where the signing coldkey holds a lock, and
-the combined swap work must fit one call.
+the destination already holds. If the destination already exists on chain
+(other than a blank hashed account registered by the signing coldkey, fresh
+pure proxy, or an account controlled by the signing coldkey via an immediate
+`Any` proxy), the destination must first grant one-shot consent via
+`SubtensorModule::allow_coldkey_swap_from`. Reserved TAO, such as proxy
+deposits, and proxy grants stay with the old coldkey. The destination must
+differ from the signing coldkey, must not be a hotkey or protocol account,
+must not hold active locks or keep a different lock mode on a subnet where
+the signing coldkey holds a lock, and the combined swap work must fit one
+call.
 Only a completed swap is charged the key-swap cost (0.1 TAO, recycled).
 Irreversible once included. Before swapping, be certain you control the
 new coldkey and have its mnemonic backed up.
@@ -101,6 +106,6 @@ pub fn swap_coldkey(
 }
 ```
 
-Delegates to [`fail_with_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L2013), [`charge_swap_cost`](/code/pallets/subtensor/src/swap/swap_coldkey.rs#L1207), [`get_key_swap_cost`](/code/pallets/subtensor/src/utils/misc.rs#L871).
+Delegates to [`fail_with_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L2050), [`charge_swap_cost`](/code/pallets/subtensor/src/swap/swap_coldkey.rs#L1426), [`get_key_swap_cost`](/code/pallets/subtensor/src/utils/misc.rs#L871).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

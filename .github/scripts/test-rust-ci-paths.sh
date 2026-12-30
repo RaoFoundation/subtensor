@@ -37,6 +37,7 @@ grep -Fq 'Verify: .github/scripts/test-rust-ci-paths.sh' "$output"
 [[ "$(classify Cargo.toml)" == true ]]
 [[ "$(classify future-workspace/member/Cargo.toml)" == true ]]
 [[ "$(classify .cargo/config.toml)" == true ]]
+[[ "$(classify .config/nextest.toml)" == true ]]
 [[ "$(classify .github/rust-ci-paths.txt)" == true ]]
 [[ "$(classify .github/scripts/rust-setup-preflight.sh)" == true ]]
 [[ "$(classify .github/scripts/install-rust-toolchain.sh)" == true ]]

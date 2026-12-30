@@ -9,6 +9,7 @@ import {
     getBalance,
     getStake,
     startCall,
+    sudoSetAdminFreezeWindow,
     sudoSetLockReductionInterval,
     sudoSetTempo,
     tao,
@@ -48,6 +49,7 @@ describeSuite({
                 await forceSetBalances(api, [owner1Address, owner2Address, stakerAddress, coldkeyAddress]);
 
                 await sudoSetLockReductionInterval(api, 1);
+                await sudoSetAdminFreezeWindow(api, 0);
                 // Create first subnet with owner1
                 const netuid1 = await addNewSubnetwork(api, owner1Hotkey, coldkey);
                 await startCall(api, netuid1, coldkey);

@@ -88,43 +88,136 @@ impl<T: Config> Pallet<T> {
     ) -> (BTreeMap<NetUid, U96F32>, U64F64) {
         // Disabled subnets get zero TAO-side emission, redistributed to enabled subnets.
         // They stay in the map so the normal alpha_out path still runs.
-        let (shares, total_moving_prices) = Self::get_shares_with_total_price(subnets_to_emit_to);
+        let (mut shares, total_moving_prices) =
+            Self::get_shares_with_total_price(subnets_to_emit_to);
         log::debug!("Subnet emission shares = {shares:?}");
 
-        let zero = U64F64::saturating_from_num(0.0);
-        let mut shares_with_emission_enabled = Vec::with_capacity(shares.len());
-        let mut has_disabled_subnets = false;
-        let mut enabled_share_sum = zero;
+        Self::finalize_enabled_shares(&mut shares);
 
-        for (netuid, share) in shares {
-            let emission_enabled = SubnetEmissionEnabled::<T>::get(netuid);
-
-            if emission_enabled {
-                enabled_share_sum = enabled_share_sum.saturating_add(share);
-            } else {
-                has_disabled_subnets = true;
-            }
-
-            shares_with_emission_enabled.push((netuid, share, emission_enabled));
-        }
-
-        let emissions = shares_with_emission_enabled
+        let emissions = shares
             .into_iter()
-            .map(|(netuid, share, emission_enabled)| {
-                let share = if has_disabled_subnets {
-                    if emission_enabled && enabled_share_sum > zero {
-                        share.safe_div(enabled_share_sum)
-                    } else {
-                        zero
-                    }
-                } else {
-                    share
-                };
+            .map(|(netuid, share)| {
                 let emission = U64F64::saturating_from_num(block_emission).saturating_mul(share);
                 (netuid, U96F32::saturating_from_num(emission))
             })
             .collect::<BTreeMap<NetUid, U96F32>>();
         (emissions, total_moving_prices)
+    }
+
+    /// Zeroes emission-disabled subnets, renormalizes over enabled subnets when any
+    /// subnet is disabled, and applies the [`MaxSubnetEmissionShare`] water-filling cap.
+    /// When `MaxSubnetEmissionShare >= 10_000` (default), the cap step is a bit-for-bit no-op.
+    pub(crate) fn finalize_enabled_shares(shares: &mut BTreeMap<NetUid, U64F64>) {
+        let zero = U64F64::saturating_from_num(0);
+        let mut enabled_flags = Vec::with_capacity(shares.len());
+        let mut has_disabled_subnets = false;
+        let mut enabled_share_sum = zero;
+
+        for (&netuid, &share) in shares.iter() {
+            let emission_enabled = SubnetEmissionEnabled::<T>::get(netuid);
+            if emission_enabled {
+                enabled_share_sum = enabled_share_sum.saturating_add(share);
+            } else {
+                has_disabled_subnets = true;
+            }
+            enabled_flags.push((netuid, emission_enabled));
+        }
+
+        if has_disabled_subnets {
+            for (netuid, emission_enabled) in enabled_flags {
+                if let Some(share) = shares.get_mut(&netuid) {
+                    *share = if emission_enabled && enabled_share_sum > zero {
+                        share.safe_div(enabled_share_sum)
+                    } else {
+                        zero
+                    };
+                }
+            }
+        }
+
+        Self::apply_max_subnet_emission_share(shares);
+    }
+
+    /// Caps each positive-share subnet at `MaxSubnetEmissionShare / 10_000` of total share
+    /// using water-filling redistribution so total emission is preserved.
+    ///
+    /// - When `MaxSubnetEmissionShare >= 10_000` (default): exact bit-for-bit no-op.
+    /// - Subnets with `share == 0` (disabled or zeroed by upstream stages) stay at `0` and
+    ///   do not receive redistributed excess.
+    /// - Edge case: if `cap_bps * positive_count < 10_000` (impossible to cap every
+    ///   positive-share subnet at `cap` while preserving total emission), distributes total
+    ///   emission equally among the positive-share subnets without panic or lost emission.
+    pub(crate) fn apply_max_subnet_emission_share(shares: &mut BTreeMap<NetUid, U64F64>) {
+        let cap_bps = MaxSubnetEmissionShare::<T>::get();
+        if cap_bps >= 10_000 {
+            return;
+        }
+        let zero = U64F64::saturating_from_num(0);
+        let total = shares
+            .values()
+            .copied()
+            .fold(zero, |acc, s| acc.saturating_add(s));
+        if total <= zero {
+            return;
+        }
+        let positive_count = shares.values().filter(|&&s| s > zero).count();
+        if positive_count == 0 {
+            return;
+        }
+        if u128::from(cap_bps).saturating_mul(positive_count as u128) < 10_000 {
+            let equal = total.safe_div(U64F64::saturating_from_num(positive_count as u64));
+            for share in shares.values_mut() {
+                if *share > zero {
+                    *share = equal;
+                }
+            }
+            return;
+        }
+        let cap = total
+            .saturating_mul(U64F64::saturating_from_num(cap_bps))
+            .safe_div(U64F64::saturating_from_num(10_000u64));
+        if !shares.values().any(|&s| s > cap) {
+            return;
+        }
+
+        let mut entries: Vec<(NetUid, U64F64, bool)> = shares
+            .iter()
+            .filter(|&(_, &s)| s > zero)
+            .map(|(&net, &s)| (net, s, false))
+            .collect();
+
+        loop {
+            let mut newly_capped = false;
+            for (_, share, is_capped) in &mut entries {
+                if !*is_capped && *share > cap {
+                    *share = cap;
+                    *is_capped = true;
+                    newly_capped = true;
+                }
+            }
+            if !newly_capped {
+                break;
+            }
+            let capped_count = entries.iter().filter(|(_, _, c)| *c).count() as u64;
+            let remaining_mass =
+                total.saturating_sub(cap.saturating_mul(U64F64::saturating_from_num(capped_count)));
+            let uncapped_sum = entries
+                .iter()
+                .filter(|(_, _, c)| !*c)
+                .fold(zero, |acc, (_, s, _)| acc.saturating_add(*s));
+            if uncapped_sum <= zero {
+                break;
+            }
+            for (_, share, is_capped) in &mut entries {
+                if !*is_capped {
+                    *share = share.saturating_mul(remaining_mass).safe_div(uncapped_sum);
+                }
+            }
+        }
+
+        for (net, share, _) in entries {
+            shares.insert(net, share);
+        }
     }
     pub fn record_tao_inflow(netuid: NetUid, tao: TaoBalance) {
         SubnetTaoFlow::<T>::mutate(netuid, |flow| {
@@ -401,9 +494,10 @@ impl<T: Config> Pallet<T> {
 
     // Price-based emission shares: normalize EMA prices, then pass the result
     // Composable 3-stage multiplicative emission pipeline:
-    //   1. `maybe_matured(price)`: when `FlowPriceMaturityLambda > 0`, discounts
-    //      EMA price output in `get_shares_price_ema_with_total` (no storage reads
-    //      beyond lambda when 0).
+    //   1. `maybe_matured(price)`: when `FlowPriceMaturityLambda > 0` or
+    //      `FlowPriceLiquidityK > 0`, discounts EMA price output by the maturity
+    //      factor and/or pool-depth ramp `SubnetTAO / (SubnetTAO + K)` (no extra
+    //      storage reads when both are 0).
     //   2. `maybe_gated_price(p_eff)`: when `PriceGateEnabled` (default true),
     //      updates `EmissionGateBar` and applies the 508 Hill price gate.
     //   3. `maybe_gated_flow(flow)`: when `FlowGateEnabled` (default false),
@@ -411,8 +505,41 @@ impl<T: Config> Pallet<T> {
     //      weights by `g(r) = 1 / (1 + exp((r - K) / T))` using 1-based
     //      reserve-adjusted flow rank `r`, and renormalizes (restoring Stage-2 weights
     //      on zero denominator).
-    // Upgrade default `(lambda=0, PriceGateEnabled=true, FlowGateEnabled=false)`
+    // Upgrade default `(lambda=0, liquidity_k=0, PriceGateEnabled=true, FlowGateEnabled=false)`
     // is bit-for-bit identical to release 508.
+    /// Compute the Stage-1 effective-price multiplier combining the maturity discount
+    /// (`lambda = FlowPriceMaturityLambda`) and the pool-depth ramp (`liquidity_k = FlowPriceLiquidityK`).
+    ///
+    /// - When `liquidity_k == 0`: exact no-op vs prior maturity-only formula.
+    /// - When `liquidity_k > 0` and `reserve == 0`: returns `0`.
+    /// - When `liquidity_k > 0` and `reserve > 0`: computes
+    ///   `max(0, tau - lambda * min(U, tau)) / (tau + K)` using `u128` for `tau + K`
+    ///   so there is no overflow even at `tau = K = u64::MAX`, and flash buys
+    ///   (equal increments to `tau` and `U`) cannot grow the numerator when `lambda = 1`.
+    fn effective_price_factor(lambda: U64F64, liquidity_k: u64, reserve: u64, u: U64F64) -> U64F64 {
+        let zero = U64F64::saturating_from_num(0);
+        let one = U64F64::saturating_from_num(1);
+        let tau = U64F64::saturating_from_num(reserve);
+        if liquidity_k == 0 {
+            if lambda == zero {
+                return one;
+            }
+            let ratio = u.min(tau).checked_div(tau).unwrap_or(one);
+            return one.saturating_sub(lambda.saturating_mul(ratio));
+        }
+        if reserve == 0 {
+            return zero;
+        }
+        let num = if lambda == zero {
+            tau
+        } else {
+            tau.saturating_sub(lambda.saturating_mul(u.min(tau)))
+        };
+        let denom = u128::from(reserve).saturating_add(u128::from(liquidity_k));
+        // `num <= tau < denom`, so `num.to_bits() / denom` is exact `floor((num / denom) * 2^64)`.
+        U64F64::from_bits(num.to_bits().checked_div(denom).unwrap_or(0))
+    }
+
     #[cfg(test)]
     pub(crate) fn get_shares(subnets_to_emit_to: &[NetUid]) -> BTreeMap<NetUid, U64F64> {
         Self::get_shares_with_total_price(subnets_to_emit_to).0
@@ -446,6 +573,7 @@ impl<T: Config> Pallet<T> {
         let flow_gate = FlowGateEnabled::<T>::get();
         let price_gate = PriceGateEnabled::<T>::get();
         let lambda = FlowPriceMaturityLambda::<T>::get();
+        let liquidity_k = FlowPriceLiquidityK::<T>::get();
 
         // Always accumulate the raw, undiscounted, unfiltered moving-price sum over
         // `subnets_to_emit_to` for `root_sell_flag` (Spiigot re-audit #1).
@@ -457,9 +585,10 @@ impl<T: Config> Pallet<T> {
             raw_prices.insert(netuid, p);
         }
 
-        // Fast path for live emission (`mutate_bar = true`) when `lambda == 0` and
-        // `FlowGateEnabled == false`: zero extra flow/funding/reserve reads (bit-for-bit 508).
-        if mutate_bar && lambda == zero && !flow_gate {
+        // Fast path for live emission (`mutate_bar = true`) when `lambda == 0`,
+        // `liquidity_k == 0`, and `FlowGateEnabled == false`: zero extra flow/funding/reserve
+        // reads (bit-for-bit 508).
+        if mutate_bar && lambda == zero && liquidity_k == 0 && !flow_gate {
             let mut shares: BTreeMap<NetUid, U64F64> = subnets_to_emit_to
                 .iter()
                 .map(|&netuid| {
@@ -492,27 +621,33 @@ impl<T: Config> Pallet<T> {
 
         for &netuid in subnets_to_emit_to {
             let p = raw_prices.get(&netuid).copied().unwrap_or(zero);
-            let p_eff = if lambda == zero {
+            let p_eff = if lambda == zero && liquidity_k == 0 {
                 if !mutate_bar {
                     unmatured_map.insert(netuid, Self::unmatured_liquid_at(netuid, now));
                     funding_map.insert(netuid, Self::pending_initial_funding_at(netuid, now));
                 }
                 p
             } else {
-                let u_liq = Self::unmatured_liquid_at(netuid, now);
-                let u_seed = Self::pending_initial_funding_at(netuid, now);
-                let u = u_liq.saturating_add(u_seed);
+                let u = if lambda > zero {
+                    let u_liq = Self::unmatured_liquid_at(netuid, now);
+                    let u_seed = Self::pending_initial_funding_at(netuid, now);
+                    if !mutate_bar {
+                        unmatured_map.insert(netuid, u_liq);
+                        funding_map.insert(netuid, u_seed);
+                    }
+                    u_liq.saturating_add(u_seed)
+                } else {
+                    if !mutate_bar {
+                        unmatured_map.insert(netuid, Self::unmatured_liquid_at(netuid, now));
+                        funding_map.insert(netuid, Self::pending_initial_funding_at(netuid, now));
+                    }
+                    zero
+                };
                 let reserve = SubnetTAO::<T>::get(netuid).to_u64();
                 if flow_gate || !mutate_bar {
                     reserves.insert(netuid, reserve);
                 }
-                let tau = U64F64::saturating_from_num(reserve);
-                let ratio = u.min(tau).checked_div(tau).unwrap_or(one);
-                let factor = one.saturating_sub(lambda.saturating_mul(ratio));
-                if !mutate_bar {
-                    unmatured_map.insert(netuid, u_liq);
-                    funding_map.insert(netuid, u_seed);
-                }
+                let factor = Self::effective_price_factor(lambda, liquidity_k, reserve, u);
                 p.saturating_mul(factor)
             };
             eff_total = eff_total.saturating_add(p_eff);
@@ -622,31 +757,15 @@ impl<T: Config> Pallet<T> {
         let infos = if mutate_bar {
             Vec::new()
         } else {
-            // In the read-only view, mirror `get_subnet_block_emissions` so disabled subnets
-            // report `final_weight = 0` even when `FlowGateEnabled == false` (Audit #9).
-            let enabled_sum = if flow_gate {
-                zero
-            } else {
-                shares
-                    .iter()
-                    .filter(|&(&net, _)| SubnetEmissionEnabled::<T>::get(net))
-                    .fold(zero, |acc, (_, &s)| acc.saturating_add(s))
-            };
-            let has_disabled = !flow_gate
-                && subnets_to_emit_to
-                    .iter()
-                    .any(|&net| !SubnetEmissionEnabled::<T>::get(net));
+            // In the read-only view, mirror `get_subnet_block_emissions` (disabled-subnet
+            // zeroing/renormalization + MaxSubnetEmissionShare cap) so `final_weight`
+            // matches live emissions across all settings.
+            let mut final_shares = shares.clone();
+            Self::finalize_enabled_shares(&mut final_shares);
             subnets_to_emit_to
                 .iter()
                 .map(|&netuid| {
-                    let raw_final = shares.get(&netuid).copied().unwrap_or(zero);
-                    let final_weight = if !SubnetEmissionEnabled::<T>::get(netuid) {
-                        zero
-                    } else if has_disabled && enabled_sum > zero {
-                        raw_final.safe_div(enabled_sum)
-                    } else {
-                        raw_final
-                    };
+                    let final_weight = final_shares.get(&netuid).copied().unwrap_or(zero);
                     crate::rpc_info::flow_info::EmissionGateInfo {
                         netuid,
                         raw_price: raw_prices.get(&netuid).copied().unwrap_or(zero).to_bits(),
@@ -863,7 +982,8 @@ impl<T: Config> Pallet<T> {
     ) -> (BTreeMap<NetUid, U64F64>, U64F64) {
         let zero = U64F64::saturating_from_num(0);
         let lambda = FlowPriceMaturityLambda::<T>::get();
-        if lambda == zero {
+        let liquidity_k = FlowPriceLiquidityK::<T>::get();
+        if lambda == zero && liquidity_k == 0 {
             // Read moving prices once while summing.
             let mut total_moving_prices = zero;
             let prices: Vec<(NetUid, U64F64)> = subnets_to_emit_to
@@ -890,18 +1010,23 @@ impl<T: Config> Pallet<T> {
             return (shares, total_moving_prices);
         }
 
-        let one = U64F64::saturating_from_num(1);
-        let now = Self::flow_clocks();
+        let now = if lambda > zero {
+            Self::flow_clocks()
+        } else {
+            (zero, zero)
+        };
         let mut effective_prices = Vec::with_capacity(subnets_to_emit_to.len());
         let mut total_moving_prices = zero;
         for &netuid in subnets_to_emit_to {
             let moving_price = Self::get_moving_alpha_price(netuid);
-            let u = Self::unmatured_liquid_at(netuid, now)
-                .saturating_add(Self::pending_initial_funding_at(netuid, now));
-            let tau = U64F64::saturating_from_num(SubnetTAO::<T>::get(netuid).to_u64());
-            // A failed division (e.g. tau == 0) treats the unmatured ratio as 1.
-            let ratio = u.min(tau).checked_div(tau).unwrap_or(one);
-            let factor = one.saturating_sub(lambda.saturating_mul(ratio));
+            let u = if lambda > zero {
+                Self::unmatured_liquid_at(netuid, now)
+                    .saturating_add(Self::pending_initial_funding_at(netuid, now))
+            } else {
+                zero
+            };
+            let reserve = SubnetTAO::<T>::get(netuid).to_u64();
+            let factor = Self::effective_price_factor(lambda, liquidity_k, reserve, u);
             let p_eff = moving_price.saturating_mul(factor);
             total_moving_prices = total_moving_prices.saturating_add(p_eff);
             effective_prices.push((netuid, p_eff));

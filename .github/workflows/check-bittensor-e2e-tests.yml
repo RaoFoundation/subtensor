@@ -19,7 +19,10 @@ concurrency:
 on:
   pull_request:
     branches: ["*"]
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    # Labels do not trigger runs so unrelated label edits never cancel in-flight
+    # E2E suites. skip-bittensor-e2e-tests is read live from the PR API, so
+    # re-running after labeling picks it up.
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
 
@@ -33,6 +36,8 @@ on:
 env:
   # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
   CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
+  # As in bittensor-ts-e2e.yml.
+  WASM_BUILD_FAST_COMPRESSION: ${{ github.event_name == 'pull_request' && '1' || '0' }}
   VERBOSE: ${{ github.event.inputs.verbose }}
   # The Rust SDK e2e harness reads LOCALNET_IMAGE from the environment. Test
   # jobs retag the CI image to this compatibility name locally; it is
@@ -75,8 +80,8 @@ jobs:
       # revision may reuse it; the jobs below then all take the same one.
       base_node: ${{ steps.filter.outputs.base_node }}
       test_count: ${{ steps.matrix.outputs.test_count }}
-      shard_count: ${{ steps.matrix.outputs.shard_count }}
-      test_matrix: ${{ steps.matrix.outputs.test_matrix }}
+      shard_names: ${{ steps.matrix.outputs.shard_names }}
+      shards: ${{ steps.matrix.outputs.shards }}
     steps:
       # A PR must not be able to route itself around E2E by editing its own
       # classifier. Bootstrap absence and all lookup failures select everything.
@@ -102,7 +107,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EXPECTED_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
           BASE_NODE_SHA: ${{ github.event.pull_request.base.sha }}
-          SKIP_BY_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'skip-bittensor-e2e-tests') }}
+          EVENT_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
@@ -134,7 +139,23 @@ jobs:
             needed=$(.trusted-rust-sdk-e2e/.github/scripts/release-tests-on-main.sh needed "$BEFORE" "$GITHUB_SHA") || needed=true
           fi
 
-          if [[ "$needed" == false || ( "$GITHUB_EVENT_NAME" == pull_request && "$SKIP_BY_LABEL" == true ) ]]; then
+          skip_by_label=false
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            labels='[]'
+            if live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.labels[].name]' 2>/dev/null) &&
+               jq -e 'type == "array" and all(.[]; type == "string")' <<<"$live" >/dev/null; then
+              labels=$live
+            elif [[ "$EVENT_LABELS_JSON" != null ]] &&
+                 jq -e 'type == "array" and all(.[]; type == "string")' <<<"$EVENT_LABELS_JSON" >/dev/null; then
+              echo "::warning::Live PR label lookup failed; falling back to event payload labels."
+              labels=$EVENT_LABELS_JSON
+            fi
+            if jq -e 'index("skip-bittensor-e2e-tests") != null' <<<"$labels" >/dev/null; then
+              skip_by_label=true
+            fi
+          fi
+
+          if [[ "$needed" == false || ( "$GITHUB_EVENT_NAME" == pull_request && "$skip_by_label" == true ) ]]; then
             echo 'e2e=false' >> "$GITHUB_OUTPUT"
             echo 'build_image=false' >> "$GITHUB_OUTPUT"
             exit 0
@@ -208,16 +229,25 @@ jobs:
           set -euo pipefail
           manifest=.rust-sdk-e2e-manifest/sdk/bittensor-core/tests/e2e-manifest.json
           trusted_builder=.trusted-rust-sdk-e2e/.github/scripts/build-bittensor-e2e-matrix.py
+          plan=$(mktemp)
           # The builder's default shard count is the single source of truth;
           # `max-parallel` below must admit all of its shards at once.
           if [[ -x "$trusted_builder" ]]; then
-            "$trusted_builder" "$manifest" "$GITHUB_OUTPUT"
+            "$trusted_builder" "$manifest" "$plan"
           else
             # One-time bootstrap until this PR lands. This is the same strict
             # all-112 matrix enforced by the repository test.
             .rust-sdk-e2e-manifest/.github/scripts/build-bittensor-e2e-matrix.py \
-              "$manifest" "$GITHUB_OUTPUT"
+              "$manifest" "$plan"
           fi
+          grep '^test_count=' "$plan" >> "$GITHUB_OUTPUT"
+          # Only the names go into the matrix, because GitHub shows its values in
+          # the job name: {"1/16": {shard, tests, runner}, ...}
+          shards=$(sed -n 's/^test_matrix=//p' "$plan" | jq -ce '
+            .include | length as $count
+            | map({key: "\(.shard)/\($count)", value: .}) | from_entries')
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "shard_names=$(jq -c 'keys_unsorted' <<< "$shards")" >> "$GITHUB_OUTPUT"
 
       - name: Pin baseline localnet image for SDK-only changes
         id: image
@@ -255,6 +285,7 @@ jobs:
           echo 'build_image=true' >> "$GITHUB_OUTPUT"
 
   build-rust-e2e-test-binary:
+    name: Build Rust E2E tests
     needs: [trusted-pr, plan]
     if: >-
       !cancelled() &&
@@ -537,7 +568,7 @@ jobs:
       needs.plan.outputs.run_e2e == 'true' &&
       needs.build-rust-e2e-test-binary.result == 'success'
     # The trusted planner routes the proof-heavy shard to a larger runner.
-    runs-on: ${{ matrix.runner || 'ci-docker-standard' }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.shards)[matrix.shard].runner || 'ci-docker-standard' }}
     permissions:
       contents: read
       packages: read
@@ -545,10 +576,13 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 48
-      matrix: ${{ fromJSON(needs.plan.outputs.test_matrix) }}
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shard_names) }}
 
     timeout-minutes: 60
-    name: "rust-e2e shard ${{ matrix.shard }}/${{ needs.plan.outputs.shard_count }}"
+    # GitHub adds the matrix value: "rust-e2e shard (1/16)". A name with an
+    # expression would show as raw text when the job is skipped.
+    name: rust-e2e shard
     env:
       BASE_IMAGE_REF: ${{ needs.plan.outputs.base_image_ref }}
     steps:
@@ -682,13 +716,17 @@ jobs:
         env:
           SKIP_PULL: 1
           RUST_BACKTRACE: 1
-          TESTS_JSON: ${{ toJSON(matrix.tests) }}
+          TESTS_JSON: ${{ toJSON(fromJSON(needs.plan.outputs.shards)[matrix.shard].tests) }}
           # Every test checks that its chain runs this wasm.
           LOCALNET_EXPECTED_RUNTIME: ${{ needs.plan.outputs.build_image == 'true' && 'localnet-runtime/node_subtensor_runtime.compact.compressed.wasm' || '' }}
         run: |
           set -uo pipefail
           chmod +x rust-e2e/bittensor-core-e2e
           mapfile -t tests < <(jq -r '.[]' <<< "$TESTS_JSON")
+          if (( ${#tests[@]} == 0 )); then
+            echo "::error::this shard has no tests"
+            exit 1
+          fi
           intent_tests=()
           isolated_tests=()
           for test_name in "${tests[@]}"; do

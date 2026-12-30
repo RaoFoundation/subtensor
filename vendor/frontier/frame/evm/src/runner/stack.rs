@@ -35,7 +35,9 @@ use cumulus_primitives_storage_weight_reclaim::get_proof_size;
 // Substrate
 use frame_support::{
 	traits::{
-		tokens::{currency::Currency, ExistenceRequirement},
+		tokens::{
+			currency::Currency, fungible::Inspect, ExistenceRequirement, Fortitude, Preservation,
+		},
 		Get, Time,
 	},
 	weights::Weight,
@@ -294,10 +296,7 @@ where
 		// Do not allow transactions for which `tx.sender` has any code deployed,
 		// unless the runtime explicitly authorizes contract-origin execution
 		// (e.g. a governance-recovered PQ-bound contract wallet).
-		if is_transactional
-			&& !<AccountCodes<T>>::get(source).is_empty()
-			&& !T::AddressMapping::allow_contract_origin(source)
-		{
+		if is_transactional && Pallet::<T>::is_contract_sender(source) {
 			return Err(RunnerError {
 				error: Error::<T>::TransactionMustComeFromEOA,
 				weight,
@@ -376,7 +375,7 @@ where
 					// without exiting its frame. Unwind only this executor's frames;
 					// root nonce/authorization changes and fee withdrawal must survive.
 					while executor.state().substate.parent.is_some() {
-						let _ = executor.state_mut().substate.exit_discard();
+						let _ = executor.state_mut().exit_discard();
 					}
 				}
 
@@ -990,11 +989,15 @@ where
 	}
 }
 
+const TRANSIENT_UNDO_CHUNK_LEN: usize = 2048;
+
 struct SubstrateStackSubstate<'config> {
 	metadata: StackSubstateMetadata<'config>,
 	deletes: BTreeSet<H160>,
 	creates: BTreeSet<H160>,
 	logs: Vec<Log>,
+	frame_id: u64,
+	transient_checkpoint: usize,
 	parent: Option<Box<SubstrateStackSubstate<'config>>>,
 }
 
@@ -1007,13 +1010,21 @@ impl<'config> SubstrateStackSubstate<'config> {
 		&mut self.metadata
 	}
 
-	pub fn enter(&mut self, gas_limit: u64, is_static: bool) {
+	pub fn enter(
+		&mut self,
+		gas_limit: u64,
+		is_static: bool,
+		frame_id: u64,
+		transient_checkpoint: usize,
+	) {
 		let mut entering = Self {
 			metadata: self.metadata.spit_child(gas_limit, is_static),
 			parent: None,
 			deletes: BTreeSet::new(),
 			creates: BTreeSet::new(),
 			logs: Vec::new(),
+			frame_id,
+			transient_checkpoint,
 		};
 		mem::swap(&mut entering, self);
 
@@ -1041,22 +1052,24 @@ impl<'config> SubstrateStackSubstate<'config> {
 		Ok(())
 	}
 
-	pub fn exit_revert(&mut self) -> Result<(), ExitError> {
+	pub fn exit_revert(&mut self) -> Result<usize, ExitError> {
+		let checkpoint = self.transient_checkpoint;
 		let mut exited = *self.parent.take().expect("Cannot discard on root substate");
 		mem::swap(&mut exited, self);
 		self.metadata.swallow_revert(exited.metadata)?;
 
 		sp_io::storage::rollback_transaction();
-		Ok(())
+		Ok(checkpoint)
 	}
 
-	pub fn exit_discard(&mut self) -> Result<(), ExitError> {
+	pub fn exit_discard(&mut self) -> Result<usize, ExitError> {
+		let checkpoint = self.transient_checkpoint;
 		let mut exited = *self.parent.take().expect("Cannot discard on root substate");
 		mem::swap(&mut exited, self);
 		self.metadata.swallow_discard(exited.metadata)?;
 
 		sp_io::storage::rollback_transaction();
-		Ok(())
+		Ok(checkpoint)
 	}
 
 	pub fn deleted(&self, address: H160) -> bool {
@@ -1128,8 +1141,11 @@ pub struct SubstrateStackState<'vicinity, 'config, T> {
 	block_base_fee_per_gas: OnceCell<U256>,
 	chain_id: OnceCell<U256>,
 	substate: SubstrateStackSubstate<'config>,
+	transient_storage: BTreeMap<(H160, H256), (H256, u64)>,
+	transient_undo: Vec<Vec<((H160, H256), Option<(H256, u64)>)>>,
+	transient_undo_len: usize,
+	next_frame_id: u64,
 	original_storage: BTreeMap<(H160, H256), H256>,
-	transient_storage: BTreeMap<(H160, H256), H256>,
 	recorded: Recorded,
 	weight_info: Option<WeightInfo>,
 	storage_meter: Option<StorageMeter>,
@@ -1167,11 +1183,16 @@ impl<'vicinity, 'config, T: Config> SubstrateStackState<'vicinity, 'config, T> {
 				deletes: BTreeSet::new(),
 				creates: BTreeSet::new(),
 				logs: Vec::new(),
+				frame_id: 0,
+				transient_checkpoint: 0,
 				parent: None,
 			},
+			transient_storage: BTreeMap::new(),
+			transient_undo: Vec::new(),
+			transient_undo_len: 0,
+			next_frame_id: 0,
 			_marker: PhantomData,
 			original_storage: BTreeMap::new(),
-			transient_storage: BTreeMap::new(),
 			recorded: Default::default(),
 			weight_info,
 			storage_meter,
@@ -1232,6 +1253,43 @@ impl<T: Config> SubstrateStackState<'_, '_, T>
 where
 	BalanceOf<T>: TryFrom<U256> + Into<U256>,
 {
+	fn push_transient_undo(&mut self, key: (H160, H256), prev: Option<(H256, u64)>) {
+		if self
+			.transient_undo
+			.last()
+			.is_none_or(|chunk| chunk.len() >= TRANSIENT_UNDO_CHUNK_LEN)
+		{
+			self.transient_undo.push(Vec::new());
+		}
+		if let Some(chunk) = self.transient_undo.last_mut() {
+			chunk.push((key, prev));
+			self.transient_undo_len = self.transient_undo_len.saturating_add(1);
+		}
+	}
+
+	fn rollback_transient_storage(&mut self, checkpoint: usize) {
+		while self.transient_undo_len > checkpoint {
+			let Some(chunk) = self.transient_undo.last_mut() else {
+				self.transient_undo_len = 0;
+				break;
+			};
+			if let Some((key, prev)) = chunk.pop() {
+				self.transient_undo_len = self.transient_undo_len.saturating_sub(1);
+				match prev {
+					Some(entry) => {
+						self.transient_storage.insert(key, entry);
+					}
+					None => {
+						self.transient_storage.remove(&key);
+					}
+				}
+			}
+			if chunk.is_empty() {
+				self.transient_undo.pop();
+			}
+		}
+	}
+
 	fn record_mapping_reads(&mut self, reads: u64) -> Result<(), ExitError> {
 		let weight = crate::account_cost::weight::<T>(reads);
 		// Mapping work uses the transaction-wide external meter. Charging the
@@ -1328,8 +1386,7 @@ where
 	fn transient_storage(&self, address: H160, index: H256) -> H256 {
 		self.transient_storage
 			.get(&(address, index))
-			.copied()
-			.unwrap_or_default()
+			.map_or_else(H256::default, |(value, _)| *value)
 	}
 
 	fn original_storage(&self, address: H160, index: H256) -> Option<H256> {
@@ -1355,19 +1412,36 @@ where
 	}
 
 	fn enter(&mut self, gas_limit: u64, is_static: bool) {
-		self.substate.enter(gas_limit, is_static)
+		self.next_frame_id = self.next_frame_id.saturating_add(1);
+		let frame_id = self.next_frame_id;
+		let checkpoint = self.transient_undo_len;
+		self.substate
+			.enter(gas_limit, is_static, frame_id, checkpoint)
 	}
 
 	fn exit_commit(&mut self) -> Result<(), ExitError> {
-		self.substate.exit_commit()
+		let checkpoint = self.substate.transient_checkpoint;
+		if fp_evm::is_storage_oog() {
+			self.rollback_transient_storage(checkpoint);
+		}
+		self.substate.exit_commit()?;
+		if self.substate.parent.is_none() {
+			self.transient_undo.clear();
+			self.transient_undo_len = 0;
+		}
+		Ok(())
 	}
 
 	fn exit_revert(&mut self) -> Result<(), ExitError> {
-		self.substate.exit_revert()
+		let checkpoint = self.substate.exit_revert()?;
+		self.rollback_transient_storage(checkpoint);
+		Ok(())
 	}
 
 	fn exit_discard(&mut self) -> Result<(), ExitError> {
-		self.substate.exit_discard()
+		let checkpoint = self.substate.exit_discard()?;
+		self.rollback_transient_storage(checkpoint);
+		Ok(())
 	}
 
 	fn is_empty(&self, address: H160) -> bool {
@@ -1432,7 +1506,22 @@ where
 	}
 
 	fn set_transient_storage(&mut self, address: H160, key: H256, value: H256) {
-		self.transient_storage.insert((address, key), value);
+		if self.substate.parent.is_none() {
+			if value == H256::default() {
+				self.transient_storage.remove(&(address, key));
+			} else {
+				self.transient_storage
+					.insert((address, key), (value, self.substate.frame_id));
+			}
+			return;
+		}
+		let frame_id = self.substate.frame_id;
+		let prev = self
+			.transient_storage
+			.insert((address, key), (value, frame_id));
+		if !matches!(prev, Some((_, prev_frame)) if prev_frame == frame_id) {
+			self.push_transient_undo((address, key), prev);
+		}
 	}
 
 	fn reset_storage(&mut self, address: H160) {
@@ -1490,6 +1579,14 @@ where
 		let value_sub =
 			T::BalanceConverter::into_substrate_balance(EvmBalance::new(transfer.value))
 				.ok_or(ExitError::OutOfFund)?;
+
+		// `Currency::transfer` skips the balance and lock/freeze checks for a self-transfer.
+		if source == target
+			&& T::Currency::reducible_balance(&source, Preservation::Expendable, Fortitude::Polite)
+				< value_sub.0.unique_saturated_into()
+		{
+			return Err(ExitError::OutOfFund);
+		}
 
 		T::Currency::transfer(
 			&source,

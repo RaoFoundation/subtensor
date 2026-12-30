@@ -25,16 +25,31 @@
 #   is missing; the verifier requires every runtime API version to match.
 # - `EXISTENTIAL_DEPOSIT` and `pallet_subtensor` are used natively only by the
 #   `benchmark` subcommand, which no E2E suite runs.
+#
+# With `--image WORKFLOW` the question is whether the image that WORKFLOW
+# (docker.yml or docker-localnet.yml) publishes stays the same, and the script
+# appends `image_reuse=true|false` instead. The image also contains the runtime,
+# so runtime code counts like node code. CI files that neither publisher uses do
+# not count; check-image-inputs.py checks that they stay unused. With `--ignored`
+# instead of OUTPUT_FILE, the script prints the paths that do not count.
 
 set -euo pipefail
 
+output_key=node_reuse
+publisher=
+if [[ "${1:-}" == --image && $# -eq 3 ]]; then
+  output_key=image_reuse
+  publisher="$2"
+  shift 2
+fi
 if [[ $# -ne 1 ]]; then
-  echo "usage: classify-node-changes.sh OUTPUT_FILE" >&2
+  echo "usage: classify-node-changes.sh [--image WORKFLOW] OUTPUT_FILE" >&2
+  echo "       classify-node-changes.sh --image WORKFLOW --ignored" >&2
   exit 2
 fi
 
 output_file="$1"
-node_reuse=true
+reuse=true
 reason=
 
 while IFS= read -r path; do
@@ -53,15 +68,39 @@ while IFS= read -r path; do
     *)
       verdict=node ;;
   esac
-  if [[ "$verdict" == node && "$node_reuse" == true ]]; then
-    node_reuse=false
+  if [[ -n "$publisher" ]]; then
+    case "$path" in
+      ".github/workflows/$publisher")
+        verdict=node ;;
+      # The localnet publisher runs these: a new test must meet an image.
+      .github/scripts/test-*localnet*.sh)
+        [[ "$publisher" == docker-localnet.yml ]] && verdict=node || verdict=unlinked ;;
+      .github/workflows/*|.github/scripts/deploy/*|.github/scripts/test[-_]*|scripts/srtool/*)
+        verdict=unlinked ;;
+      .github/ai-review/*|.github/docs-preview-vercel/*|.github/release-tweet/*|.github/vercel/*|sudo/*)
+        verdict=unlinked ;;
+      # Source code can include its Markdown files.
+      vendor/*|support/*|common/*|node/*)
+        verdict=node ;;
+    esac
+    [[ "$verdict" != runtime ]] || verdict=node
+    if [[ "$output_file" == --ignored ]]; then
+      [[ "$verdict" == node ]] || printf '%s\n' "$path"
+      continue
+    fi
+  fi
+  if [[ "$verdict" == node && "$reuse" == true ]]; then
+    reuse=false
     reason="$path"
   fi
 done
+[[ -z "$publisher" || "$output_file" != --ignored ]] || exit 0
 
-if [[ "$node_reuse" == true ]]; then
-  echo "node_reuse=true: no changed path is compiled into the node natively"
+if [[ "$reuse" == false ]]; then
+  echo "$output_key=false: $reason can change the result"
+elif [[ -n "$publisher" ]]; then
+  echo "$output_key=true: no changed path reaches the image of $publisher"
 else
-  echo "node_reuse=false: $reason can change the node binary"
+  echo "$output_key=true: no changed path is compiled into the node natively"
 fi
-echo "node_reuse=$node_reuse" >> "$output_file"
+echo "$output_key=$reuse" >> "$output_file"

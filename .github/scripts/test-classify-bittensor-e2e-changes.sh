@@ -115,9 +115,10 @@ assert_value build_image true
 assert_value e2e true
 assert_value build_image true
 
-# The real manifest must produce 28 non-empty shards containing every test
-# exactly once. Duration packing must give the slowest hinted test a shard of
-# its own instead of stacking ordinary tests behind it.
+# The real manifest must produce 16 non-empty shards containing every test
+# exactly once. Duration packing must keep the proof-heavy test and the
+# slowest stateful test on shards of their own instead of stacking ordinary
+# tests behind them.
 : > "$output"
 "$builder" "$repo_root/sdk/bittensor-core/tests/e2e-manifest.json" "$output"
 python3 - "$output" "$repo_root/sdk/bittensor-core/tests/e2e-manifest.json" <<'PY'
@@ -127,13 +128,15 @@ values = dict(line.rstrip("\n").split("=", 1) for line in open(sys.argv[1], enco
 matrix = json.loads(values["test_matrix"])["include"]
 tests = [test for shard in matrix for test in shard["tests"]]
 assert values["test_count"] == "112"
-assert values["shard_count"] == "28"
-assert len(matrix) == 28
+assert values["shard_count"] == "16"
+assert len(matrix) == 16
 assert len(tests) == len(set(tests)) == 112
 assert all(shard["tests"] for shard in matrix)
-assert [shard["shard"] for shard in matrix] == list(range(1, 29))
+assert [shard["shard"] for shard in matrix] == list(range(1, 17))
 slowest = max(json.load(open(sys.argv[2], encoding="utf-8")), key=lambda entry: entry.get("seconds", 0))
 assert [shard["tests"] for shard in matrix if slowest["test"] in shard["tests"]] == [[slowest["test"]]]
+assert [shard.get("runner") for shard in matrix if slowest["test"] in shard["tests"]] == ["ci-docker-heavy"]
+assert [shard["tests"] for shard in matrix if "test_gamma_lifecycle" in shard["tests"]] == [["test_gamma_lifecycle"]]
 PY
 
 # Duration hints are trusted-builder input from the PR, so they stay bounded.
@@ -159,7 +162,7 @@ if grep -Fq 'needs.plan.outputs.test_count == '\''112'\''' "$workflow"; then
   echo "the Rust SDK E2E consumer must not duplicate the builder's exact test-count contract" >&2
   exit 1
 fi
-grep -Fq 'TESTS_JSON: ${{ toJSON(matrix.tests) }}' "$workflow"
+grep -Fq 'TESTS_JSON: ${{ toJSON(fromJSON(needs.plan.outputs.shards)[matrix.shard].tests) }}' "$workflow"
 grep -Fq 'BASE_IMAGE_REF: ${{ needs.plan.outputs.base_image_ref }}' "$workflow"
 # The PR image travels as a run artifact, so no job here may write packages.
 grep -Fq 'fetch-run-artifact.sh localnet-image "Build PR localnet image"' "$workflow"

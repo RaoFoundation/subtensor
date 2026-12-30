@@ -306,24 +306,40 @@ pub(crate) fn classify_sudo_call_with_signer_kind(
     let Some(sudo_key) = pallet_sudo::Key::<Runtime>::get() else {
         return SudoOverrideMode::None;
     };
-    classify_sudo_call_inner(account, call, &sudo_key, &[], 0, pq_outer_kind, account)
+    let mut ctx = SudoClassifyCtx {
+        sudo_key: &sudo_key,
+        pq_outer_kind,
+        outer_signer: account,
+        steps: MAX_SUDO_CLASSIFY_STEPS,
+    };
+    classify_sudo_call_inner(account, call, &[], 0, &mut ctx)
+}
+
+/// Hard cap on pre-signature Sudo classification call nodes (and therefore storage lookups)
+/// so an unauthenticated wide batch cannot force unbounded cold RocksDB seeks.
+const MAX_SUDO_CLASSIFY_STEPS: u32 = 64;
+
+struct SudoClassifyCtx<'a> {
+    sudo_key: &'a AccountId,
+    pq_outer_kind: PqOuterSignerKind,
+    outer_signer: &'a AccountId,
+    steps: u32,
 }
 
 fn classify_sudo_call_inner(
     origin: &AccountId,
     call: &RuntimeCall,
-    sudo_key: &AccountId,
     proxy_filters: &[crate::ProxyType],
     depth: usize,
-    pq_outer_kind: PqOuterSignerKind,
-    outer_signer: &AccountId,
+    ctx: &mut SudoClassifyCtx<'_>,
 ) -> SudoOverrideMode {
     use frame_support::traits::{Contains, InstanceFilter, ReservableCurrency};
     use sp_runtime::traits::Hash;
 
-    if depth >= MAX_SUDO_WRAPPER_DEPTH {
+    if depth >= MAX_SUDO_WRAPPER_DEPTH || ctx.steps == 0 {
         return SudoOverrideMode::None;
     }
+    ctx.steps = ctx.steps.saturating_sub(1);
     if !proxy_filters
         .iter()
         .all(|proxy_type| proxy_type.filter(call))
@@ -333,7 +349,7 @@ fn classify_sudo_call_inner(
 
     match call {
         RuntimeCall::Sudo(_) => {
-            if *origin == *sudo_key {
+            if *origin == *ctx.sudo_key {
                 SudoOverrideMode::Full
             } else {
                 SudoOverrideMode::None
@@ -342,7 +358,7 @@ fn classify_sudo_call_inner(
         RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted { .. }) => {
             if depth == 0
                 && proxy_filters.is_empty()
-                && (*origin == *sudo_key || is_direct_any_sudo_delegate(origin, sudo_key))
+                && (*origin == *ctx.sudo_key || is_direct_any_sudo_delegate(origin, ctx.sudo_key))
             {
                 SudoOverrideMode::Full
             } else {
@@ -374,15 +390,7 @@ fn classify_sudo_call_inner(
             }
             let mut next_filters = proxy_filters.to_vec();
             next_filters.push(def.proxy_type);
-            classify_sudo_call_inner(
-                real_id,
-                inner,
-                sudo_key,
-                &next_filters,
-                depth.saturating_add(1),
-                pq_outer_kind,
-                outer_signer,
-            )
+            classify_sudo_call_inner(real_id, inner, &next_filters, depth.saturating_add(1), ctx)
         }
         RuntimeCall::Proxy(crate::pallet_proxy::Call::proxy_announced {
             delegate,
@@ -429,15 +437,7 @@ fn classify_sudo_call_inner(
             }
             let mut next_filters = proxy_filters.to_vec();
             next_filters.push(def.proxy_type);
-            classify_sudo_call_inner(
-                real_id,
-                inner,
-                sudo_key,
-                &next_filters,
-                depth.saturating_add(1),
-                pq_outer_kind,
-                outer_signer,
-            )
+            classify_sudo_call_inner(real_id, inner, &next_filters, depth.saturating_add(1), ctx)
         }
         RuntimeCall::Utility(utility_call) => match utility_call {
             crate::pallet_utility::Call::batch { calls }
@@ -451,11 +451,9 @@ fn classify_sudo_call_inner(
                     let mode = classify_sudo_call_inner(
                         origin,
                         inner,
-                        sudo_key,
                         proxy_filters,
                         depth.saturating_add(1),
-                        pq_outer_kind,
-                        outer_signer,
+                        ctx,
                     );
                     acc = combine_sudo_modes(acc, mode);
                     if acc == SudoOverrideMode::None {
@@ -468,26 +466,24 @@ fn classify_sudo_call_inner(
                 let m = classify_sudo_call_inner(
                     origin,
                     main,
-                    sudo_key,
                     proxy_filters,
                     depth.saturating_add(1),
-                    pq_outer_kind,
-                    outer_signer,
+                    ctx,
                 );
                 let f = classify_sudo_call_inner(
                     origin,
                     fallback,
-                    sudo_key,
                     proxy_filters,
                     depth.saturating_add(1),
-                    pq_outer_kind,
-                    outer_signer,
+                    ctx,
                 );
                 combine_sudo_modes(m, f)
             }
             crate::pallet_utility::Call::as_derivative { index, call: inner } => {
-                if (pq_outer_kind.requires_protected_derivative_at_dispatch()
-                    && origin == outer_signer)
+                if (ctx
+                    .pq_outer_kind
+                    .requires_protected_derivative_at_dispatch()
+                    && origin == ctx.outer_signer)
                     || <HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<
                         AccountId,
                     >>::requires_protection(origin)
@@ -504,19 +500,11 @@ fn classify_sudo_call_inner(
                 {
                     return SudoOverrideMode::None;
                 }
-                classify_sudo_call_inner(
-                    &child,
-                    inner,
-                    sudo_key,
-                    proxy_filters,
-                    depth.saturating_add(1),
-                    pq_outer_kind,
-                    outer_signer,
-                )
+                classify_sudo_call_inner(&child, inner, proxy_filters, depth.saturating_add(1), ctx)
             }
             crate::pallet_utility::Call::as_protected_derivative { index, call: inner } => {
-                let allowed_parent = (pq_outer_kind.can_act_as_pq_parent()
-                    && origin == outer_signer)
+                let allowed_parent = (ctx.pq_outer_kind.can_act_as_pq_parent()
+                    && origin == ctx.outer_signer)
                     || <HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<
                         AccountId,
                     >>::can_create_protected(origin);
@@ -546,11 +534,9 @@ fn classify_sudo_call_inner(
                 let inner_mode = classify_sudo_call_inner(
                     &child,
                     inner,
-                    sudo_key,
                     proxy_filters,
                     depth.saturating_add(1),
-                    pq_outer_kind,
-                    outer_signer,
+                    ctx,
                 );
                 if existing.is_none()
                     && !inner_mode.is_full()
@@ -575,15 +561,7 @@ fn classify_sudo_call_inner(
                 {
                     return SudoOverrideMode::None;
                 }
-                classify_sudo_call_inner(
-                    &child,
-                    inner,
-                    sudo_key,
-                    proxy_filters,
-                    depth.saturating_add(1),
-                    pq_outer_kind,
-                    outer_signer,
-                )
+                classify_sudo_call_inner(&child, inner, proxy_filters, depth.saturating_add(1), ctx)
             }
             _ => SudoOverrideMode::None,
         },
@@ -638,15 +616,8 @@ fn classify_sudo_call_inner(
                     if ms_mode == SudoOverrideMode::None {
                         return SudoOverrideMode::None;
                     }
-                    let inner_mode = classify_sudo_call_inner(
-                        &ms_id,
-                        inner,
-                        sudo_key,
-                        &[],
-                        depth.saturating_add(1),
-                        pq_outer_kind,
-                        outer_signer,
-                    );
+                    let inner_mode =
+                        classify_sudo_call_inner(&ms_id, inner, &[], depth.saturating_add(1), ctx);
                     combine_sudo_modes(ms_mode, inner_mode)
                 }
                 pallet_multisig::Call::as_multi_threshold_1 {
@@ -656,15 +627,7 @@ fn classify_sudo_call_inner(
                     let Some(ms_id) = resolve_multisig(other_signatories, 1, false) else {
                         return SudoOverrideMode::None;
                     };
-                    classify_sudo_call_inner(
-                        &ms_id,
-                        inner,
-                        sudo_key,
-                        &[],
-                        depth.saturating_add(1),
-                        pq_outer_kind,
-                        outer_signer,
-                    )
+                    classify_sudo_call_inner(&ms_id, inner, &[], depth.saturating_add(1), ctx)
                 }
                 pallet_multisig::Call::as_multi_safe {
                     threshold,
@@ -690,15 +653,8 @@ fn classify_sudo_call_inner(
                     if ms_mode == SudoOverrideMode::None {
                         return SudoOverrideMode::None;
                     }
-                    let inner_mode = classify_sudo_call_inner(
-                        &ms_id,
-                        inner,
-                        sudo_key,
-                        &[],
-                        depth.saturating_add(1),
-                        pq_outer_kind,
-                        outer_signer,
-                    );
+                    let inner_mode =
+                        classify_sudo_call_inner(&ms_id, inner, &[], depth.saturating_add(1), ctx);
                     combine_sudo_modes(ms_mode, inner_mode)
                 }
                 pallet_multisig::Call::as_multi_threshold_1_safe {
@@ -708,15 +664,7 @@ fn classify_sudo_call_inner(
                     let Some(ms_id) = resolve_multisig(other_signatories, 1, true) else {
                         return SudoOverrideMode::None;
                     };
-                    classify_sudo_call_inner(
-                        &ms_id,
-                        inner,
-                        sudo_key,
-                        &[],
-                        depth.saturating_add(1),
-                        pq_outer_kind,
-                        outer_signer,
-                    )
+                    classify_sudo_call_inner(&ms_id, inner, &[], depth.saturating_add(1), ctx)
                 }
                 _ => SudoOverrideMode::None,
             }
@@ -2758,6 +2706,79 @@ fn deposit_guarded_proxied_shield_enforces_era_cap_and_ciphertext_parse() {
         ensure_deposit_guarded_shield_valid(Era::mortal(8, 1), &bad_ciphertext),
         Err(subtensor_runtime_common::CustomTransactionError::FailedShieldedTxParsing.into())
     );
+}
+
+#[cfg(test)]
+#[test]
+fn sudo_classifier_caps_steps_and_extrinsic_decode_caps_depth() {
+    sp_io::TestExternalities::default().execute_with(|| {
+        let sudo = AccountId::new([0x44; 32]);
+        pallet_sudo::Key::<Runtime>::put(sudo.clone());
+        let remark = RuntimeCall::System(frame_system::Call::remark {
+            remark: alloc::vec![],
+        });
+        let sudo_call = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+            call: Box::new(remark.clone()),
+        });
+
+        let batch = |n| {
+            RuntimeCall::Utility(crate::pallet_utility::Call::batch {
+                calls: alloc::vec![sudo_call.clone(); n],
+            })
+        };
+        assert_eq!(
+            classify_sudo_call_with_signer_kind(&sudo, &batch(32), PqOuterSignerKind::None),
+            SudoOverrideMode::Full
+        );
+        assert_eq!(
+            classify_sudo_call_with_signer_kind(&sudo, &batch(65), PqOuterSignerKind::None),
+            SudoOverrideMode::None
+        );
+
+        // `is_unshieldable_tx` rejects call nesting deeper than `pallet_shield::MAX_EXTRINSIC_DEPTH` (8).
+        let mut deep = remark.clone();
+        for _ in 0..9 {
+            deep = RuntimeCall::Utility(crate::pallet_utility::Call::batch {
+                calls: alloc::vec![deep],
+            });
+        }
+        let ext: crate::TxExtension = (
+            (
+                crate::check_nonzero_sender::CheckNonZeroSender::new(),
+                frame_system::CheckSpecVersion::new(),
+                frame_system::CheckTxVersion::new(),
+                frame_system::CheckGenesis::new(),
+                crate::check_mortality::CheckMortality::from(sp_runtime::generic::Era::Immortal),
+                crate::check_nonce::CheckNonce::from(0),
+                frame_system::CheckWeight::new(),
+            ),
+            (
+                crate::transaction_payment_wrapper::ChargeTransactionPaymentWrapper::new(
+                    crate::TaoBalance::new(0),
+                ),
+                crate::sudo_wrapper::SudoTransactionExtension::new(),
+                pallet_shield::CheckShieldedTxValidity::new(),
+                pallet_subtensor::SubtensorTransactionExtension::new(),
+                pallet_drand::drand_priority::DrandPriority::new(),
+                pallet_pq_keys::CheckPqBinding::new(),
+            ),
+            frame_metadata_hash_extension::CheckMetadataHash::new(false),
+        );
+        let make_signed = |call: RuntimeCall| {
+            crate::hashed_extrinsic::UncheckedExtrinsic::new_signed(
+                call,
+                crate::Address::Id(sudo.clone()),
+                crate::Signature::Sr25519(sp_core::sr25519::Signature::from_raw([0u8; 64])),
+                ext.clone(),
+            )
+        };
+        assert!(!crate::hashed_extrinsic::is_unshieldable_tx(&make_signed(
+            deep
+        )));
+        assert!(crate::hashed_extrinsic::is_unshieldable_tx(&make_signed(
+            remark
+        )));
+    });
 }
 
 /// Alternative authorities must also use committed, rotating keys.

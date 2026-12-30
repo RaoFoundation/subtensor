@@ -605,6 +605,7 @@ const TRUSTED_LEAVES: &[&str] = &[
     "SubtensorModule.add_stake",
     "SubtensorModule.add_stake_burn",
     "SubtensorModule.add_stake_limit",
+    "SubtensorModule.allow_coldkey_swap_from",
     "SubtensorModule.associate_evm_key",
     "SubtensorModule.burned_register",
     "SubtensorModule.claim_root",

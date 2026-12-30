@@ -10,18 +10,28 @@ const SUITES = {
         directory: "suites/zombienet_evm",
         binary: "fast",
         lane: "state",
+        filePattern: /\.test\.ts$/,
     },
     staking: {
         baseEnvironment: "zombienet_staking",
         directory: "suites/zombienet_staking",
         binary: "fast",
         lane: "state",
+        filePattern: /\.test\.ts$/,
+    },
+    dev: {
+        baseEnvironment: "dev",
+        directory: "suites/dev",
+        binary: "release",
+        lane: "state",
+        filePattern: /(?:test|spec).*\.(?:m|c)?ts$/,
     },
     shield: {
         baseEnvironment: "zombienet_shield",
         directory: "suites/zombienet_shield",
         binary: "release",
         lane: "shield",
+        filePattern: /\.test\.ts$/,
     },
 };
 
@@ -80,7 +90,8 @@ export function validateShardManifest(payload) {
                 if (
                     typeof file !== "string" ||
                     !file.startsWith(`${contract.directory}/`) ||
-                    !/^[A-Za-z0-9._/-]+\.test\.ts$/.test(file) ||
+                    !/^[A-Za-z0-9._/-]+$/.test(file) ||
+                    !contract.filePattern.test(file.split("/").at(-1) ?? "") ||
                     file.split("/").some((segment) => segment === "." || segment === ".." || segment === "") ||
                     seenFiles.has(file)
                 ) {
@@ -104,17 +115,21 @@ export function loadShardManifest(path) {
     return validateShardManifest(JSON.parse(readFileSync(path, "utf8")));
 }
 
-function testFiles(directory, relativeDirectory) {
+function testFiles(directory, relativeDirectory, filePattern) {
     return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
         const relativePath = `${relativeDirectory}/${entry.name}`;
-        if (entry.isDirectory()) return testFiles(join(directory, entry.name), relativePath);
-        return entry.isFile() && entry.name.endsWith(".test.ts") ? [relativePath] : [];
+        if (entry.isDirectory()) return testFiles(join(directory, entry.name), relativePath, filePattern);
+        return entry.isFile() && filePattern.test(entry.name) ? [relativePath] : [];
     });
 }
 
 export function validateManifestCoverage(manifest, tsTestsDir) {
     for (const [suiteName, contract] of Object.entries(SUITES)) {
-        const expected = testFiles(join(tsTestsDir, contract.directory), contract.directory).sort();
+        const expected = testFiles(
+            join(tsTestsDir, contract.directory),
+            contract.directory,
+            contract.filePattern
+        ).sort();
         const assigned = manifest.suites[suiteName].shards.flatMap(({ files }) => files).sort();
         if (JSON.stringify(assigned) !== JSON.stringify(expected)) {
             const missing = expected.filter((file) => !assigned.includes(file));
@@ -124,7 +139,7 @@ export function validateManifestCoverage(manifest, tsTestsDir) {
                     `${suiteName} shard coverage does not match the test directory.`,
                     `Unassigned test files: ${missing.join(", ") || "none"}`,
                     `Stale or invalid manifest entries: ${unknown.join(", ") || "none"}`,
-                    `Fix: edit ts-tests/e2e-shards.json so every suites/zombienet_${suiteName}/**/*.test.ts file appears exactly once under suites.${suiteName}.shards[].files.`,
+                    `Fix: edit ts-tests/e2e-shards.json so every test file under ${contract.directory}/ appears exactly once under suites.${suiteName}.shards[].files.`,
                     "Verify: node ts-tests/scripts/test-e2e-shard-plan.mjs && node ts-tests/scripts/validate-e2e-config.mjs",
                 ].join("\n")
             );
@@ -189,18 +204,16 @@ export function buildE2EPlan(manifest, selected) {
         const binary = SUITES[suiteName].binary;
         stateEntries.push(...manifest.suites[suiteName].shards.map(({ name }) => ({ test: name, binary })));
     }
-    if (selected.coldkey_swap && selected.subnets) {
-        stateEntries.push({
-            test: "zombienet_coldkey_swap",
-            additional_test: "zombienet_subnets",
-            binary: "fast",
-        });
-    } else if (selected.coldkey_swap) {
+    if (selected.coldkey_swap) {
         stateEntries.push({ test: "zombienet_coldkey_swap", binary: "fast" });
-    } else if (selected.subnets) {
+    }
+    if (selected.subnets) {
         stateEntries.push({ test: "zombienet_subnets", binary: "fast" });
     }
-    if (selected.dev) stateEntries.push({ test: "dev", binary: "release" });
+    if (selected.dev) {
+        const binary = SUITES.dev.binary;
+        stateEntries.push(...manifest.suites.dev.shards.map(({ name }) => ({ test: name, binary })));
+    }
 
     const shieldEntries = selected.shield
         ? manifest.suites.shield.shards.map(({ name }) => ({ test: name, binary: SUITES.shield.binary }))

@@ -17,6 +17,8 @@ use sp_runtime::traits::{Dispatchable, ExtensionPostDispatchWeightHandler};
 use sp_std::vec::Vec;
 use subtensor_runtime_common::with_evm_context;
 
+pub(crate) const STORAGE_WORD_GAS: u64 = 3;
+
 pub(crate) trait PrecompileHandleExt: PrecompileHandle {
     fn caller_account_id<R>(&mut self) -> EvmResult<R::AccountId>
     where
@@ -42,6 +44,45 @@ pub(crate) trait PrecompileHandleExt: PrecompileHandle {
     {
         self.record_cost(RuntimeHelper::<R>::db_read_gas_cost().saturating_mul(reads))?;
         Ok(())
+    }
+
+    /// Charge proportional word gas and PoV proof size for a storage value of `total_len` bytes.
+    fn record_storage_read_len(&mut self, total_len: u32) -> EvmResult<()> {
+        let len = u64::from(total_len);
+        self.record_cost(len.div_ceil(32).saturating_mul(STORAGE_WORD_GAS))?;
+        self.record_external_cost(None, Some(len), None)?;
+        Ok(())
+    }
+
+    /// Charge one DB read plus proportional word gas and PoV proof size for reading a
+    /// variable-length storage value before decoding it.
+    fn record_storage_read_bytes<R>(&mut self, key: &[u8]) -> EvmResult<()>
+    where
+        R: frame_system::Config + pallet_evm::Config,
+    {
+        self.record_db_reads::<R>(1)?;
+        if let Some(total_len) = sp_io::storage::read(key, &mut [], 0) {
+            self.record_storage_read_len(total_len)?;
+        }
+        Ok(())
+    }
+
+    /// Charge one DB read plus proportional byte metering and decode a SCALE sequence's compact length.
+    fn read_storage_seq_len<R>(&mut self, key: &[u8]) -> EvmResult<u32>
+    where
+        R: frame_system::Config + pallet_evm::Config,
+    {
+        self.record_db_reads::<R>(1)?;
+        let mut prefix = [0u8; 5];
+        let Some(total_len) = sp_io::storage::read(key, &mut prefix, 0) else {
+            return Ok(0);
+        };
+        self.record_storage_read_len(total_len)?;
+        let read_len = usize::try_from(total_len)
+            .unwrap_or(prefix.len())
+            .min(prefix.len());
+        let mut slice = prefix.get(..read_len).unwrap_or_default();
+        Ok(<codec::Compact<u32> as codec::Decode>::decode(&mut slice).map_or(0, |len| len.0))
     }
 
     fn record_db_writes<R>(&mut self, writes: u64) -> EvmResult<()>

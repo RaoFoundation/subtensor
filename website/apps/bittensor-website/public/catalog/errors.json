@@ -294,8 +294,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 402,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L402",
+          "line": 408,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L408",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -537,8 +537,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 404,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L404",
+          "line": 410,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L410",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -582,8 +582,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/shield/src/lib.rs#L279",
+          "line": 280,
+          "url": "/code/pallets/shield/src/lib.rs#L280",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -933,8 +933,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 730,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L730",
+          "line": 740,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L740",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1184,7 +1184,7 @@
     },
     "CannotUseSystemAccount": {
       "code": "not_authorized",
-      "description": "The hotkey supplied for registration, hotkey swap, or subnet-owner-hotkey assignment is a reserved subnet system account. Use a regular user-generated hotkey instead; system accounts are derived per-subnet and rejected by `is_subnet_account_id`.",
+      "description": "The account supplied for registration, hotkey swap, coldkey swap, stake transfer, or subnet-owner-hotkey assignment is a reserved protocol account (`modl*`, including subnet and pallet custody accounts). Use a regular user-generated account instead.",
       "docs_url": "/docs/errors/chain/CannotUseSystemAccount",
       "markdown_url": "/llms.mdx/docs/errors/chain/CannotUseSystemAccount/content.md",
       "pallets": [
@@ -1524,6 +1524,24 @@
         }
       ]
     },
+    "ColdkeySwapDestinationNotAllowed": {
+      "code": "not_authorized",
+      "description": "The destination coldkey of a coldkey swap already exists on chain and has not granted consent for this source coldkey. Call `allow_coldkey_swap_from(Some(source_coldkey))` from the destination coldkey first, or swap onto a fresh unused destination.",
+      "docs_url": "/docs/errors/chain/ColdkeySwapDestinationNotAllowed",
+      "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapDestinationNotAllowed/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 538,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L538",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
     "ColdkeySwapDestinationReservationNotFound": {
       "code": "not_found",
       "description": "No live coldkey-swap destination reservation exists for this account, so `release_own_coldkey_swap_destination_reservation` has nothing to free. Confirm the account is the reserved destination of an in-flight announcement.",
@@ -1544,7 +1562,7 @@
     },
     "ColdkeySwapDestinationReserved": {
       "code": "already_exists",
-      "description": "This account is reserved as the destination of an in-flight coldkey-swap announcement, so it cannot be registered as a hotkey and another coldkey cannot swap into it until that announcement is executed, cleared, released by the destination, reset by root, or the reservation TTL expires. Wait for the reservation to clear, have the destination call `release_own_coldkey_swap_destination_reservation`, or choose a different account. A gamma transfer that would open a deposit for such a coldkey fails the same way; send to its balance or an open deposit.",
+      "description": "This account is reserved as the destination of an in-flight coldkey-swap announcement or has granted coldkey-swap consent via `allow_coldkey_swap_from`, so it cannot be registered as a hotkey and another coldkey cannot swap into it until the announcement is executed, cleared, released by the destination, reset by root, its TTL expires, or consent is revoked with `allow_coldkey_swap_from(None)`. Wait for the reservation to clear, revoke consent with `allow_coldkey_swap_from(None)`, have the destination call `release_own_coldkey_swap_destination_reservation`, or choose a different account. A gamma transfer that would open a deposit for such a coldkey fails the same way; send to its balance or an open deposit.",
       "docs_url": "/docs/errors/chain/ColdkeySwapDestinationReserved",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapDestinationReserved/content.md",
       "pallets": [
@@ -1644,8 +1662,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 754,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L754",
+          "line": 764,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L764",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1662,8 +1680,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 752,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L752",
+          "line": 762,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L762",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -2040,8 +2058,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 750,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L750",
+          "line": 760,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L760",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         },
         {
@@ -2065,8 +2083,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 408,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L408",
+          "line": 414,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L414",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2083,8 +2101,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 388,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L388",
+          "line": 394,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L394",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2101,8 +2119,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 384,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L384",
+          "line": 390,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L390",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2245,8 +2263,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 762,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L762",
+          "line": 772,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L772",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -2875,8 +2893,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 398,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L398",
+          "line": 404,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L404",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2893,8 +2911,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 756,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L756",
+          "line": 766,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L766",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -3082,8 +3100,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 760,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L760",
+          "line": 770,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L770",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -3521,8 +3539,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 406,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L406",
+          "line": 412,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L412",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3710,8 +3728,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 396,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L396",
+          "line": 402,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L402",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3809,8 +3827,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 758,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L758",
+          "line": 768,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L768",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -3990,8 +4008,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 400,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L400",
+          "line": 406,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L406",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -4061,8 +4079,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 744,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L744",
+          "line": 754,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L754",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4475,8 +4493,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 728,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L728",
+          "line": 738,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L738",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4493,8 +4511,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 742,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L742",
+          "line": 752,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L752",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4511,8 +4529,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 740,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L740",
+          "line": 750,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L750",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4583,8 +4601,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 726,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L726",
+          "line": 736,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L736",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4707,8 +4725,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 736,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L736",
+          "line": 746,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L746",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4725,8 +4743,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 738,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L738",
+          "line": 748,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L748",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4842,8 +4860,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 732,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L732",
+          "line": 742,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L742",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5474,8 +5492,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 746,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L746",
+          "line": 756,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L756",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5528,8 +5546,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 390,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L390",
+          "line": 396,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L396",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -5850,8 +5868,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 748,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L748",
+          "line": 758,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L758",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5976,8 +5994,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 766,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L766",
+          "line": 776,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L776",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5994,8 +6012,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 764,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L764",
+          "line": 774,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L774",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6012,8 +6030,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 772,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L772",
+          "line": 782,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L782",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6030,8 +6048,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 770,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L770",
+          "line": 780,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L780",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6048,8 +6066,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 774,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L774",
+          "line": 784,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L784",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6066,8 +6084,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 768,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L768",
+          "line": 778,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L778",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6210,8 +6228,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 410,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L410",
+          "line": 416,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L416",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -6966,8 +6984,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 724,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L724",
+          "line": 734,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L734",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -7434,8 +7452,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/shield/src/lib.rs#L283",
+          "line": 284,
+          "url": "/code/pallets/shield/src/lib.rs#L284",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -7930,8 +7948,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/shield/src/lib.rs#L281",
+          "line": 282,
+          "url": "/code/pallets/shield/src/lib.rs#L282",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -7948,8 +7966,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 386,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L386",
+          "line": 392,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L392",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -8029,8 +8047,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 734,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L734",
+          "line": 744,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L744",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -8101,8 +8119,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/shield/src/lib.rs#L285",
+          "line": 286,
+          "url": "/code/pallets/shield/src/lib.rs#L286",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -8164,8 +8182,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 394,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L394",
+          "line": 400,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L400",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -8182,8 +8200,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 392,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L392",
+          "line": 398,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L398",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]

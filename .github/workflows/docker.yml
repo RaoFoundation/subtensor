@@ -8,8 +8,9 @@ name: Publish Docker Image
 # code running on mainnet. Dispatch with tag=mainnet to republish the current
 # mainnet release.
 #
-# The network branches move to commits main has already built, so their pushes
-# only add tags to that image when it exists.
+# A push only adds tags when main already published the image that a build would
+# repeat: a network branch moves to a commit main has built, and many pushes to
+# main change nothing that reaches the image (find-published-image.sh).
 
 on:
   push:
@@ -63,6 +64,9 @@ jobs:
           # dispatches may override it with a branch or tag.
           ref: ${{ github.event.inputs.tag || github.sha }}
           path: source
+          # What changed since the published image; older file contents stay out.
+          fetch-depth: 50
+          filter: blob:none
 
       - name: Resolve immutable source revision
         id: source
@@ -83,23 +87,24 @@ jobs:
           MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: ./.github/scripts/resolve-node-image.sh
 
-      # A network branch moves to a commit that main already published, or is
-      # publishing right now. Only mainnet waits for such a build. A manual run
-      # always builds.
-      - name: Look for the image already published from this commit
+      # Main may still be publishing a network branch's commit; only mainnet
+      # waits for that. A manual run always builds.
+      - name: Look for an image that needs no new build
         id: published
-        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE: ${{ steps.tags.outputs.image }}
           SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_DIR: source
           WORKFLOW: docker.yml
           WAIT: ${{ github.ref == 'refs/heads/mainnet' }}
         run: ./.github/scripts/find-published-image.sh
 
-  # The same image under this branch's tags; nothing is built.
+  # The same image under this push's tags; nothing is built. Its revision label
+  # and its --version keep naming the commit it was built from.
   retag:
-    name: tag the image already published from this commit
+    name: tag the image already published
     needs: setup
     if: needs.setup.outputs.published != ''
     runs-on: ubuntu-latest
@@ -279,8 +284,8 @@ jobs:
           tags: ${{ needs.setup.outputs.tags }}
           labels: org.opencontainers.image.revision=${{ needs.setup.outputs.sha }}
 
-  # Signs that this run published this image, so that a network branch may use it
-  # later. If this fails, the network branches build their own.
+  # Signs that this run built this image, so that later pushes may use it. If this
+  # fails, they build their own. Skipped with the build when nothing was built.
   provenance:
     name: sign the image's provenance
     needs: [setup, publish]

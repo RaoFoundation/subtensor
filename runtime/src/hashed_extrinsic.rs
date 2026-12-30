@@ -1007,7 +1007,8 @@ impl Applyable for CheckedExtrinsic {
 
 /// Unwrap a single-level `Utility::batch_all([HashedAccounts::check_registration_deposit, inner])`
 /// wrapper used to cap first-spend off-curve auto-registration deposits without breaking top-level
-/// call rules (`MevShield::submit_encrypted`, `ColdkeyPaysFeeCalls`, `Proxy::proxy` `RealPaysFee`).
+/// call rules (`MevShield::submit_encrypted` validation and `Proxy::proxy` `RealPaysFee` for
+/// `Pays::Yes` calls; `Pays::No` calls stay billed to the signer).
 pub(crate) fn unwrap_deposit_guarded_call(call: &RuntimeCall) -> &RuntimeCall {
     if let RuntimeCall::Utility(crate::pallet_utility::Call::batch_all { calls }) = call
         && let [
@@ -1050,8 +1051,18 @@ pub(crate) fn carrier_dispatched(xt: UncheckedExtrinsic) -> bool {
         && crate::MevShield::carrier_dispatched_in(unwrap_deposit_guarded_call(&xt.0.function))
 }
 
-/// Only signed or self-contained user transactions may be unshielded into a block.
+/// Only signed or self-contained user transactions within `pallet_shield::MAX_EXTRINSIC_DEPTH`
+/// may be unshielded into a block (`UncheckedExtrinsic::decode` itself allows up to
+/// `frame_support::MAX_EXTRINSIC_DEPTH = 256`).
 pub(crate) fn is_unshieldable_tx(xt: &UncheckedExtrinsic) -> bool {
     let UncheckedExtrinsic::Legacy(xt) = xt;
-    matches!(xt.0.preamble, Preamble::Signed(..)) || xt.0.function.is_self_contained()
+    if !(matches!(xt.0.preamble, Preamble::Signed(..)) || xt.0.function.is_self_contained()) {
+        return false;
+    }
+    let encoded = xt.0.function.encode();
+    RuntimeCall::decode_all_with_depth_limit(
+        pallet_shield::MAX_EXTRINSIC_DEPTH,
+        &mut encoded.as_slice(),
+    )
+    .is_ok()
 }

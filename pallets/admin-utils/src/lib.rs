@@ -715,6 +715,16 @@ pub mod pallet {
             /// New setting.
             value: u64,
         },
+        /// Changed the pool-depth emission ramp half-credit constant K (in rao TAO).
+        FlowPriceLiquidityKSet {
+            /// Half-credit pool depth K in rao TAO (0 disables the ramp).
+            value: u64,
+        },
+        /// Changed the maximum emission share any single subnet may receive (in basis points).
+        MaxSubnetEmissionShareSet {
+            /// Maximum emission share in basis points (1..=10_000; 10_000 = no cap).
+            value: u16,
+        },
     }
 
     // Errors inform users that something went wrong.
@@ -3149,6 +3159,31 @@ pub mod pallet {
             ensure_root(origin)?;
             pallet_subtensor::FlowLockBonusBps::<T>::put(value);
             Self::deposit_event(Event::FlowLockBonusBpsSet { value });
+            Ok(())
+        }
+
+        /// Set the pool-depth emission ramp half-credit constant `K` in rao TAO (0 disables the ramp).
+        #[pallet::call_index(164)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_price_liquidity_k())]
+        pub fn sudo_set_flow_price_liquidity_k(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowPriceLiquidityK::<T>::put(value);
+            Self::deposit_event(Event::FlowPriceLiquidityKSet { value });
+            Ok(())
+        }
+
+        /// Set the maximum emission share any single subnet may receive, in basis points
+        /// (`1..=10_000`; `10_000` = 100% = no cap).
+        #[pallet::call_index(165)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_max_subnet_emission_share())]
+        pub fn sudo_set_max_subnet_emission_share(
+            origin: OriginFor<T>,
+            value: u16,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(value > 0 && value <= 10_000, Error::<T>::ValueNotInBounds);
+            pallet_subtensor::MaxSubnetEmissionShare::<T>::put(value);
+            Self::deposit_event(Event::MaxSubnetEmissionShareSet { value });
             Ok(())
         }
 

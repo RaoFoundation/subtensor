@@ -258,8 +258,11 @@ impl PalletCmd {
 
 		let state_handler =
 			self.state_handler_from_cli::<SubstrateAndExtraHF<ExtraHostFunctions>>(chain_spec)?;
-		let genesis_storage =
-			state_handler.build_storage::<SubstrateAndExtraHF<ExtraHostFunctions>>(None)?;
+		let genesis_storage = state_handler
+			.build_storage::<SubstrateAndExtraHF<ExtraHostFunctions>>(
+				None,
+				self.wasm_cache.as_deref(),
+			)?;
 
 		let cache_size = Some(self.database_cache_size as usize);
 		let state_with_tracking = BenchmarkingState::<Hasher>::new(
@@ -288,14 +291,17 @@ impl PalletCmd {
 		let runtime_code = runtime.code()?;
 		let alloc_strategy = self.alloc_strategy(runtime_code.heap_pages);
 
-		let executor = WasmExecutor::<SubstrateAndExtraHF<ExtraHostFunctions>>::builder()
+		let mut executor = WasmExecutor::<SubstrateAndExtraHF<ExtraHostFunctions>>::builder()
 			.with_execution_method(method)
 			.with_allow_missing_host_functions(self.allow_missing_host_functions)
 			.with_onchain_heap_alloc_strategy(alloc_strategy)
 			.with_offchain_heap_alloc_strategy(alloc_strategy)
 			.with_max_runtime_instances(2)
-			.with_runtime_cache_size(2)
-			.build();
+			.with_runtime_cache_size(2);
+		if let Some(path) = &self.wasm_cache {
+			executor = executor.with_cache_path(path);
+		}
+		let executor = executor.build();
 
 		let runtime_version: sp_version::RuntimeVersion = Self::exec_state_machine(
 			StateMachine::new(
@@ -360,6 +366,13 @@ impl PalletCmd {
 		'outer: for (i, SelectedBenchmark { pallet, instance, extrinsic, components, .. }) in
 			benchmarks_to_run.clone().into_iter().enumerate()
 		{
+			if let Some(dir) = &self.shared_work {
+				match fs::File::create_new(dir.join(format!("{pallet}.{extrinsic}"))) {
+					Ok(_) => {},
+					Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+					Err(e) => return Err(format!("Failed to use {}: {e}", dir.display()).into()),
+				}
+			}
 			log::info!(
 				target: LOG_TARGET,
 				"[{: >3} % ] Starting benchmark: {pallet}::{extrinsic}",
@@ -470,7 +483,7 @@ impl PalletCmd {
 						Ok(Ok(b)) => b,
 					};
 				}
-				// Do one loop of DB tracking.
+				// Track the database once per input: every repeat would count the same.
 				{
 					let state = &state_with_tracking;
 					let batch: Vec<BenchmarkBatch> = match Self::exec_state_machine::<
@@ -483,7 +496,7 @@ impl PalletCmd {
 							&mut Default::default(),
 							&executor,
 							"Benchmark_dispatch_benchmark",
-							&params(false, self.repeat),
+							&params(false, 1),
 							&mut Self::build_extensions(executor.clone(), state.recorder()),
 							&runtime_code,
 							CallContext::Offchain,
@@ -506,7 +519,12 @@ impl PalletCmd {
 					batches_db.extend(batch);
 				}
 				// Finally run a bunch of loops to get extrinsic timing information.
+				let repeating_since = time::Instant::now();
 				for r in 0..self.external_repeat {
+					let limit = self.external_repeat_limit.map(time::Duration::from_millis);
+					if r > 0 && limit.is_some_and(|limit| repeating_since.elapsed() >= limit) {
+						break
+					}
 					let state = &state_without_tracking;
 					let batch = match Self::exec_state_machine::<
 						std::result::Result<Vec<BenchmarkBatch>, String>,
@@ -561,7 +579,10 @@ impl PalletCmd {
 			}
 		}
 
-		assert!(batches_db.len() == batches.len() / self.external_repeat as usize);
+		assert!(
+			self.external_repeat_limit.is_some() ||
+				batches_db.len() == batches.len() / self.external_repeat as usize
+		);
 
 		if !failed.is_empty() {
 			failed.sort();
@@ -570,6 +591,20 @@ impl PalletCmd {
 				failed.len(),
 				failed.iter().map(|(p, e)| format!("- {p}::{e}")).collect::<Vec<_>>().join("\n")
 			);
+			if self.partial_results {
+				let mut batches = combine_batches(batches, batches_db);
+				batches.retain(|batch| {
+					!failed.iter().any(|(pallet, extrinsic)| {
+						batch.pallet == pallet.as_bytes() && batch.benchmark == extrinsic.as_bytes()
+					})
+				});
+				if batches.is_empty() {
+					// There is nothing to write weights from, but the JSON says so.
+					self.jsonify(&batches)?;
+				} else {
+					self.output(&batches, &storage_info, &component_ranges, pov_modes)?;
+				}
+			}
 			return Err(format!("{} benchmarks failed", failed.len()).into())
 		}
 

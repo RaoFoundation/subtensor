@@ -242,6 +242,11 @@ class SubtensorModule:
         return Call('SubtensorModule', 'add_stake_limit', {'hotkey': hotkey, 'netuid': netuid, 'amount_staked': amount_staked, 'limit_price': limit_price, 'allow_partial': allow_partial})
 
     @staticmethod
+    def allow_coldkey_swap_from(source_coldkey: 'Any') -> Call:
+        'Grants or revokes one-shot permission for `source_coldkey` to merge into the caller via `swap_coldkey`. Required only when the destination already exists on chain; fresh unused destinations still accept `swap_coldkey` in a single call.'
+        return Call('SubtensorModule', 'allow_coldkey_swap_from', {'source_coldkey': source_coldkey})
+
+    @staticmethod
     def announce_coldkey_swap(new_coldkey_hash: 'H256') -> Call:
         'Announced coldkey swaps are closed to new announcements.  # Note This function is deprecated; please migrate to `swap_coldkey`. Announcements made before it closed can still be executed, disputed or cleared.'
         return Call('SubtensorModule', 'announce_coldkey_swap', {'new_coldkey_hash': new_coldkey_hash})
@@ -1399,6 +1404,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_flow_pending_cover_bps', {'value': value})
 
     @staticmethod
+    def sudo_set_flow_price_liquidity_k(value: 'u64') -> Call:
+        'Set the pool-depth emission ramp half-credit constant `K` in rao TAO (0 disables the ramp).'
+        return Call('AdminUtils', 'sudo_set_flow_price_liquidity_k', {'value': value})
+
+    @staticmethod
     def sudo_set_flow_price_maturity_lambda(value: 'FixedU128') -> Call:
         'Set the maturity discount strength on emission EMA prices (0 disables it).'
         return Call('AdminUtils', 'sudo_set_flow_price_maturity_lambda', {'value': value})
@@ -1492,6 +1502,11 @@ class AdminUtils:
     def sudo_set_max_registrations_per_block(netuid: 'NetUid', max_registrations_per_block: 'u16') -> Call:
         'The extrinsic sets the maximum registrations per block for a subnet. It is only callable by the root account. The extrinsic will call the Subtensor pallet to set the maximum registrations per block.'
         return Call('AdminUtils', 'sudo_set_max_registrations_per_block', {'netuid': netuid, 'max_registrations_per_block': max_registrations_per_block})
+
+    @staticmethod
+    def sudo_set_max_subnet_emission_share(value: 'u16') -> Call:
+        'Set the maximum emission share any single subnet may receive, in basis points (`1..=10_000`; `10_000` = 100% = no cap).'
+        return Call('AdminUtils', 'sudo_set_max_subnet_emission_share', {'value': value})
 
     @staticmethod
     def sudo_set_max_timelocked_commits_per_hotkey(netuid: 'NetUid', max_commits: 'u8') -> Call:

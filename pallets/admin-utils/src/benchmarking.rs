@@ -1260,6 +1260,26 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn sudo_set_flow_price_liquidity_k() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, 3_000_000_000_000u64);
+        assert_eq!(
+            pallet_subtensor::FlowPriceLiquidityK::<T>::get(),
+            3_000_000_000_000u64
+        );
+    }
+
+    #[benchmark]
+    fn sudo_set_max_subnet_emission_share() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, 2_500u16);
+        assert_eq!(
+            pallet_subtensor::MaxSubnetEmissionShare::<T>::get(),
+            2_500u16
+        );
+    }
+
+    #[benchmark]
     fn sudo_set_price_gate_enabled() {
         #[extrinsic_call]
         _(RawOrigin::Root, false);

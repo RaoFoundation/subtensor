@@ -29,9 +29,10 @@ type AccountIdOf<T> = <T as frame_system::Config>::AccountId;
 type LookupOf<T> = <T as frame_system::Config>::Lookup;
 
 const MAX_REAL_PAYS_FEE_PROXY_DEPTH: u8 = 3;
-/// Bound on nested `Utility` wrappers when fee sponsorship re-applies a proxy
-/// type filter to children (batches and `as_derivative` / `if_else` /
-/// `with_weight`; mirrors dispatch's recursive filter).
+/// Bound on nested `Utility`/`Proxy` wrappers when fee sponsorship re-applies a
+/// proxy type filter to children (batches, `as_derivative`, `if_else`, and
+/// nested `Proxy::proxy` / `proxy_announced`; `with_weight` and `dispatch_as*`
+/// are denied).
 const MAX_FEE_SPONSORSHIP_BATCH_DEPTH: u32 = 4;
 
 /// Runtime-supplied policy: which calls have their fee charged to the signing
@@ -41,8 +42,8 @@ pub trait ColdkeyFeeCallFilter<Call> {
     fn charges_coldkey(call: &Call) -> bool;
 
     /// Unwrap a top-level deposit-ceiling guard (`Utility::batch_all([check_registration_deposit,
-    /// inner])`) so proxy `RealPaysFee` and coldkey fee policies stay intact on first-spend
-    /// off-curve auto-registration.
+    /// inner])`) so proxy `RealPaysFee` sponsorship stays intact on first-spend off-curve
+    /// auto-registration for `Pays::Yes` calls (`Pays::No` calls stay billed to the signer).
     fn unwrap_deposit_guard(call: &Call) -> &Call {
         call
     }
@@ -197,19 +198,9 @@ where
         | Some(pallet_proxy::Call::remove_proxy {
             proxy_type: added, ..
         }) if !proxy_type.is_superset(added) => false,
-        Some(pallet_proxy::Call::remove_proxies { .. })
-        | Some(pallet_proxy::Call::kill_pure { .. })
-        | Some(pallet_proxy::Call::kill_safe_pure { .. })
-            if *proxy_type != T::ProxyType::default() =>
-        {
-            false
-        }
         Some(pallet_proxy::Call::set_real_pays_fee { pays_fee: true, .. })
             if *proxy_type != T::ProxyType::default() =>
         {
-            false
-        }
-        Some(pallet_proxy::Call::announce { .. }) if *proxy_type != T::ProxyType::default() => {
             false
         }
         _ => proxy_type.filter(call),
@@ -217,19 +208,19 @@ where
 }
 
 /// Re-apply `proxy_type`'s dispatch filter to `call` and, when `call` is a
-/// utility wrapper, to every child (bounded). Recipient-guard allow-lists admit
-/// `batch_all` by variant while dispatch still filters each child; fee
-/// sponsorship must do the same for batches and for `as_derivative` /
-/// `if_else` / `with_weight`, or a restricted delegate can bill `real` for a
-/// wrapper whose children fail with `CallFiltered`.
+/// utility or proxy wrapper, to every child (bounded). Recipient-guard
+/// allow-lists admit `batch_all` by variant while dispatch still filters each
+/// child; fee sponsorship must do the same for batches, `as_derivative`,
+/// `if_else`, and nested proxies, and deny `with_weight` / `dispatch_as*`, or
+/// a restricted delegate can bill `real` for guaranteed failures.
 fn proxy_type_allows_call_tree<T>(
     proxy_type: &T::ProxyType,
     call: &RuntimeCallOf<T>,
     depth: u32,
 ) -> bool
 where
-    T: pallet_proxy::Config + pallet_utility::Config,
-    RuntimeCallOf<T>: IsSubType<pallet_utility::Call<T>>,
+    T: pallet_proxy::Config + pallet_utility::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>> + IsSubType<pallet_utility::Call<T>>,
 {
     if depth > MAX_FEE_SPONSORSHIP_BATCH_DEPTH {
         return false;
@@ -237,6 +228,18 @@ where
     let proxy_call = <T as pallet_proxy::Config>::RuntimeCall::from_ref(call);
     if !proxy_type_allows_call::<T>(proxy_type, proxy_call) {
         return false;
+    }
+    if let Some(proxy_inner) =
+        <RuntimeCallOf<T> as IsSubType<pallet_proxy::Call<T>>>::is_sub_type(call)
+    {
+        return match proxy_inner {
+            pallet_proxy::Call::proxy { call: child, .. }
+            | pallet_proxy::Call::proxy_announced { call: child, .. } => {
+                let child: &RuntimeCallOf<T> = child.as_ref().into_ref();
+                proxy_type_allows_call_tree::<T>(proxy_type, child, depth.saturating_add(1))
+            }
+            _ => true,
+        };
     }
     match call.is_sub_type() {
         Some(
@@ -249,7 +252,8 @@ where
         }),
         Some(
             pallet_utility::Call::as_derivative { call: child, .. }
-            | pallet_utility::Call::with_weight { call: child, .. },
+            | pallet_utility::Call::as_safe_derivative { call: child, .. }
+            | pallet_utility::Call::as_protected_derivative { call: child, .. },
         ) => {
             let child: &RuntimeCallOf<T> = child.as_ref().into_ref();
             proxy_type_allows_call_tree::<T>(proxy_type, child, depth.saturating_add(1))
@@ -260,7 +264,10 @@ where
             proxy_type_allows_call_tree::<T>(proxy_type, main, depth.saturating_add(1))
                 && proxy_type_allows_call_tree::<T>(proxy_type, fallback, depth.saturating_add(1))
         }
-        _ => true,
+        // Root-only utility wrappers (`with_weight`, `dispatch_as*`) always fail `BadOrigin`
+        // under a proxy's signed origin; deny fee sponsorship for any other utility variant.
+        Some(_) => false,
+        None => true,
     }
 }
 
@@ -277,7 +284,7 @@ fn proxy_allows_fee_sponsorship<T>(
 ) -> bool
 where
     T: pallet_proxy::Config + pallet_utility::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
-    RuntimeCallOf<T>: IsSubType<pallet_utility::Call<T>>,
+    RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>> + IsSubType<pallet_utility::Call<T>>,
 {
     let Ok(def) = pallet_proxy::Pallet::<T>::find_proxy(real, delegate, force_proxy_type) else {
         return false;
@@ -2408,6 +2415,116 @@ mod tests {
                     .into_inner(),
                 vec![full_hk]
             );
+        });
+    }
+
+    #[test]
+    fn restricted_proxy_rejects_create_pure_and_utility_wrappers() {
+        new_test_ext().execute_with(|| {
+            // NonTransfer admits Proxy and Utility through InfraCommonCalls, isolating the
+            // per-variant guards rather than ProxyType::Staking's coarse pallet filter.
+            add_proxy_of(&real_a(), &signer(), ProxyType::NonTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let create_pure = RuntimeCall::Proxy(pallet_proxy::Call::create_pure {
+                proxy_type: ProxyType::Any,
+                delay: 0,
+                index: 0,
+            });
+            let create_safe_pure = RuntimeCall::Proxy(pallet_proxy::Call::create_safe_pure {
+                proxy_type: ProxyType::Any,
+                delay: 0,
+                index: 0,
+            });
+            let dispatch_as = RuntimeCall::Utility(pallet_utility::Call::dispatch_as {
+                as_origin: Box::new(crate::OriginCaller::system(
+                    frame_system::RawOrigin::Signed(real_a()),
+                )),
+                call: Box::new(call_remark()),
+            });
+            let safe_deriv_disallowed =
+                RuntimeCall::Utility(pallet_utility::Call::as_safe_derivative {
+                    index: 0,
+                    call: Box::new(call_transfer()),
+                });
+
+            for inner in [
+                create_pure.clone(),
+                create_safe_pure.clone(),
+                with_weight_call(call_remark()),
+                dispatch_as,
+                safe_deriv_disallowed,
+            ] {
+                let outer = proxy_call(real_a(), inner);
+                let (_, val) = validate_call(RuntimeOrigin::signed(signer()), &outer).unwrap();
+                assert_eq!(fee_payer(&val), signer());
+            }
+            assert!(!frame_support::traits::InstanceFilter::filter(
+                &ProxyType::NonTransfer,
+                &create_pure
+            ));
+
+            // Dispatch-level Proxy::do_proxy also blocks create_pure/create_safe_pure on non-Any.
+            frame_system::Pallet::<Runtime>::set_block_number(1);
+            for call in [create_pure, create_safe_pure] {
+                frame_system::Pallet::<Runtime>::reset_events();
+                assert_ok!(pallet_proxy::Pallet::<Runtime>::proxy(
+                    RuntimeOrigin::signed(signer()),
+                    sp_runtime::MultiAddress::Id(real_a()),
+                    None,
+                    Box::new(call),
+                ));
+                frame_system::Pallet::<Runtime>::assert_last_event(
+                    pallet_proxy::Event::<Runtime>::ProxyExecuted {
+                        result: Err(frame_system::Error::<Runtime>::CallFiltered.into()),
+                    }
+                    .into(),
+                );
+            }
+        });
+    }
+
+    // PROTECTED_REGRESSION: deposit-guarded Pays::No calls and nested proxy wrappers must never
+    // sponsor fees onto coldkeys or outer real accounts; changes require explicit human approval.
+    #[test]
+    fn deposit_guarded_pays_no_call_and_nested_proxy_do_not_sponsor_fees() {
+        new_test_ext().execute_with(|| {
+            pallet_subtensor::Owner::<Runtime>::insert(signer(), real_a());
+
+            let guarded_pays_no = deposit_guarded(RuntimeCall::SubtensorModule(
+                pallet_subtensor::Call::batch_set_weights {
+                    netuids: vec![],
+                    weights: vec![],
+                    version_keys: vec![],
+                },
+            ));
+            let (_, val) =
+                validate_call(RuntimeOrigin::signed(signer()), &guarded_pays_no).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+
+            // Nested Proxy::proxy(..., Utility::with_weight) must not be sponsored by real_a.
+            add_proxy_of(&real_a(), &signer(), ProxyType::Any);
+            enable_real_pays_fee(&real_a(), &signer());
+            add_proxy_of(&real_b(), &real_a(), ProxyType::Any);
+            enable_real_pays_fee(&real_b(), &real_a());
+            let nested_with_weight = proxy_call(
+                real_a(),
+                proxy_call(real_b(), with_weight_call(call_remark())),
+            );
+            let (_, val) =
+                validate_call(RuntimeOrigin::signed(signer()), &nested_with_weight).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+
+            // Outer restricted NonTransfer must still filter transfer inside inner Any proxy.
+            assert_ok!(pallet_proxy::Pallet::<Runtime>::remove_proxies(
+                RuntimeOrigin::signed(real_a())
+            ));
+            add_proxy_of(&real_a(), &signer(), ProxyType::NonTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+            let nested_filtered = proxy_call(real_a(), proxy_call(real_b(), call_transfer()));
+            let (_, val) =
+                validate_call(RuntimeOrigin::signed(signer()), &nested_filtered).unwrap();
+            assert_eq!(fee_payer(&val), signer());
         });
     }
 }

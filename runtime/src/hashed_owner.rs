@@ -1,7 +1,7 @@
 //! Coldkey swaps must preserve a protected account's signature scheme. Owning,
 //! associating, or recreating a hotkey no longer requires matching strength.
 use crate::{AccountId, Runtime, hashed_auth::compatible_authority};
-use frame_support::weights::Weight;
+use frame_support::{StorageDoubleMap, weights::Weight};
 
 pub struct HashedHotkeyOwnerPolicy;
 
@@ -83,6 +83,67 @@ impl pallet_subtensor::HotkeyOwnerPolicy<AccountId> for HashedHotkeyOwnerPolicy 
         pallet_subtensor::staking::fee_preserving_additional_work(
             <Runtime as frame_system::Config>::DbWeight::get().reads(6),
         )
+    }
+
+    fn is_blank_hashed_registration(account: &AccountId, sponsor: &AccountId) -> bool {
+        use sp_runtime::traits::Zero;
+        let blank_direct = (pallet_hashed_accounts::Accounts::<Runtime>::get(account)
+            .is_some_and(|r| r.generation == 0)
+            || pallet_hashed_accounts::MlDsaAccounts::<Runtime>::get(account)
+                .is_some_and(|r| r.generation == 0))
+            && pallet_hashed_accounts::RegistrationSponsor::<Runtime>::get(account).as_ref()
+                == Some(sponsor);
+        let sponsored_pure = !blank_direct
+            && pallet_hashed_accounts::DerivedAuthorities::<Runtime>::get(account).is_some_and(
+                |record| {
+                    matches!(
+                        record.descriptor,
+                        pallet_hashed_accounts::DerivedDescriptor::PureProxy { ref spawner, .. }
+                            if spawner == sponsor
+                    )
+                },
+            )
+            && {
+                let proxies = pallet_subtensor_proxy::Proxies::<Runtime>::get(account).0;
+                proxies
+                    .iter()
+                    .any(|p| &p.delegate == sponsor && p.proxy_type == crate::ProxyType::Any)
+                    && !proxies
+                        .iter()
+                        .any(|p| &p.delegate != sponsor && p.proxy_type == crate::ProxyType::Any)
+            };
+        if !blank_direct && !sponsored_pure {
+            return false;
+        }
+        // `register` and `register_derived_with_sponsor` set `providers = 1` and `nonce = 1`;
+        // any subsequent signed transaction (or rotation) increments `nonce` past 1.
+        let info = frame_system::Account::<Runtime>::get(account);
+        info.providers == 1
+            && info.consumers == 0
+            && info.sufficients == 0
+            && info.nonce == 1
+            && info.data.free.is_zero()
+            && info.data.reserved.is_zero()
+    }
+
+    fn has_external_account_state(account: &AccountId) -> bool {
+        use sp_runtime::traits::Zero;
+        if !pallet_evm::AccountNonces::<Runtime>::get(account).is_zero()
+            || pallet_subtensor_proxy::Announcements::<Runtime>::contains_key(account)
+        {
+            return true;
+        }
+        let alias = pallet_hashed_accounts::Pallet::<Runtime>::evm_alias(account);
+        pallet_hashed_accounts::EvmAliases::<Runtime>::get(alias).as_ref() == Some(account) && {
+            let address = sp_core::H160::from(alias);
+            let backing = crate::evm_origin::legacy_backing_account(address);
+            // `prepare_hashed_alias` initializes the EVM backing nonce to 1 on registration;
+            // `> 1` or any `AccountNonces` entry means an EVM tx actually executed.
+            pallet_evm::AccountCodes::<Runtime>::contains_key(address)
+                || pallet_evm::AccountStorages::<Runtime>::contains_prefix(address)
+                || !pallet_evm::AccountNonces::<Runtime>::get(&backing).is_zero()
+                || frame_system::Pallet::<Runtime>::account_nonce(&backing) > 1
+        }
     }
 }
 
@@ -352,6 +413,250 @@ mod tests {
                 &classical, &retired
             ));
             assert_eq!(pallet_subtensor::Owner::<Runtime>::get(&retired), classical);
+        });
+    }
+
+    #[test]
+    fn external_state_verifies_evm_alias_and_protected_pure_swap_and_batch_register_work() {
+        sp_io::TestExternalities::default().execute_with(|| {
+            crate::System::set_block_number(5);
+            // An unrelated account sharing a 20-byte prefix with an EVM contract, or a retired
+            // hotkey with a non-zero Substrate nonce, must not trigger `has_external_account_state`.
+            let contract_h160 = sp_core::H160::repeat_byte(0xAA);
+            pallet_evm::AccountCodes::<Runtime>::insert(contract_h160, vec![0x60, 0x00]);
+            let mut prefix_match = [0u8; 32];
+            prefix_match[..20].copy_from_slice(contract_h160.as_bytes());
+            prefix_match[20] = 7;
+            assert!(!HashedHotkeyOwnerPolicy::has_external_account_state(
+                &AccountId::new(prefix_match)
+            ));
+            let retired = AccountId::new([0xBB; 32]);
+            frame_system::Pallet::<Runtime>::inc_account_nonce(&retired);
+            assert!(!HashedHotkeyOwnerPolicy::has_external_account_state(
+                &retired
+            ));
+
+            // Sponsor-derived blank pure proxy passes `is_blank_hashed_registration` even in a
+            // later block (unblocking `btcli proxy protect` coldkey swap migration).
+            let spawner = AccountId::new([0xCC; 32]);
+            pallet_hashed_accounts::MlDsaAccounts::<Runtime>::insert(
+                &spawner,
+                pallet_hashed_accounts::MlDsaAccountRecord {
+                    descriptor: subtensor_hashed::mldsa::Descriptor {
+                        version: 2,
+                        algorithm: 4,
+                        initial_commitment: [9; 64],
+                    },
+                    generation: 0,
+                    commitment: [9; 64],
+                },
+            );
+            let descriptor = pallet_hashed_accounts::DerivedDescriptor::PureProxy {
+                spawner: spawner.clone(),
+                proxy_type: vec![0u8].try_into().unwrap(),
+                index: 0,
+                height: 5,
+                extrinsic_index: 0,
+            };
+            let pure = descriptor.account_id();
+            pallet_hashed_accounts::DerivedAuthorities::<Runtime>::insert(
+                &pure,
+                pallet_hashed_accounts::DerivedAuthorityRecord {
+                    descriptor,
+                    pq_dependencies: Default::default(),
+                    depth: 1,
+                    nodes: 2,
+                },
+            );
+            pallet_hashed_accounts::EvmAliases::<Runtime>::insert(
+                pallet_hashed_accounts::Pallet::<Runtime>::evm_alias(&pure),
+                &pure,
+            );
+            let mut proxies = frame_support::BoundedVec::default();
+            proxies
+                .try_push(pallet_subtensor_proxy::ProxyDefinition {
+                    delegate: spawner.clone(),
+                    proxy_type: crate::ProxyType::Any,
+                    delay: 100,
+                })
+                .unwrap();
+            pallet_subtensor_proxy::Proxies::<Runtime>::insert(
+                &pure,
+                (proxies, crate::TaoBalance::new(0)),
+            );
+            frame_system::Pallet::<Runtime>::inc_providers(&pure);
+            frame_system::Pallet::<Runtime>::inc_account_nonce(&pure);
+            crate::System::set_block_number(10);
+            assert!(HashedHotkeyOwnerPolicy::is_blank_hashed_registration(
+                &pure, &spawner
+            ));
+            assert!(!HashedHotkeyOwnerPolicy::has_external_account_state(&pure));
+            // Adding a narrow non-Any proxy keeps blank status when no deposit is reserved;
+            // adding a second Any delegate revokes it.
+            pallet_subtensor_proxy::Proxies::<Runtime>::mutate(&pure, |(list, _)| {
+                list.try_push(pallet_subtensor_proxy::ProxyDefinition {
+                    delegate: AccountId::new([0xCE; 32]),
+                    proxy_type: crate::ProxyType::Staking,
+                    delay: 0,
+                })
+                .unwrap();
+            });
+            assert!(HashedHotkeyOwnerPolicy::is_blank_hashed_registration(
+                &pure, &spawner
+            ));
+            assert_eq!(
+                <crate::Proxier as pallet_subtensor::ProxyInterface<AccountId>>::any_proxy_is_immediate(
+                    &pure, &spawner
+                ),
+                Some(false)
+            );
+            pallet_subtensor_proxy::Proxies::<Runtime>::mutate(&pure, |(list, _)| {
+                list.try_push(pallet_subtensor_proxy::ProxyDefinition {
+                    delegate: AccountId::new([0xCD; 32]),
+                    proxy_type: crate::ProxyType::Any,
+                    delay: 0,
+                })
+                .unwrap();
+            });
+            assert!(!HashedHotkeyOwnerPolicy::is_blank_hashed_registration(
+                &pure, &spawner
+            ));
+
+            // Blank registered classical and ML-DSA accounts pass only for their sponsor until used.
+            let reg_a = AccountId::new([0xD1; 32]);
+            let reg_b = AccountId::new([0xD2; 32]);
+            let outsider = AccountId::new([0xD9; 32]);
+            frame_system::Pallet::<Runtime>::inc_providers(&reg_a);
+            frame_system::Pallet::<Runtime>::inc_account_nonce(&reg_a);
+            pallet_hashed_accounts::Accounts::<Runtime>::insert(
+                &reg_a,
+                pallet_hashed_accounts::AccountRecord {
+                    descriptor: subtensor_hashed::Descriptor {
+                        version: 1,
+                        scheme: subtensor_hashed::Scheme::Sr25519,
+                        initial_commitment: [1; 32],
+                    },
+                    generation: 0,
+                    commitment: [1; 32],
+                },
+            );
+            pallet_hashed_accounts::RegistrationSponsor::<Runtime>::insert(&reg_a, &spawner);
+            frame_system::Pallet::<Runtime>::inc_providers(&reg_b);
+            frame_system::Pallet::<Runtime>::inc_account_nonce(&reg_b);
+            pallet_hashed_accounts::MlDsaAccounts::<Runtime>::insert(
+                &reg_b,
+                pallet_hashed_accounts::MlDsaAccountRecord {
+                    descriptor: subtensor_hashed::mldsa::Descriptor {
+                        version: 2,
+                        algorithm: 4,
+                        initial_commitment: [2; 64],
+                    },
+                    generation: 0,
+                    commitment: [2; 64],
+                },
+            );
+            pallet_hashed_accounts::RegistrationSponsor::<Runtime>::insert(&reg_b, &spawner);
+            crate::System::set_block_number(25);
+            assert!(HashedHotkeyOwnerPolicy::is_blank_hashed_registration(
+                &reg_a, &spawner
+            ));
+            assert!(HashedHotkeyOwnerPolicy::is_blank_hashed_registration(
+                &reg_b, &spawner
+            ));
+            assert!(!HashedHotkeyOwnerPolicy::is_blank_hashed_registration(
+                &reg_a, &outsider
+            ));
+            assert!(!HashedHotkeyOwnerPolicy::is_blank_hashed_registration(
+                &reg_b, &outsider
+            ));
+            // Any subsequent tx (nonce > 1) revokes blank status.
+            frame_system::Pallet::<Runtime>::inc_account_nonce(&reg_a);
+            assert!(!HashedHotkeyOwnerPolicy::is_blank_hashed_registration(
+                &reg_a, &spawner
+            ));
+
+            // Classical Any proxy on a PQ destination is neutralized by `HashedProxyPolicy`
+            // and must not bypass coldkey-swap consent.
+            let classical_delegate = AccountId::new([0xC0; 32]);
+            let mut pq_proxies = frame_support::BoundedVec::default();
+            pq_proxies
+                .try_push(pallet_subtensor_proxy::ProxyDefinition {
+                    delegate: classical_delegate.clone(),
+                    proxy_type: crate::ProxyType::Any,
+                    delay: 0,
+                })
+                .unwrap();
+            pallet_subtensor_proxy::Proxies::<Runtime>::insert(
+                &reg_b,
+                (pq_proxies, crate::TaoBalance::new(0)),
+            );
+            assert_eq!(
+                <crate::Proxier as pallet_subtensor::ProxyInterface<AccountId>>::any_proxy_is_immediate(
+                    &reg_b, &classical_delegate
+                ),
+                None
+            );
+        });
+    }
+
+    #[test]
+    fn immediate_any_proxy_does_not_bypass_destination_swap_freeze() {
+        use frame_support::{assert_noop, assert_ok};
+        sp_io::TestExternalities::default().execute_with(|| {
+            crate::System::set_block_number(5);
+            let src = AccountId::new([0xD1; 32]);
+            let dest = AccountId::new([0xD2; 32]);
+            let cost = crate::TaoBalance::new(
+                u64::from(pallet_subtensor::Pallet::<Runtime>::get_key_swap_cost())
+                    .saturating_add(10_000_000_000),
+            );
+            <crate::Balances as frame_support::traits::Currency<_>>::make_free_balance_be(
+                &src, cost,
+            );
+            let mut proxies = frame_support::BoundedVec::default();
+            proxies
+                .try_push(pallet_subtensor_proxy::ProxyDefinition {
+                    delegate: src.clone(),
+                    proxy_type: crate::ProxyType::Any,
+                    delay: 0,
+                })
+                .unwrap();
+            pallet_subtensor_proxy::Proxies::<Runtime>::insert(
+                &dest,
+                (proxies, crate::TaoBalance::new(0)),
+            );
+
+            pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::insert(
+                &dest,
+                (100u32, sp_core::H256::repeat_byte(1)),
+            );
+            assert_noop!(
+                pallet_subtensor::Pallet::<Runtime>::swap_coldkey(
+                    crate::RuntimeOrigin::signed(src.clone()),
+                    dest.clone(),
+                )
+                .map(|_| ())
+                .map_err(|e| e.error),
+                pallet_subtensor::Error::<Runtime>::ColdkeySwapDestinationNotAllowed
+            );
+            pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::remove(&dest);
+
+            pallet_subtensor::ColdkeySwapDisputes::<Runtime>::insert(&dest, 100u32);
+            assert_noop!(
+                pallet_subtensor::Pallet::<Runtime>::swap_coldkey(
+                    crate::RuntimeOrigin::signed(src.clone()),
+                    dest.clone(),
+                )
+                .map(|_| ())
+                .map_err(|e| e.error),
+                pallet_subtensor::Error::<Runtime>::ColdkeySwapDestinationNotAllowed
+            );
+            pallet_subtensor::ColdkeySwapDisputes::<Runtime>::remove(&dest);
+
+            assert_ok!(pallet_subtensor::Pallet::<Runtime>::swap_coldkey(
+                crate::RuntimeOrigin::signed(src),
+                dest,
+            ));
         });
     }
 }

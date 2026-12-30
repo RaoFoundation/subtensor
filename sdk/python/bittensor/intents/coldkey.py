@@ -1,5 +1,7 @@
-"""Coldkey swap: migrate everything a coldkey owns to a new coldkey in one call.
+"""Coldkey swap: migrate everything a coldkey owns to a new coldkey.
 
+Swapping into a fresh coldkey completes in one call; an already-existing
+destination must first grant one-shot consent with ``allow_coldkey_swap_from``.
 New announcements are closed. A swap announced earlier is still finished with
 ``swap_coldkey_announced``, and can be cleared or disputed; a V2 announcement's
 destination reservation can be released.
@@ -37,11 +39,16 @@ class SwapColdkey(Intent):
 
     Moves the signing coldkey's transferable TAO, stake, locks, subnet
     ownership, and hotkeys to ``new_coldkey_ss58``, merging with any assets
-    the destination already holds. Reserved TAO, such as proxy deposits, and
-    proxy grants stay with the old coldkey. The destination must differ from the
-    signing coldkey, must not be a hotkey, must not hold active locks or keep a
-    different lock mode on a subnet where the signing coldkey holds a lock, and
-    the combined swap work must fit one call.
+    the destination already holds. If the destination already exists on chain
+    (other than a blank hashed account registered by the signing coldkey, fresh
+    pure proxy, or an account controlled by the signing coldkey via an immediate
+    ``Any`` proxy), the destination must first grant one-shot consent via
+    ``SubtensorModule::allow_coldkey_swap_from``. Reserved TAO, such as proxy
+    deposits, and proxy grants stay with the old coldkey. The destination must
+    differ from the signing coldkey, must not be a hotkey or protocol account,
+    must not hold active locks or keep a different lock mode on a subnet where
+    the signing coldkey holds a lock, and the combined swap work must fit one
+    call.
     Only a completed swap is charged the key-swap cost (0.1 TAO, recycled).
     Irreversible once included. Before swapping, be certain you control the
     new coldkey and have its mnemonic backed up.
@@ -109,7 +116,10 @@ class SwapColdkey(Intent):
         return [
             "irreversible: balance, stake, and subnet ownership move to the new coldkey",
             "make sure you control the new coldkey and have its mnemonic backed up",
-            "if the destination already holds assets, the swap merges into it",
+            (
+                "if the destination already exists on chain, it must first grant consent"
+                " via allow_coldkey_swap_from"
+            ),
         ]
 
     def affects_all_subnets(self) -> bool:
@@ -252,3 +262,43 @@ class ReleaseOwnColdkeySwapDestinationReservation(Intent):
 
     def summary(self) -> str:
         return "release this account's coldkey-swap destination reservation"
+
+
+@register
+@dataclass
+class AllowColdkeySwapFrom(Intent):
+    """Grant or revoke one-shot consent for another coldkey to swap into this coldkey.
+
+    Signed by the **destination** coldkey before ``swap_coldkey`` when the
+    destination already exists on chain. Pass ``source_coldkey_ss58`` to allow
+    that source coldkey to merge into this account once (consumed atomically on
+    swap), or omit it / pass ``None`` to revoke any pending consent.
+    """
+
+    op = "allow_coldkey_swap_from"
+    signer = "coldkey"
+    wraps = (("SubtensorModule", "allow_coldkey_swap_from"),)
+
+    source_coldkey_ss58: Optional[str] = field(
+        default=None,
+        metadata={
+            "help": "Source coldkey permitted to swap into this coldkey once; omit to revoke."
+        },
+    )
+
+    async def build(self, substrate, wallet: Any):
+        return await substrate.compose(
+            calls.SubtensorModule.allow_coldkey_swap_from(source_coldkey=self.source_coldkey_ss58)
+        )
+
+    def summary(self) -> str:
+        if self.source_coldkey_ss58 is None:
+            return "revoke coldkey-swap destination consent"
+        return f"allow coldkey swap from {self.source_coldkey_ss58} into this coldkey"
+
+    async def warnings(self, substrate, signer_address: str) -> list[str]:
+        if self.source_coldkey_ss58 is None:
+            return []
+        return [
+            f"permits {self.source_coldkey_ss58} to merge its coldkey state into this account once"
+        ]

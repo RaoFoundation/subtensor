@@ -95,6 +95,21 @@ pub trait HotkeyOwnerPolicy<AccountId> {
     fn ethereum_authority_weight() -> Weight {
         Weight::zero()
     }
+
+    /// Whether `account` exists in `frame_system` solely because of a blank generation-0
+    /// hashed registration (either a direct classical/ML-DSA registration or a pure proxy
+    /// spawned by `sponsor` with `sponsor` as its sole `Any` delegate), allowing single-call
+    /// `swap_coldkey`.
+    fn is_blank_hashed_registration(_account: &AccountId, _sponsor: &AccountId) -> bool {
+        false
+    }
+
+    /// Whether `account` has persistent external state outside `frame_system` (such as
+    /// surviving EVM nonces, contract code, or contract storage after balance reaping) that
+    /// requires explicit destination consent before accepting a coldkey swap.
+    fn has_external_account_state(_account: &AccountId) -> bool {
+        false
+    }
 }
 
 impl<AccountId> HotkeyOwnerPolicy<AccountId> for () {
@@ -2426,6 +2441,13 @@ pub mod pallet {
     pub type ColdkeySwapDisputes<T: Config> =
         StorageMap<_, Twox64Concat, T::AccountId, BlockNumberFor<T>, OptionQuery>;
 
+    /// Single-slot destination consent for merging an incoming `swap_coldkey` into an
+    /// already-existing account: `destination_coldkey -> allowed source_coldkey`.
+    /// Consumed on commit; fresh unused destinations do not need an entry.
+    #[pallet::storage]
+    pub type ColdkeySwapAllowedFrom<T: Config> =
+        StorageMap<_, Twox64Concat, T::AccountId, T::AccountId, OptionQuery>;
+
     /// DMAP ( hot, netuid ) --> alpha | Returns the total amount of alpha a hotkey owns.
     #[pallet::storage]
     pub type TotalHotkeyAlpha<T: Config> = StorageDoubleMap<
@@ -2753,6 +2775,24 @@ pub mod pallet {
     #[pallet::storage]
     pub type FlowPriceMaturityLambda<T: Config> = StorageValue<_, U64F64, ValueQuery>;
 
+    /// Pool-depth emission ramp half-credit constant `K` in rao TAO (0 = dormant).
+    /// When nonzero, scales each subnet's effective price by `SubnetTAO / (SubnetTAO + K)`.
+    #[pallet::storage]
+    pub type FlowPriceLiquidityK<T: Config> = StorageValue<_, u64, ValueQuery>;
+
+    /// Initial value of MaxSubnetEmissionShare (10_000 bps = 100% = no cap).
+    #[pallet::type_value]
+    pub fn DefaultMaxSubnetEmissionShare<T: Config>() -> u16 {
+        10_000
+    }
+
+    /// Maximum emission share any single subnet may receive, in basis points
+    /// (10_000 = 100% = no cap). Excess share above the cap is redistributed
+    /// proportionally to uncapped positive-share subnets via water-filling.
+    #[pallet::storage]
+    pub type MaxSubnetEmissionShare<T: Config> =
+        StorageValue<_, u16, ValueQuery, DefaultMaxSubnetEmissionShare<T>>;
+
     /// Price-only pending initial pool funding recorded at subnet registration:
     /// `(amount_rao, (decay_clock, maturity_clock))`. Never enters CreditedFlow.
     #[pallet::storage]
@@ -2770,11 +2810,13 @@ pub mod pallet {
         StorageValue<_, u64, ValueQuery, DefaultFlowMaturityRate<T>>;
 
     /// Scale of the surviving opening debit eligible for cover.
+    /// Credit application clamps this to `<= 10_000` (100% of remaining debit).
     #[pallet::type_value]
     pub fn DefaultFlowCoverCapBps<T: Config>() -> u64 {
         10_000
     }
     /// Scale of the surviving opening debit eligible for cover.
+    /// Credit application clamps this to `<= 10_000` (100% of remaining debit).
     #[pallet::storage]
     pub type FlowCoverCapBps<T: Config> =
         StorageValue<_, u64, ValueQuery, DefaultFlowCoverCapBps<T>>;
@@ -5032,6 +5074,12 @@ pub trait ProxyInterface<AccountId> {
     fn has_delegator_proxies(delegator: &AccountId) -> bool;
     /// Whether the exact zero-delay lease-beneficiary grant is still installed.
     fn has_lease_beneficiary_proxy(lease: &AccountId, beneficiary: &AccountId) -> bool;
+    /// Whether `delegate` holds a policy-compatible `ProxyType::Any` grant over `delegator`:
+    /// `Some(true)` if immediate (`delay == 0`), `Some(false)` if it is the sole `Any` proxy
+    /// and delayed (`delay > 0`), or `None` otherwise.
+    fn any_proxy_is_immediate(_delegator: &AccountId, _delegate: &AccountId) -> Option<bool> {
+        None
+    }
 }
 
 impl<T> ProxyInterface<T> for () {

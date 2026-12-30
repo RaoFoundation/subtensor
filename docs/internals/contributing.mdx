@@ -86,11 +86,11 @@ a follow-up PR promptly.
 | `blue-team` | Marks safety measures / dev-UX improvements (informational) |
 | `runtime` | Marks substantive runtime or pallet changes (informational) |
 | `breaking-change` | Notifies the relevant teams automatically — use for anything requiring synchronized changes elsewhere |
-| `no-spec-version-bump` | Skips the spec-version gate for changes that deliberately ship without a runtime release |
-| `skip-clone-upgrade` | Skips the mainnet-clone upgrade check — reserve for changes that cannot affect the runtime, SDK, or docs |
+| `no-spec-version-bump` | Skips the spec-version gate for changes that deliberately ship without a runtime release (re-runs automatically) |
+| `skip-clone-upgrade` | Skips the mainnet-clone upgrade check on push or re-run — reserve for changes that cannot affect the runtime, SDK, or docs |
 | `mainnet-clone` | Spins up a live, publicly tunneled mainnet clone running your PR's runtime and posts the `wss://` endpoint as a PR comment for interactive testing |
 | `apply-benchmark-patch` | Applies the benchmark bot's proposed `weights.rs` patch to the PR |
-| `skip-cargo-audit` | Skips the dependency audit |
+| `skip-cargo-audit` | Skips the dependency audit on push or re-run |
 
 ## Documentation
 

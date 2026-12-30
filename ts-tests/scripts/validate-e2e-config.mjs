@@ -136,6 +136,9 @@ const evmShardNames = evmShards.map(({ name }) => name);
 const stakingShards = shardManifest.suites.staking.shards;
 const stakingFiles = stakingShards.flatMap(({ files }) => files).sort();
 const stakingShardNames = stakingShards.map(({ name }) => name);
+const devShards = shardManifest.suites.dev.shards;
+const devFiles = devShards.flatMap(({ files }) => files).sort();
+const devShardNames = devShards.map(({ name }) => name);
 const shieldShards = shardManifest.suites.shield.shards;
 const shieldFiles = shieldShards.flatMap(({ files }) => files).sort();
 const shieldShardNames = shieldShards.map(({ name }) => name);
@@ -265,18 +268,52 @@ for (const environment of config.environments.filter(({ foundation }) => foundat
         throw new Error(`${environment.name} must build its chain spec before generating exact-runtime descriptors`);
     }
 }
-if (!isDeepStrictEqual(environments.get("dev")?.runScripts, ["generate-types.sh", "build-dev-spec.sh"])) {
-    throw new Error("dev must retain live-node descriptor generation and build the spec its nodes boot");
+const devShardIncludes = devShardNames.map((name) => {
+    const includes = environments.get(name)?.include ?? [];
+    if (includes.length === 0) {
+        throw new Error(`${name} must include at least one dev test`);
+    }
+    return includes;
+});
+const devIncludes = devShardIncludes.flat();
+const duplicateDevFiles = devIncludes.filter((file, index) => devIncludes.indexOf(file) !== index);
+if (duplicateDevFiles.length > 0) {
+    throw new Error(`dev tests assigned to multiple shards: ${[...new Set(duplicateDevFiles)].join(", ")}`);
+}
+const sortedDevIncludes = [...devIncludes].sort();
+if (!isDeepStrictEqual(sortedDevIncludes, devFiles)) {
+    const missing = devFiles.filter((file) => !sortedDevIncludes.includes(file));
+    const unknown = sortedDevIncludes.filter((file) => !devFiles.includes(file));
+    throw new Error(`dev shard coverage mismatch; missing=[${missing.join(", ")}] unknown=[${unknown.join(", ")}]`);
 }
 
-for (const name of [
+const canonicalDevEnvironment = environments.get("dev");
+if (!canonicalDevEnvironment) {
+    throw new Error("Missing Moonwall environment: dev");
+}
+const sharedDevSettings = ({ name: _name, include: _include, ...settings }) => settings;
+const canonicalDevSettings = sharedDevSettings(canonicalDevEnvironment);
+for (const name of devShardNames) {
+    if (!isDeepStrictEqual(sharedDevSettings(environments.get(name)), canonicalDevSettings)) {
+        throw new Error(`${name} settings must match dev except for name and include`);
+    }
+}
+
+for (const name of ["dev", ...devShardNames]) {
+    if (!isDeepStrictEqual(environments.get(name)?.runScripts, ["generate-types.sh", "build-dev-spec.sh"])) {
+        throw new Error(`${name} must retain live-node descriptor generation and build the spec its nodes boot`);
+    }
+}
+
+const singleNodeEnvironments = [
     "zombienet_staking",
     ...stakingShardNames,
     "zombienet_coldkey_swap",
     "zombienet_evm",
     ...evmShardNames,
     "zombienet_subnets",
-]) {
+];
+for (const name of singleNodeEnvironments) {
     const configPath = environments.get(name)?.foundation?.zombieSpec?.configPath;
     if (configPath !== singleNodeConfig) {
         throw new Error(`${name} must use ${singleNodeConfig}; found ${configPath ?? "no config"}`);
@@ -331,5 +368,5 @@ for (const name of ["zombienet_shield", ...shieldShardNames]) {
 }
 
 console.log(
-    `Validated ${shieldFiles.length} Shield files across ${shieldShardNames.length} production-runtime shards, ${evmFiles.length} EVM files across ${evmShardNames.length} shards, ${stakingFiles.length} staking files across ${stakingShardNames.length} shards, ${shieldShardNames.length + 1} multi-node Shield environments, and eight single-node state environments.`
+    `Validated ${shieldFiles.length} Shield files across ${shieldShardNames.length} production-runtime shards, ${evmFiles.length} EVM files across ${evmShardNames.length} shards, ${stakingFiles.length} staking files across ${stakingShardNames.length} shards, ${devFiles.length} dev files across ${devShardNames.length} shards, ${shieldShardNames.length + 1} multi-node Shield environments, and ${singleNodeEnvironments.length} single-node state environments.`
 );

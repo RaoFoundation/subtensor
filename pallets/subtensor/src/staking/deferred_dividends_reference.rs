@@ -98,7 +98,9 @@ impl<T: Config> Pallet<T> {
                             Ok(())
                         },
                     )?;
-                    let tao = Self::sell_basket_alpha_for_root_tao(netuid, alpha.into())?.to_u64();
+                    let tao = Self::sell_basket_alpha_for_root_tao(netuid, alpha.into())?
+                        .0
+                        .to_u64();
                     ensure!(tao > 0, Error::<T>::AmountTooLow);
                     Self::note_basket_holding_decrease(hotkey, netuid, alpha);
                     PendingBasketDeposits::<T>::mutate(hotkey, netuid, |pending| {

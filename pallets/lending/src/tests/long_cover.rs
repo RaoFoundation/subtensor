@@ -276,38 +276,49 @@ fn assert_no_gain(exit: &Exit, outcome: &Outcome, plain: &Outcome) {
 // constant-product pool and on pools of alpha weight 0.4 and 0.6, whenever the dump
 // happens: the holder ends with no more TAO than a plain sale of all its alpha pays, and
 // the pool is whole.
-#[test]
-fn an_exit_through_a_long_that_is_never_repaid_gains_nothing_at_any_lift_cap() {
+fn check_exit_through_unrepaid_long_at_any_lift_cap(weight: u64) {
     let stake = 400_000 * RAO;
-    for weight in [50, 60, 40] {
-        let plain = run(Exit::plain(weight, stake));
-        assert!(plain.gain > 10_000 * i128::from(RAO));
-        // A plain sale leaves the pool's invariant as it is.
-        assert!((plain.whole - 1.0).abs() < 1e-9, "{}", plain.whole);
-        for cap_bps in [100, 500, 1_000, 2_000] {
-            for dump in [
-                Dump::AfterOpen,
-                Dump::Midway,
-                Dump::BeforeExpiry,
-                Dump::AfterDefault,
-            ] {
-                let exit = Exit {
-                    cap_bps,
-                    dump: Some(dump),
-                    ..Exit::plain(weight, stake)
-                };
-                let outcome = run(exit);
-                assert_no_gain(&exit, &outcome, &plain);
-                // The holder had the alpha to cover the whole cap.
-                assert!(
-                    outcome.lifted * (10_000 + u64::from(cap_bps)) / u64::from(cap_bps)
-                        > 49_999 * RAO,
-                    "{exit:?}: lifted {}",
-                    outcome.lifted
-                );
-            }
+    let plain = run(Exit::plain(weight, stake));
+    assert!(plain.gain > 10_000 * i128::from(RAO));
+    // A plain sale leaves the pool's invariant as it is.
+    assert!((plain.whole - 1.0).abs() < 1e-9, "{}", plain.whole);
+    for cap_bps in [100, 500, 1_000, 2_000] {
+        for dump in [
+            Dump::AfterOpen,
+            Dump::Midway,
+            Dump::BeforeExpiry,
+            Dump::AfterDefault,
+        ] {
+            let exit = Exit {
+                cap_bps,
+                dump: Some(dump),
+                ..Exit::plain(weight, stake)
+            };
+            let outcome = run(exit);
+            assert_no_gain(&exit, &outcome, &plain);
+            // The holder had the alpha to cover the whole cap.
+            assert!(
+                outcome.lifted * (10_000 + u64::from(cap_bps)) / u64::from(cap_bps) > 49_999 * RAO,
+                "{exit:?}: lifted {}",
+                outcome.lifted
+            );
         }
     }
+}
+
+#[test]
+fn an_exit_through_a_long_that_is_never_repaid_gains_nothing_at_any_lift_cap_weight_50() {
+    check_exit_through_unrepaid_long_at_any_lift_cap(50);
+}
+
+#[test]
+fn an_exit_through_a_long_that_is_never_repaid_gains_nothing_at_any_lift_cap_weight_60() {
+    check_exit_through_unrepaid_long_at_any_lift_cap(60);
+}
+
+#[test]
+fn an_exit_through_a_long_that_is_never_repaid_gains_nothing_at_any_lift_cap_weight_40() {
+    check_exit_through_unrepaid_long_at_any_lift_cap(40);
 }
 
 // The same with three times as much alpha outside the pool as in it: the dump moves the
@@ -353,61 +364,85 @@ fn with_the_cover_off_the_same_exit_takes_tao_from_the_pool() {
 
 // A split of the exit over ten coldkeys, each with a tenth of the alpha and a tenth of the
 // lift: no more than the plain exit, and no more than the one long.
-#[test]
-fn an_exit_split_over_ten_longs_gains_nothing() {
+fn check_exit_split_over_ten_longs(weight: u64) {
     let stake = 400_000 * RAO;
-    for weight in [50, 60, 40] {
-        let plain = run(Exit::plain(weight, stake));
-        for cap_bps in [500, 2_000] {
-            for dump in [Dump::AfterOpen, Dump::BeforeExpiry] {
-                let single = Exit {
-                    cap_bps,
-                    dump: Some(dump),
-                    ..Exit::plain(weight, stake)
-                };
-                let split = Exit {
-                    parts: 10,
-                    ..single
-                };
-                let outcome = run(split);
-                assert_no_gain(&split, &outcome, &plain);
-                assert!(outcome.gain <= run(single).gain, "{split:?}");
-            }
+    let plain = run(Exit::plain(weight, stake));
+    for cap_bps in [500, 2_000] {
+        for dump in [Dump::AfterOpen, Dump::BeforeExpiry] {
+            let single = Exit {
+                cap_bps,
+                dump: Some(dump),
+                ..Exit::plain(weight, stake)
+            };
+            let split = Exit {
+                parts: 10,
+                ..single
+            };
+            let outcome = run(split);
+            assert_no_gain(&split, &outcome, &plain);
+            assert!(outcome.gain <= run(single).gain, "{split:?}");
         }
     }
+}
+
+#[test]
+fn an_exit_split_over_ten_longs_gains_nothing_weight_50() {
+    check_exit_split_over_ten_longs(50);
+}
+
+#[test]
+fn an_exit_split_over_ten_longs_gains_nothing_weight_60() {
+    check_exit_split_over_ten_longs(60);
+}
+
+#[test]
+fn an_exit_split_over_ten_longs_gains_nothing_weight_40() {
+    check_exit_split_over_ten_longs(40);
 }
 
 // A pump before the open: the holder buys alpha with its own TAO first, so the pool holds
 // more TAO and the cap allows a larger lift. It then opens, dumps all its alpha, the alpha
 // it bought with it, and never repays. Its TAO at the end, less the TAO it pumped with, is
 // no more than the plain exit pays.
-#[test]
-fn a_pump_before_the_open_gains_nothing() {
+fn check_pump_before_open(weight: u64) {
     let stake = 400_000 * RAO;
-    for weight in [50, 60, 40] {
-        let plain = run(Exit::plain(weight, stake));
-        for cap_bps in [500, 2_000] {
-            let unpumped = run(Exit {
-                cap_bps,
-                dump: Some(Dump::AfterOpen),
-                ..Exit::plain(weight, stake)
-            });
-            for pump in [1_000 * RAO, 10_000 * RAO, 50_000 * RAO] {
-                for dump in [Dump::AfterOpen, Dump::BeforeExpiry, Dump::AfterDefault] {
-                    let exit = Exit {
-                        cap_bps,
-                        pump,
-                        dump: Some(dump),
-                        ..Exit::plain(weight, stake)
-                    };
-                    let outcome = run(exit);
-                    assert_no_gain(&exit, &outcome, &plain);
-                    // The pump did what it was for: the long lifted more.
-                    assert!(outcome.lifted > unpumped.lifted, "{exit:?}");
-                }
+    let plain = run(Exit::plain(weight, stake));
+    for cap_bps in [500, 2_000] {
+        let unpumped = run(Exit {
+            cap_bps,
+            dump: Some(Dump::AfterOpen),
+            ..Exit::plain(weight, stake)
+        });
+        for pump in [1_000 * RAO, 10_000 * RAO, 50_000 * RAO] {
+            for dump in [Dump::AfterOpen, Dump::BeforeExpiry, Dump::AfterDefault] {
+                let exit = Exit {
+                    cap_bps,
+                    pump,
+                    dump: Some(dump),
+                    ..Exit::plain(weight, stake)
+                };
+                let outcome = run(exit);
+                assert_no_gain(&exit, &outcome, &plain);
+                // The pump did what it was for: the long lifted more.
+                assert!(outcome.lifted > unpumped.lifted, "{exit:?}");
             }
         }
     }
+}
+
+#[test]
+fn a_pump_before_the_open_gains_nothing_weight_50() {
+    check_pump_before_open(50);
+}
+
+#[test]
+fn a_pump_before_the_open_gains_nothing_weight_60() {
+    check_pump_before_open(60);
+}
+
+#[test]
+fn a_pump_before_the_open_gains_nothing_weight_40() {
+    check_pump_before_open(40);
 }
 
 /// A long subnet on a pool of TAO weight `weight`% where the cover alone bounds a lift:
@@ -495,76 +530,88 @@ fn the_cover_reads_no_price_average() {
 // other alpha dumps it in the next block. Every block of the long's life is then charged
 // at the rate cap: the most interest a long can owe. The collateral pays every charge and
 // the last interest at the expiry, and what is left of it still makes the pool whole.
-#[test]
-fn the_headroom_pays_the_most_interest_a_long_can_owe_after_a_dump() {
-    for weight in [50, 60, 40] {
-        new_test_ext().execute_with(|| {
-            let netuid = lending_subnet_weighted(weight);
-            assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
-            // The long base rate is its cap: every block is charged at 100% a year.
-            LongParamsStore::<Test>::mutate(|params| {
-                params.apr_bps = 10_000;
-                params.rate_cap_bps = 10_000;
-            });
-            SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(0));
-            give_stake(alice(), long_hotkey(), netuid, 1_000_000 * RAO);
-            let tao_weight = weight as f64 / 100.0;
-            let invariant = || {
-                (pool_tao(netuid) as f64).powf(tao_weight)
-                    * (pool_alpha(netuid) as f64).powf(1.0 - tao_weight)
-            };
-            let whole_pool = invariant();
-
-            let collateral = least_collateral_for(netuid, LIFT);
-            assert_ok!(open_long(alice(), netuid, LIFT, collateral));
-            let opened = System::block_number();
-            step_lending(1);
-            sell_all(alice(), long_hotkey(), netuid);
-            assert_eq!(stake(alice(), netuid), 0);
-
-            System::reset_events();
-            run_lending_to(opened + 50_400);
-            let events = lending_events();
-            // Twenty-seven scheduled charges and the interest of the expiry, each paid in
-            // full at the cap, and no default at a charge.
-            let charges = long_charges();
-            assert_eq!(charges.len(), 28, "weight {weight}");
-            assert!(charges.iter().all(|charge| charge.3 == 10_000));
-            assert!(
-                !events
-                    .iter()
-                    .any(|event| matches!(event, Event::LongDefaulted { .. }))
-            );
-            let burned: u64 = charges.iter().map(|charge| charge.1).sum();
-            let most = interest_at(LIFT, 10_000, 50_400);
-            assert!(
-                burned >= most && burned <= most + 2 * 28,
-                "weight {weight}: {burned} against {most}"
-            );
-            let Some(Event::LongExpired {
-                alpha_kept,
-                alpha_refunded,
-                tao_burned,
-                ..
-            }) = events.last().cloned()
-            else {
-                panic!("the long expired");
-            };
-            assert!(tao_burned > 0);
-            // The collateral does not sell for the lifted TAO on the dumped pool: the pool
-            // keeps all that the interest left.
-            let sold: u64 = charges.iter().map(|charge| charge.2).sum();
-            assert_eq!(alpha_kept, collateral - sold);
-            assert_eq!(alpha_refunded, 0);
-            // The pool is whole: its invariant is at least what it was before the open.
-            assert!(
-                invariant() >= whole_pool,
-                "weight {weight}: {}",
-                invariant() / whole_pool
-            );
-            assert_invariants();
+fn check_headroom_pays_most_interest_after_dump(weight: u64) {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet_weighted(weight);
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        // The long base rate is its cap: every block is charged at 100% a year.
+        LongParamsStore::<Test>::mutate(|params| {
+            params.apr_bps = 10_000;
+            params.rate_cap_bps = 10_000;
         });
-    }
+        SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(0));
+        give_stake(alice(), long_hotkey(), netuid, 1_000_000 * RAO);
+        let tao_weight = weight as f64 / 100.0;
+        let invariant = || {
+            (pool_tao(netuid) as f64).powf(tao_weight)
+                * (pool_alpha(netuid) as f64).powf(1.0 - tao_weight)
+        };
+        let whole_pool = invariant();
+
+        let collateral = least_collateral_for(netuid, LIFT);
+        assert_ok!(open_long(alice(), netuid, LIFT, collateral));
+        let opened = System::block_number();
+        step_lending(1);
+        sell_all(alice(), long_hotkey(), netuid);
+        assert_eq!(stake(alice(), netuid), 0);
+
+        System::reset_events();
+        run_lending_to(opened + 50_400);
+        let events = lending_events();
+        // Twenty-seven scheduled charges and the interest of the expiry, each paid in
+        // full at the cap, and no default at a charge.
+        let charges = long_charges();
+        assert_eq!(charges.len(), 28, "weight {weight}");
+        assert!(charges.iter().all(|charge| charge.3 == 10_000));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::LongDefaulted { .. }))
+        );
+        let burned: u64 = charges.iter().map(|charge| charge.1).sum();
+        let most = interest_at(LIFT, 10_000, 50_400);
+        assert!(
+            burned >= most && burned <= most + 2 * 28,
+            "weight {weight}: {burned} against {most}"
+        );
+        let Some(Event::LongExpired {
+            alpha_kept,
+            alpha_refunded,
+            tao_burned,
+            ..
+        }) = events.last().cloned()
+        else {
+            panic!("the long expired");
+        };
+        assert!(tao_burned > 0);
+        // The collateral does not sell for the lifted TAO on the dumped pool: the pool
+        // keeps all that the interest left.
+        let sold: u64 = charges.iter().map(|charge| charge.2).sum();
+        assert_eq!(alpha_kept, collateral - sold);
+        assert_eq!(alpha_refunded, 0);
+        // The pool is whole: its invariant is at least what it was before the open.
+        assert!(
+            invariant() >= whole_pool,
+            "weight {weight}: {}",
+            invariant() / whole_pool
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn the_headroom_pays_the_most_interest_a_long_can_owe_after_a_dump_weight_50() {
+    check_headroom_pays_most_interest_after_dump(50);
+}
+
+#[test]
+fn the_headroom_pays_the_most_interest_a_long_can_owe_after_a_dump_weight_60() {
+    check_headroom_pays_most_interest_after_dump(60);
+}
+
+#[test]
+fn the_headroom_pays_the_most_interest_a_long_can_owe_after_a_dump_weight_40() {
+    check_headroom_pays_most_interest_after_dump(40);
 }
 
 // Invariant 14: the collateral total is the sum of the collateral of the subnet's open

@@ -1,20 +1,24 @@
 name: Bittensor TS Checks
 
 # The MEV Shield suite depends on block time. Pushes always run it on the
-# production runtime with 12 s blocks. A pull request does so too when it changes
-# Shield, block production, finality or block-time code (see shield_12s in
-# classify-typescript-e2e-changes.sh), or when it has the `shield-12s` label.
+# production runtime with 12 s blocks, and so do pull requests with the
+# `shield-12s` label. Use it for a change that waits a fixed time in Shield or
+# consensus code: such a wait can fit 2 s blocks and not 12 s ones.
 #
 # On every other pull request the same tests run on the same runtime built with
-# 2 s blocks. These are then checked with 12 s blocks only after the merge:
+# 2 s blocks, which leave less time to build a block, rotate keys and finalize.
+# These are then checked with 12 s blocks only after the merge, before the
+# release train deploys to devnet:
 # - the timing boundaries of 03-timing at their production lengths (submission
 #   0, 6, 11 and 12 s after a block);
 # - key rotation, inclusion, finality and mortality at the production block rate;
 # - the exact runtime binary of the release build under the Shield suite.
 on:
   pull_request:
-    # Labels select the Shield block time, so changing them starts a new run.
-    types: [labeled, unlabeled, synchronize, opened, reopened]
+    # Labels do not trigger runs so unrelated label edits never cancel required
+    # checks. shield-12s is read live from the PR API, so re-running after
+    # labeling picks it up.
+    types: [opened, synchronize, reopened]
   push:
     branches: [staging, main]
 
@@ -31,6 +35,10 @@ permissions:
 env:
   # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
   CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
+  # Every E2E test waits for a runtime, and strong compression takes 8 s of its
+  # build. The code inside is the same. Runtime Checks compresses as released, so
+  # the clone upgrades test the real size.
+  WASM_BUILD_FAST_COMPRESSION: ${{ github.event_name == 'pull_request' && '1' || '0' }}
   # npm waits 5 min for a request by default.
   NPM_CONFIG_FETCH_TIMEOUT: "30000"
   NPM_CONFIG_FETCH_RETRIES: "4"
@@ -58,7 +66,7 @@ jobs:
       plain_release: ${{ steps.filter.outputs.plain_release }}
       # Appended to the Shield jobs' runtime: `-2s` selects 2 s blocks, empty the
       # production runtime. Anything unexpected selects production.
-      shield_suffix: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'shield-12s') && steps.filter.outputs.shield_12s == 'false' && '-2s' || '' }}
+      shield_suffix: ${{ github.event_name == 'pull_request' && steps.labels.outputs.shield_12s == 'false' && '-2s' || '' }}
       shield_count: ${{ steps.plan.outputs.shield_count }}
       shield_matrix: ${{ steps.plan.outputs.shield_matrix }}
       fast_state_count: ${{ steps.lanes.outputs.fast_state_count }}
@@ -72,6 +80,34 @@ jobs:
       base_node_fast: ${{ steps.filter.outputs.base_node_fast }}
       base_node_release: ${{ steps.filter.outputs.base_node_release }}
     steps:
+      - name: Read PR labels
+        id: labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          shield_12s=false
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            labels=''
+            if live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.labels[].name]' 2>/dev/null) &&
+               jq -e 'type == "array" and all(.[]; type == "string")' <<<"$live" >/dev/null; then
+              labels=$live
+            elif [[ "$EVENT_LABELS_JSON" != null ]] &&
+                 jq -e 'type == "array" and all(.[]; type == "string")' <<<"$EVENT_LABELS_JSON" >/dev/null; then
+              echo "::warning::Live PR label lookup failed; falling back to event payload labels."
+              labels=$EVENT_LABELS_JSON
+            else
+              # Fail closed to production 12 s blocks if labels are unreadable.
+              shield_12s=true
+            fi
+            if [[ -n "$labels" ]] && jq -e 'index("shield-12s") != null' <<<"$labels" >/dev/null; then
+              shield_12s=true
+            fi
+          fi
+          echo "shield_12s=$shield_12s" >> "$GITHUB_OUTPUT"
+
       # Routing decisions for pull requests must come from the trusted base
       # revision. A PR may change these scripts, but those changes take effect
       # only after merge; during initial rollout, their absence fails closed.
@@ -93,11 +129,13 @@ jobs:
       # Shard topology is data from the proposed revision. A generic builder
       # from the trusted base validates and expands it, so a new shard is
       # exercised by the PR that introduces it rather than only after merge.
+      # Take it from the tested merge commit, as the test jobs do. A pull
+      # request's own head can still have fewer shards than main, and the files
+      # of the missing ones would then run nowhere.
       - name: Check out proposed E2E shard manifest
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           sparse-checkout: |
             ts-tests/e2e-shards.json
             ts-tests/scripts/e2e-shard-plan.mjs
@@ -131,7 +169,6 @@ jobs:
               echo 'shield=true'
               echo 'topology_audit=true'
               echo 'plain_release=true'
-              echo 'shield_12s=true'
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -168,8 +205,7 @@ jobs:
             exit 0
           fi
 
-          printf '%s\n' "$files" > "$RUNNER_TEMP/pull-files.json"
-          printf '%s\n' "$paths" | PULL_FILES="$RUNNER_TEMP/pull-files.json" "$classifier" "$GITHUB_OUTPUT"
+          printf '%s\n' "$paths" | "$classifier" "$GITHUB_OUTPUT"
 
           # The fast and release nodes may come from the base commit only when
           # the trusted node classifier finds no natively compiled change.
@@ -199,8 +235,16 @@ jobs:
             echo "trusted E2E shard planner missing on the base revision; refusing to run PR-controlled bootstrap" >&2
             exit 1
           fi
+          manifest=.proposed-e2e-plan/ts-tests/e2e-shards.json
+          # A base planner that predates sharded dev rejects the new manifest key.
+          # Strip only `.suites.dev` during rollout so the trusted planner still
+          # expands evm/staking/shield and plans unsharded dev until merge.
+          if ! grep -Fq 'baseEnvironment: "dev"' "$builder"; then
+            manifest=$(mktemp)
+            jq 'del(.suites.dev)' .proposed-e2e-plan/ts-tests/e2e-shards.json > "$manifest"
+          fi
           node "$builder" plan \
-            .proposed-e2e-plan/ts-tests/e2e-shards.json \
+            "$manifest" \
             "$GITHUB_OUTPUT" \
             "$EVM" "$STAKING" "$COLDKEY_SWAP" "$DEV" "$SUBNETS" "$SHIELD"
 
@@ -488,7 +532,9 @@ jobs:
   # Node 22 is the minimum supported version; Node 24 matches ts-tests/.nvmrc,
   # which the build and the E2E shards use.
   test-bittensor-ts-node:
-    name: bittensor-ts package test (Node ${{ matrix.node }})
+    # GitHub adds the matrix values to this name. A name with an expression
+    # would show as raw text when the job is skipped.
+    name: bittensor-ts package test on Node
     runs-on: ci-standard
     needs: [changes, build-bittensor-ts]
     if: needs.changes.outputs.e2e == 'true'
@@ -658,7 +704,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.fast_state_matrix) }}
 
-    name: "typescript-e2e-${{ matrix.test }}"
+    name: typescript-e2e
 
     steps:
       - name: Check-out repository
@@ -683,12 +729,12 @@ jobs:
     if: needs.changes.outputs.release_state_count != '0' && needs.changes.outputs.plain_release != 'false'
     # The dev suite runs up to six test files in parallel, and each starts its own
     # node: about 11 s of CPU time, due within 30 s. One CPU is not enough.
-    runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
+    runs-on: ${{ (matrix.test == 'dev' || startsWith(matrix.test, 'dev_')) && 'ci-standard' || 'ci-light' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.release_state_matrix) }}
-    name: "typescript-e2e-${{ matrix.test }}"
+    name: typescript-e2e plain release
     steps:
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -765,7 +811,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.shield_matrix) }}
-    name: "typescript-e2e-${{ matrix.test }}"
+    name: typescript-e2e Shield
     steps:
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -784,7 +830,7 @@ jobs:
   # file shards remain equivalent to the original canonical environments and
   # catches hidden cross-file state or concurrency assumptions before merge.
   sharding-audit-fast:
-    name: Audit canonical unsharded ${{ matrix.test }}
+    name: Audit canonical unsharded EVM and staking
     needs: [changes]
     if: needs.changes.outputs.topology_audit == 'true'
     runs-on: ci-light
@@ -812,7 +858,7 @@ jobs:
           github-token: ${{ github.token }}
 
   sharding-audit-release:
-    name: Audit canonical unsharded ${{ matrix.test }}
+    name: Audit canonical unsharded Shield and dev
     needs: [changes]
     if: needs.changes.outputs.topology_audit == 'true'
     runs-on: ci-standard
@@ -822,6 +868,8 @@ jobs:
       matrix:
         include:
           - test: zombienet_shield
+            binary: release
+          - test: dev
             binary: release
     steps:
       - name: Check-out repository
@@ -873,6 +921,13 @@ jobs:
               exit 1
               ;;
           esac
+          # The block time often decides when a pull request's last test ends, so
+          # show it on the run's page.
+          if [[ -n "$SHIELD_SUFFIX" ]]; then
+            echo "::notice title=Shield tests::2 s blocks"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            echo "::notice title=Shield tests::12 s blocks because of the shield-12s label. This takes over a minute longer than 2 s blocks."
+          fi
           if [[ "$BUILD_RESULT" != "success" || "$BUILD_METADATA_RESULT" != "success" || "$SHIELD_METADATA_RESULT" != "success" ]]; then
             echo "Shield metadata-hash prerequisites failed: build=$BUILD_RESULT wasm=$BUILD_METADATA_RESULT shards=$SHIELD_METADATA_RESULT" >&2
             exit 1
@@ -998,11 +1053,88 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      # Pull requests run Shield with 2 s blocks, whose runtime metadata carries
+      # shorter block-time constants than the 12 s production runtime. Warm the
+      # 2 s compiler cache and PAPI descriptors here on main pushes, after the
+      # 12 s artifact is uploaded, so pull requests hit them on their first push
+      # without adding a runner or delaying any job on main. Every warm-up step
+      # is best-effort (`continue-on-error: true`) so a warm-up failure can
+      # never fail the workflow or block a release on main.
+      - name: Build 2 s runtime wasm for PR Shield cache
+        id: build-2s-wasm
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          WASM_BUILD_FAST_COMPRESSION: "1"
+        run: |
+          .github/scripts/build-node-reusing-base.py --wasm-only \
+            --wasm-out "$RUNNER_TEMP/runtime-2s.wasm" \
+            -- cargo build --profile release --features two-second-blocks,metadata-hash -p node-subtensor
+
+      - name: Set up test dependencies for 2 s PAPI descriptors
+        id: deps-2s
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.build-2s-wasm.outcome == 'success'
+        continue-on-error: true
+        uses: ./.github/actions/typescript-e2e-dependencies
+
+      - name: Compute 2 s PAPI descriptor cache key
+        id: papi-key-2s
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deps-2s.outcome == 'success'
+        continue-on-error: true
+        run: |
+          key=$(.github/actions/run-typescript-e2e/papi-descriptor-key.sh subtensor "$RUNNER_TEMP/runtime-2s.wasm")
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Check 2 s PAPI descriptor cache
+        id: papi-cache-2s
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.papi-key-2s.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ts-tests/.papi
+            ts-tests/node_modules/@polkadot-api/descriptors
+          key: ${{ steps.papi-key-2s.outputs.key }}
+          lookup-only: true
+
+      - name: Generate 2 s PAPI descriptors
+        id: papi-gen-2s
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.papi-cache-2s.outcome == 'success' && steps.papi-cache-2s.outputs.cache-hit != 'true'
+        continue-on-error: true
+        working-directory: ts-tests
+        run: |
+          set -euo pipefail
+          pnpm exec polkadot-api
+          test -s .papi/metadata/subtensor.scale
+          test -s .papi/descriptors/dist/index.mjs
+          test -e node_modules/@polkadot-api/descriptors
+
+      - name: Save 2 s PAPI descriptors
+        id: papi-save-2s
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.papi-gen-2s.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ts-tests/.papi
+            ts-tests/node_modules/@polkadot-api/descriptors
+          key: ${{ steps.papi-key-2s.outputs.key }}
+
+      - name: Warn if 2 s cache warm-up failed
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          (steps.build-2s-wasm.outcome == 'failure' || steps.deps-2s.outcome == 'failure' ||
+           steps.papi-key-2s.outcome == 'failure' || steps.papi-cache-2s.outcome == 'failure' ||
+           steps.papi-gen-2s.outcome == 'failure' || steps.papi-save-2s.outcome == 'failure')
+        run: |
+          echo "::warning title=PR Shield 2 s cache warm-up::Warm-up failed; main release is unaffected and pull requests will regenerate descriptors on a cache miss."
+
   # The production runtime with 2 s blocks, only for the Shield jobs of pull
   # requests; it never leaves this workflow. The plain variant is needed only
   # when the plain Shield job runs.
   build-release-2s:
-    name: Build runtime (${{ matrix.variant }})
+    # GitHub adds the variant: "Build runtime (release-2s)". Jobs wait on that name.
+    name: Build runtime
     needs: [changes]
     if: needs.changes.outputs.shield_count != '0' && needs.changes.outputs.shield_suffix == '-2s'
     runs-on: ci-heavy
@@ -1050,7 +1182,7 @@ jobs:
           retention-days: 3
 
   run-fast-metadata-hash-tests:
-    name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
+    name: bittensor-ts-e2e metadata-hash, fast node
     needs: [changes]
     if: needs.changes.outputs.fast_state_count != '0' && github.event_name != 'pull_request'
     runs-on: ci-light
@@ -1074,11 +1206,11 @@ jobs:
           github-token: ${{ github.token }}
 
   run-release-metadata-hash-tests:
-    name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
+    name: bittensor-ts-e2e metadata-hash
     needs: [changes]
     if: needs.changes.outputs.release_state_count != '0'
     # See run-release-e2e-tests: the dev suite needs more than one CPU.
-    runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
+    runs-on: ${{ (matrix.test == 'dev' || startsWith(matrix.test, 'dev_')) && 'ci-standard' || 'ci-light' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -1099,7 +1231,7 @@ jobs:
           github-token: ${{ github.token }}
 
   run-shield-metadata-hash-tests:
-    name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
+    name: bittensor-ts-e2e metadata-hash, Shield
     needs: [changes]
     if: needs.changes.outputs.shield_count != '0'
     runs-on: ci-standard
