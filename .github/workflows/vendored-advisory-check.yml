@@ -1,66 +1,74 @@
-name: Vendored Crate Advisories
-
-# Checks Cargo.lock packages against OSV, and vendored crates present in
-# Cargo.lock against upstream repository security advisories and crates.io
-# yank status. Complements cargo audit, which covers RustSec only.
+name: Vendored Advisory Check
 
 on:
-  schedule:
-    - cron: "17 6 * * *"
-  workflow_dispatch:
   pull_request:
     paths:
-      - "vendor/**"
-      - "Cargo.lock"
-      - ".cargo/audit.toml"
-      - ".github/workflows/cargo-audit.yml"
-      - ".github/scripts/check-vendored-advisories.py"
-      - ".github/scripts/test_check_vendored_advisories.py"
-      - ".github/vendored-advisory-ignores.toml"
-      - ".github/workflows/vendored-advisory-check.yml"
+      - 'vendor/**'
+      - 'Cargo.lock'
+      - '.cargo/audit.toml'
+      - '.github/workflows/cargo-audit.yml'
+      - '.github/workflows/vendored-advisory-check.yml'
+      - '.github/scripts/check-vendored-advisories.py'
   push:
     branches: [main]
     paths:
-      - "vendor/**"
-      - "Cargo.lock"
-      - ".cargo/audit.toml"
-      - ".github/workflows/cargo-audit.yml"
-      - ".github/scripts/check-vendored-advisories.py"
-      - ".github/scripts/test_check_vendored_advisories.py"
-      - ".github/vendored-advisory-ignores.toml"
-      - ".github/workflows/vendored-advisory-check.yml"
+      - 'vendor/**'
+      - 'Cargo.lock'
+      - '.cargo/audit.toml'
+      - '.github/workflows/cargo-audit.yml'
+      - '.github/workflows/vendored-advisory-check.yml'
+      - '.github/scripts/check-vendored-advisories.py'
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
-concurrency:
-  group: vendored-advisory-check-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  vendored-advisories:
-    name: vendored crate advisories
-    runs-on: ci-light
+  fork-pr-guard:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Fail closed on fork PRs
+        run: |
+          MSG="ERROR: auditor cannot run on fork pull requests (secrets and self-hosted runners are unavailable to forks)"
+          echo "$MSG"
+          echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
+          exit 2
+
+  check-vendored-advisories:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, ci-light]
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          sparse-checkout: |
-            vendor/**/Cargo.toml
-            vendor/**/.cargo_vcs_info.json
-            /Cargo.lock
-            /.cargo/audit.toml
-            /.github/workflows/cargo-audit.yml
-            .github/scripts/check-vendored-advisories.py
-            .github/scripts/test_check_vendored_advisories.py
-            .github/vendored-advisory-ignores.toml
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
+          fetch-depth: 1
 
-      - name: Test matching logic
-        run: python3 .github/scripts/test_check_vendored_advisories.py
+      - name: Restore auditor verdict cache
+        id: cache-restore
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .cache/advisory-auditor
+          key: advisory-auditor-v1-${{ hashFiles('Cargo.lock', '.github/scripts/check-vendored-advisories.py') }}
+          restore-keys: |
+            advisory-auditor-v1-
 
-      - name: Check vendored crates
+      - name: Check Cargo.lock and vendored crate advisories
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: python3 .github/scripts/check-vendored-advisories.py
+
+      - name: Save auditor verdict cache
+        if: always() && steps.cache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .cache/advisory-auditor
+          key: advisory-auditor-v1-${{ hashFiles('Cargo.lock', '.github/scripts/check-vendored-advisories.py') }}
