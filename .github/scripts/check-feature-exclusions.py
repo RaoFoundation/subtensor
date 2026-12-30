@@ -53,7 +53,7 @@ def violations(tree: str) -> list[str]:
             feature.startswith(("wasi", "component-model", "runtime"))
             for feature in re.split(r"[,\s]+", features)
         ):
-            failures.add("wasmtime wasi or host-runtime feature is enabled")
+            failures.add("wasmtime wasi, component-model, or host-runtime feature is enabled")
         if name in {"wasmtime-wasi", "wasmtime-wasi-http", "wasi-common"}:
             failures.add("wasi crate entered the build graph")
         if name in {"libp2p-quic", "quinn", "quinn-proto", "quinn-udp"}:
@@ -77,7 +77,7 @@ def violations(tree: str) -> list[str]:
 
 
 def main() -> None:
-    tree = subprocess.run(
+    proc = subprocess.run(
         [
             "cargo",
             "tree",
@@ -91,10 +91,12 @@ def main() -> None:
             "--format",
             "{p} {f}",
         ],
-        check=True,
         capture_output=True,
         text=True,
-    ).stdout
+    )
+    if proc.returncode != 0:
+        raise SystemExit(proc.stderr.strip() or f"cargo tree failed with exit {proc.returncode}")
+    tree = proc.stdout
     if not tree.strip():
         raise SystemExit("Cargo returned an empty dependency graph")
     failures = violations(tree)

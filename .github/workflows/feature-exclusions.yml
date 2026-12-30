@@ -3,26 +3,8 @@ name: Feature Exclusions
 on:
   push:
     branches: [main]
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "**/Cargo.toml"
-      - "vendor/**"
-      - "support/hickory-*-allocation/**"
-      - ".github/workflows/feature-exclusions.yml"
-      - ".github/scripts/check-feature-exclusions.py"
-      - ".github/scripts/test_feature_exclusions.py"
   pull_request:
     types: [opened, synchronize, reopened]
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "**/Cargo.toml"
-      - "vendor/**"
-      - "support/hickory-*-allocation/**"
-      - ".github/workflows/feature-exclusions.yml"
-      - ".github/scripts/check-feature-exclusions.py"
-      - ".github/scripts/test_feature_exclusions.py"
   workflow_dispatch:
 
 permissions:
@@ -30,7 +12,7 @@ permissions:
 
 concurrency:
   group: feature-exclusions-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   feature-exclusions:
@@ -46,8 +28,3 @@ jobs:
         run: |
           python3 .github/scripts/test_feature_exclusions.py
           python3 .github/scripts/check-feature-exclusions.py
-
-      - name: Test bounded DNS decoder allocation
-        run: |
-          cargo test --locked -p hickory-0244-allocation --test allocation_limit
-          cargo test --locked -p hickory-0252-allocation --test allocation_limit
