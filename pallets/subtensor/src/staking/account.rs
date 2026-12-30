@@ -8,7 +8,7 @@ impl<T: Config> Pallet<T> {
         coldkey: &T::AccountId,
         hotkey: &T::AccountId,
     ) -> DispatchResult {
-        // Ensure the hotkey is not already associated with a coldkey
+        // Ensure the hotkey is not already associated with a coldkey or reserved for a swap
         Self::create_account_if_non_existent(coldkey, hotkey)?;
 
         Ok(())

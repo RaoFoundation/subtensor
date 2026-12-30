@@ -23,10 +23,12 @@ The crate is excluded from the workspace, so run from its own directory:
 
 ```bash
 cd eco-tests
+cp ../Cargo.lock Cargo.lock
 SKIP_WASM_BUILD=1 cargo test
 ```
 
-CI runs this on every PR (`eco-tests.yml`).
+The copied lockfile (ignored by Git) gives the tests the dependency versions of
+the workspace. CI runs this on every PR (`eco-tests.yml`).
 
 ## When one fails on your PR
 

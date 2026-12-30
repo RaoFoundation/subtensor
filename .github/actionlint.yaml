@@ -1,6 +1,7 @@
 self-hosted-runner:
   # Self-hosted runner classes plus the dedicated benchmarking box.
   labels:
+    - ci-benchmark
     - ci-docker-heavy
     - ci-docker-standard
     - ci-heavy

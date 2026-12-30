@@ -227,7 +227,9 @@ runs:
           # The node may carry another runtime, so prove that its chain spec, which
           # the environment has just written, holds the runtime under test.
           local spec=specs/chain-spec.json
-          [[ "$1" != dev ]] || spec=specs/dev-chain-spec.json
+          case "$1" in
+            dev|dev_*) spec=specs/dev-chain-spec.json ;;
+          esac
           node scripts/extract-runtime-wasm.mjs "$spec" "$RUNNER_TEMP/tested-runtime.wasm"
           cmp "$RUNNER_TEMP/tested-runtime.wasm" "$SUBTENSOR_LOCALNET_RUNTIME_WASM"
         }

@@ -199,6 +199,9 @@ pub trait WeightInfo {
     fn sudo_set_flow_price_liquidity_k() -> Weight {
         Self::sudo_set_flow_decay_rate()
     }
+    fn sudo_set_max_subnet_emission_share() -> Weight {
+        Self::sudo_set_flow_decay_rate()
+    }
     fn sudo_set_price_gate_enabled() -> Weight {
         Self::sudo_set_flow_decay_rate()
     }

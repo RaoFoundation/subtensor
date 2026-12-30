@@ -1,0 +1,15 @@
+# Start the longest-running tests first so lexicographic binary order does not
+# delay `pallet-subtensor`, `pallet-lending`, and `pallet-pq-keys` behind fast
+# crates and leave idle cores at the tail of `cargo test`.
+
+[[profile.default.overrides]]
+filter = '(package(=pallet-subtensor) & test(/^benchmarks::pallet_benchmarks::bench_block_step/)) | (package(=pallet-lending) & test(/^tests::(long_cover|long_interest|schedule|ranking)::/)) | (package(=pallet-pq-keys) & test(/^benchmarking::benchmarks::bench_slh_dsa/)) | (package(=node-subtensor) & binary(=chain_spec))'
+priority = 100
+
+[[profile.default.overrides]]
+filter = '(package(=pallet-subtensor) & test(/^(benchmarks::|tests::(deferred_claim_linear|null_epoch_equivalence|epoch)::)/)) | (package(=pallet-lending) & test(/^tests::(fuzz|params|expiry|long_attacks|long_default)::/)) | (package(=pallet-pq-keys) & test(/^benchmarking::/)) | (package(=pallet-admin-utils) & test(/pq_rotation/))'
+priority = 80
+
+[[profile.default.overrides]]
+filter = 'package(=pallet-lending) | package(=pallet-subtensor) | package(=pallet-pq-keys) | (package(=node-subtensor-runtime) & binary(=integration)) | package(=bittensor-core) | package(=node-subtensor)'
+priority = 50

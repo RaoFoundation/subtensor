@@ -131,12 +131,13 @@ where
 						)
 						.await;
 						let sinks = &mut pubsub_notification_sinks.lock();
-						for sink in sinks.iter() {
-							let _ = sink.unbounded_send(EthereumBlockNotification {
+						sinks.retain(|sink| {
+							sink.unbounded_send(EthereumBlockNotification {
 								is_new_best: true,
 								hash: block_hash,
-							});
-						}
+							})
+							.is_ok()
+						});
 					}
 					WorkerCommand::Canonicalize {
 						common,

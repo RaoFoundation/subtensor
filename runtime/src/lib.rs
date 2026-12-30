@@ -347,7 +347,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 603,
+    spec_version: 605,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -1174,6 +1174,31 @@ impl ProxyInterface<AccountId> for Proxier {
             .0
             .is_empty()
     }
+
+    fn any_proxy_is_immediate(delegator: &AccountId, delegate: &AccountId) -> Option<bool> {
+        use frame_support::traits::Contains;
+        if !crate::hashed_auth::HashedProxyPolicy::contains(&(delegator.clone(), delegate.clone()))
+        {
+            return None;
+        }
+        let proxies = pallet_proxy::Proxies::<Runtime>::get(delegator).0;
+        let mut has_delayed_self = false;
+        let mut has_other_any = false;
+        for p in &proxies {
+            if p.proxy_type != ProxyType::Any {
+                continue;
+            }
+            if p.delegate == *delegate {
+                if p.delay == 0 {
+                    return Some(true);
+                }
+                has_delayed_self = true;
+            } else {
+                has_other_any = true;
+            }
+        }
+        (has_delayed_self && !has_other_any).then_some(false)
+    }
 }
 
 pub struct CommitmentsI;
@@ -1818,6 +1843,7 @@ impl<F: FindAuthor<u32>> FindAuthor<H160> for FindAuthorTruncated<F> {
 }
 
 const BLOCK_GAS_LIMIT: u64 = 75_000_000;
+const MAX_RPC_EVM_GAS_LIMIT: u64 = BLOCK_GAS_LIMIT.saturating_mul(10);
 pub const NORMAL_DISPATCH_BASE_PRIORITY: TransactionPriority = 1;
 pub const OPERATIONAL_DISPATCH_PRIORITY: TransactionPriority = 10_000_000_000;
 // const EVM_TRANSACTION_BASE_PRIORITY: TransactionPriority = NORMAL_DISPATCH_BASE_PRIORITY;
@@ -3006,11 +3032,7 @@ impl_runtime_apis! {
                     }
 
 
-                    let gas_limit = if gas_limit > U256::from(u64::MAX) {
-                        u64::MAX
-                    } else {
-                        gas_limit.low_u64()
-                    };
+                    let gas_limit = gas_limit.min(U256::from(MAX_RPC_EVM_GAS_LIMIT)).low_u64();
             let without_base_extrinsic_weight = true;
 
             let (weight_limit, proof_size_base_cost) =
@@ -3091,11 +3113,7 @@ impl_runtime_apis! {
             }
 
 
-            let gas_limit = if gas_limit > U256::from(u64::MAX) {
-                u64::MAX
-            } else {
-                gas_limit.low_u64()
-            };
+            let gas_limit = gas_limit.min(U256::from(MAX_RPC_EVM_GAS_LIMIT)).low_u64();
             let without_base_extrinsic_weight = true;
 
             let (weight_limit, proof_size_base_cost) =
@@ -3213,7 +3231,8 @@ impl_runtime_apis! {
             storage_deposit_limit: Option<Balance>,
             input_data: Vec<u8>,
         ) -> pallet_contracts::ContractExecResult<Balance, EventRecord> {
-            let gas_limit = gas_limit.unwrap_or(BlockWeights::get().max_block);
+            let max_gas = BlockWeights::get().max_block;
+            let gas_limit = gas_limit.map_or(max_gas, |g| g.min(max_gas));
             Contracts::bare_call(
                 origin,
                 dest,
@@ -3237,7 +3256,8 @@ impl_runtime_apis! {
             salt: Vec<u8>,
         ) -> pallet_contracts::ContractInstantiateResult<AccountId, Balance, EventRecord>
         {
-            let gas_limit = gas_limit.unwrap_or(BlockWeights::get().max_block);
+            let max_gas = BlockWeights::get().max_block;
+            let gas_limit = gas_limit.map_or(max_gas, |g| g.min(max_gas));
             Contracts::bare_instantiate(
                 origin,
                 value,

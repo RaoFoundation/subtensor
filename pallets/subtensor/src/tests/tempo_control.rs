@@ -295,3 +295,38 @@ fn get_next_epoch_start_block_reflects_set_tempo_cycle_reset() {
         );
     });
 }
+
+#[test]
+fn do_set_tempo_rejects_lowering_into_freeze_window() {
+    new_test_ext(1).execute_with(|| {
+        let owner = U256::from(1);
+        let netuid = setup_subnet(owner);
+        AdminFreezeWindow::<Test>::put(10);
+
+        // Lowering tempo so `tempo + 1 - BlocksSinceLastStep < AdminFreezeWindow` is blocked (373 -> 9 < 10),
+        // while the exact boundary (374 -> 10 >= 10) succeeds.
+        Tempo::<Test>::insert(netuid, 720);
+        crate::BlocksSinceLastStep::<Test>::insert(netuid, 365);
+        crate::LastEpochBlock::<Test>::insert(netuid, 1);
+        assert_noop!(
+            crate::Pallet::<Test>::do_set_tempo(
+                <<Test as Config>::RuntimeOrigin>::signed(owner),
+                netuid,
+                373,
+            ),
+            crate::Error::<Test>::AdminActionProhibitedDuringWeightsWindow
+        );
+        assert_ok!(crate::Pallet::<Test>::do_set_tempo(
+            <<Test as Config>::RuntimeOrigin>::signed(owner),
+            netuid,
+            374,
+        ));
+
+        // blocks_until_next_auto_epoch respects BlocksSinceLastStep even when LastEpochBlock lags.
+        crate::BlocksSinceLastStep::<Test>::insert(netuid, 717);
+        assert_eq!(
+            crate::Pallet::<Test>::blocks_until_next_auto_epoch(netuid, 720, 1),
+            4
+        );
+    });
+}

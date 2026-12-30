@@ -51,7 +51,8 @@ type ExtrinsicOf<Block> = <Block as BlockT>::Extrinsic;
 type CheckedOf<T, Context> = <T as Checkable<Context>>::Checked;
 type ApplyableCallOf<T> = <T as Applyable>::Call;
 
-const MAX_EXTRINSIC_DEPTH: u32 = 8;
+/// Maximum call nesting depth allowed for shielded and unshielded transactions.
+pub const MAX_EXTRINSIC_DEPTH: u32 = 8;
 
 /// Weight for `store_encrypted`, intentionally set higher than the benchmark
 /// to discourage abuse of the encrypted extrinsic queue.
@@ -732,11 +733,14 @@ impl<T: Config> Pallet<T> {
             return None;
         }
 
-        <ExtrinsicOf<Block> as codec::DecodeAll>::decode_all(&mut &plaintext[..])
-            .inspect_err(|e| {
-                log::debug!(target: LOG_TARGET, "Failed to decode shielded transaction: {:?}", e)
-            })
-            .ok()
+        <ExtrinsicOf<Block> as codec::DecodeLimit>::decode_all_with_depth_limit(
+            MAX_EXTRINSIC_DEPTH,
+            &mut &plaintext[..],
+        )
+        .inspect_err(
+            |e| log::debug!(target: LOG_TARGET, "Failed to decode shielded transaction: {:?}", e),
+        )
+        .ok()
     }
 }
 

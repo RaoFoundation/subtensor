@@ -19,7 +19,10 @@ concurrency:
 on:
   pull_request:
     branches: ["*"]
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    # Labels do not trigger runs so unrelated label edits never cancel in-flight
+    # E2E suites. skip-bittensor-e2e-tests is read live from the PR API, so
+    # re-running after labeling picks it up.
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
 
@@ -33,6 +36,8 @@ on:
 env:
   # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
   CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
+  # As in bittensor-ts-e2e.yml.
+  WASM_BUILD_FAST_COMPRESSION: ${{ github.event_name == 'pull_request' && '1' || '0' }}
   VERBOSE: ${{ github.event.inputs.verbose }}
   # The Rust SDK e2e harness reads LOCALNET_IMAGE from the environment. Test
   # jobs retag the CI image to this compatibility name locally; it is
@@ -102,7 +107,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EXPECTED_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
           BASE_NODE_SHA: ${{ github.event.pull_request.base.sha }}
-          SKIP_BY_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'skip-bittensor-e2e-tests') }}
+          EVENT_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
@@ -134,7 +139,23 @@ jobs:
             needed=$(.trusted-rust-sdk-e2e/.github/scripts/release-tests-on-main.sh needed "$BEFORE" "$GITHUB_SHA") || needed=true
           fi
 
-          if [[ "$needed" == false || ( "$GITHUB_EVENT_NAME" == pull_request && "$SKIP_BY_LABEL" == true ) ]]; then
+          skip_by_label=false
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            labels='[]'
+            if live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.labels[].name]' 2>/dev/null) &&
+               jq -e 'type == "array" and all(.[]; type == "string")' <<<"$live" >/dev/null; then
+              labels=$live
+            elif [[ "$EVENT_LABELS_JSON" != null ]] &&
+                 jq -e 'type == "array" and all(.[]; type == "string")' <<<"$EVENT_LABELS_JSON" >/dev/null; then
+              echo "::warning::Live PR label lookup failed; falling back to event payload labels."
+              labels=$EVENT_LABELS_JSON
+            fi
+            if jq -e 'index("skip-bittensor-e2e-tests") != null' <<<"$labels" >/dev/null; then
+              skip_by_label=true
+            fi
+          fi
+
+          if [[ "$needed" == false || ( "$GITHUB_EVENT_NAME" == pull_request && "$skip_by_label" == true ) ]]; then
             echo 'e2e=false' >> "$GITHUB_OUTPUT"
             echo 'build_image=false' >> "$GITHUB_OUTPUT"
             exit 0
@@ -221,7 +242,7 @@ jobs:
           fi
           grep '^test_count=' "$plan" >> "$GITHUB_OUTPUT"
           # Only the names go into the matrix, because GitHub shows its values in
-          # the job name: {"1/28": {shard, tests, runner}, ...}
+          # the job name: {"1/16": {shard, tests, runner}, ...}
           shards=$(sed -n 's/^test_matrix=//p' "$plan" | jq -ce '
             .include | length as $count
             | map({key: "\(.shard)/\($count)", value: .}) | from_entries')
@@ -559,7 +580,7 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.shard_names) }}
 
     timeout-minutes: 60
-    # GitHub adds the matrix value: "rust-e2e shard (1/28)". A name with an
+    # GitHub adds the matrix value: "rust-e2e shard (1/16)". A name with an
     # expression would show as raw text when the job is skipped.
     name: rust-e2e shard
     env:

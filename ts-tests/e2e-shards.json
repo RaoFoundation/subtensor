@@ -15,8 +15,13 @@
                     "name": "zombienet_evm_c",
                     "files": [
                         "suites/zombienet_evm/05-direct-call-precompile.test.ts",
+                        "suites/zombienet_evm/04-edge-cases.test.ts"
+                    ]
+                },
+                {
+                    "name": "zombienet_evm_d",
+                    "files": [
                         "suites/zombienet_evm/00-evm-substrate-transfer.test.ts",
-                        "suites/zombienet_evm/04-edge-cases.test.ts",
                         "suites/zombienet_evm/02-precompile-gas.test.ts"
                     ]
                 }
@@ -30,11 +35,7 @@
                 },
                 {
                     "name": "zombienet_staking_b",
-                    "files": [
-                        "suites/zombienet_staking/02.03-claim-root.test.ts",
-                        "suites/zombienet_staking/03.01-move-stake-limit.test.ts",
-                        "suites/zombienet_staking/06-remove-stake-limit.test.ts"
-                    ]
+                    "files": ["suites/zombienet_staking/02.03-claim-root.test.ts"]
                 },
                 {
                     "name": "zombienet_staking_c",
@@ -52,9 +53,54 @@
                         "suites/zombienet_staking/01-add-stake-limit.test.ts",
                         "suites/zombienet_staking/02.02-claim-root.test.ts",
                         "suites/zombienet_staking/04-remove-stake.test.ts",
+                        "suites/zombienet_staking/06-remove-stake-limit.test.ts"
+                    ]
+                },
+                {
+                    "name": "zombienet_staking_e",
+                    "files": [
                         "suites/zombienet_staking/05-remove-stake-full-limit.test.ts",
                         "suites/zombienet_staking/10-unstake-all.test.ts",
-                        "suites/zombienet_staking/11-unstake-all-alpha.test.ts"
+                        "suites/zombienet_staking/11-unstake-all-alpha.test.ts",
+                        "suites/zombienet_staking/03.01-move-stake-limit.test.ts"
+                    ]
+                }
+            ]
+        },
+        "dev": {
+            "shards": [
+                {
+                    "name": "dev_a",
+                    "files": [
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-readable.ts",
+                        "suites/dev/subtensor/limit-orders/test-mevshield-execute-orders.ts",
+                        "suites/dev/subtensor/limit-orders/test-ledger-raw-sign-vector.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-stop-loss.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-take-profit.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-partial-fill.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-partial-fill.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-ed25519-wrapped.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-mixed-sell-dominant.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-limit-buy.ts",
+                        "suites/dev/subtensor/limit-orders/test-pallet-status.ts",
+                        "suites/dev/subtensor/staking/test-add-staking.ts"
+                    ]
+                },
+                {
+                    "name": "dev_b",
+                    "files": [
+                        "suites/dev/subtensor/staking/test-transfer-stake-rate-limit.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-skip-conditions.ts",
+                        "suites/dev/subtensor/limit-orders/test-readable-message-format.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-all-sells.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-mixed-buy-dominant.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-fees.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-fees.ts",
+                        "suites/dev/subtensor/limit-orders/test-cancel-order.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-hardfail.ts",
+                        "suites/dev/sdk/test-bittensor-ts.ts",
+                        "suites/dev/subtensor/limit-orders/test-batched-all-buys.ts",
+                        "suites/dev/subtensor/limit-orders/test-execute-orders-sell-fees.ts"
                     ]
                 }
             ]

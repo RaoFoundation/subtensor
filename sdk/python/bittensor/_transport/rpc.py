@@ -131,7 +131,13 @@ ConnectFactory = Callable[[str], Awaitable[WsConnection]]
 async def _default_connect(url: str) -> WsConnection:
     try:
         return await asyncio.wait_for(
-            ws_connect(url, max_size=2**32, write_limit=2**16),
+            ws_connect(
+                url,
+                max_size=2**32,
+                write_limit=2**20,
+                ping_interval=20,
+                ping_timeout=60,
+            ),
             timeout=_HANDSHAKE_TIMEOUT,
         )
     except InvalidStatus as error:

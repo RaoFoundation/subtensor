@@ -290,6 +290,12 @@ pub mod pallet {
     pub type MlDsaAccounts<T: Config> =
         StorageMap<_, Blake2_128Concat, AccountId32, MlDsaAccountRecord>;
 
+    /// Sponsor that registered a direct hashed or ML-DSA account while unused (`generation == 0`).
+    /// Removed on the account's first signed transaction.
+    #[pallet::storage]
+    pub type RegistrationSponsor<T: Config> =
+        StorageMap<_, Blake2_128Concat, AccountId32, AccountId32>;
+
     /// Immutable protection, including after a pure proxy is killed.
     #[pallet::storage]
     #[pallet::getter(fn derived_authorities)]
@@ -420,7 +426,7 @@ pub mod pallet {
             RegistrationDescriptor::Classical(_) => T::WeightInfo::register(),
             RegistrationDescriptor::MlDsa65(_) => T::WeightInfo::register_mldsa65(),
             RegistrationDescriptor::Falcon(_) => T::WeightInfo::register_falcon(),
-        }).saturating_add(T::DbWeight::get().reads(1)))]
+        }).saturating_add(T::DbWeight::get().reads_writes(1, 1)))]
         #[transactional]
         pub fn register(
             origin: OriginFor<T>,
@@ -585,6 +591,7 @@ pub mod pallet {
                     commitment: descriptor.initial_commitment,
                 },
             );
+            RegistrationSponsor::<T>::insert(&account, sponsor);
             EvmAliases::<T>::insert(alias, &account);
             Self::deposit_event(Event::Registered {
                 account,
@@ -865,6 +872,9 @@ pub mod pallet {
                 record.commitment = validated.next_commitment;
                 Ok(())
             })?;
+            if validated.generation == 0 {
+                RegistrationSponsor::<T>::remove(&validated.account);
+            }
             Ok(())
         }
     }

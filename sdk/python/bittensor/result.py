@@ -376,12 +376,14 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "balance or an open deposit"
     ),
     "ColdkeySwapDestinationReserved": (
-        "the account is reserved as the destination of a pending coldkey swap, so it cannot be "
-        "registered as a hotkey or named by another swap until that swap is executed or cleared "
-        "or the reservation expires; wait, have that account free it with "
-        "`btcli tx release-own-coldkey-swap-destination-reservation`, or choose another "
-        "account; a gamma transfer that would open a deposit for a reserved receiver fails the "
-        "same way: send to its balance or an open deposit"
+        "the account is reserved as the destination of a pending coldkey swap or has granted "
+        "coldkey-swap consent, so it cannot be registered as a hotkey or named by another swap "
+        "until the swap finishes, consent is revoked with `allow_coldkey_swap_from(None)`, "
+        "the announcement is cleared/released with "
+        "`btcli tx release-own-coldkey-swap-destination-reservation`, or the reservation "
+        "expires; choose another account or clear the reservation/consent first; a gamma "
+        "transfer that would open a deposit for a reserved receiver fails the same way: send to "
+        "its balance or an open deposit"
     ),
     "ColdkeySwapTooEarly": (
         "the announcement delay has not elapsed yet; check remaining blocks with "

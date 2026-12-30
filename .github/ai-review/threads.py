@@ -9,6 +9,7 @@ review: a finding is open, fixed or decided because its thread says so.
   fixed     This review closed the thread: the problem was gone, never was one, or has a
             newer thread. If it comes back, it gets a new thread.
   closed_by Somebody with write access who closed the thread: that is a decision.
+  answered  Somebody has written in the thread since this review last did.
   open      Neither fixed nor decided. A thread that somebody without write access
             closed is still open, until a newer thread for the finding replaces it.
 
@@ -105,6 +106,7 @@ def read_threads(repo: str, pr: int) -> list[dict]:
                 "resolved": t["isResolved"],
                 "closed_by": person_with_write_access(t["resolvedBy"]) if t["isResolved"] else None,
                 "fixed": t["isResolved"] and (t["resolvedBy"] or {}).get("login") in (BOT, f"{BOT}[bot]"),
+                "answered": not by_us(comments[-1]),
                 "comments": [{"author": (c["author"] or {}).get("login"), "createdAt": c["createdAt"],
                               "write_access": bool(person_with_write_access(c["author"])),
                               "body": c["body"]} for c in comments],
@@ -117,12 +119,16 @@ def read_threads(repo: str, pr: int) -> list[dict]:
     return threads
 
 
+def reply(repo: str, pr: int, t: dict, message: str) -> None:
+    gh("-X", "POST", f"repos/{repo}/pulls/{pr}/comments/{t['number']}/replies", body={"body": message})
+
+
 def close_thread(repo: str, pr: int, t: dict, message: str) -> bool:
     """Answer in the thread, then close it."""
     # A thread that somebody else closed only becomes ours if it is opened first.
     steps = ["unresolveReviewThread"] * t["resolved"] + ["resolveReviewThread"]
     try:
-        gh("-X", "POST", f"repos/{repo}/pulls/{pr}/comments/{t['number']}/replies", body={"body": message})
+        reply(repo, pr, t, message)
         for step in steps:
             gh("graphql", "-F", f"id={t['id']}", "-f",
                f"query=mutation($id: ID!) {{ {step}(input: {{threadId: $id}}) {{ thread {{ id }} }} }}")

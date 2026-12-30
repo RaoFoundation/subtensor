@@ -1124,7 +1124,10 @@ fn compact_wasm(
 }
 
 fn try_compress_blob(compact_blob_path: &Path, out_name: &str) -> Option<WasmBinary> {
-	use sp_maybe_compressed_blob::CODE_BLOB_BOMB_LIMIT;
+	use sp_maybe_compressed_blob::{compress, compress_strongly, CODE_BLOB_BOMB_LIMIT};
+
+	let fast = env::var(crate::WASM_BUILD_FAST_COMPRESSION).is_ok_and(|value| value == "1");
+	let compress = if fast { compress } else { compress_strongly };
 
 	let project = compact_blob_path.parent().expect("blob path should have a parent directory");
 	let compact_compressed_blob_path =
@@ -1132,9 +1135,7 @@ fn try_compress_blob(compact_blob_path: &Path, out_name: &str) -> Option<WasmBin
 
 	let start = std::time::Instant::now();
 	let data = fs::read(compact_blob_path).expect("Failed to read WASM binary");
-	if let Some(compressed) =
-		sp_maybe_compressed_blob::compress_strongly(&data, CODE_BLOB_BOMB_LIMIT)
-	{
+	if let Some(compressed) = compress(&data, CODE_BLOB_BOMB_LIMIT) {
 		fs::write(&compact_compressed_blob_path, &compressed[..])
 			.expect("Failed to write WASM binary");
 

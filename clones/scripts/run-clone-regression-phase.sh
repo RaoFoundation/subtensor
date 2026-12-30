@@ -20,19 +20,38 @@ run_sdk_drift=${RUN_SDK_DRIFT:-false}
   exit 2
 }
 
+clone_already_started=${CLONE_ALREADY_STARTED:-0}
+[[ "$clone_already_started" == 0 || "$clone_already_started" == 1 ]] || {
+  echo "CLONE_ALREADY_STARTED must be 0 or 1" >&2
+  exit 2
+}
+
+fetch_bittensor_core_wheel=${FETCH_BITTENSOR_CORE_WHEEL:-false}
+[[ "$fetch_bittensor_core_wheel" == true || "$fetch_bittensor_core_wheel" == false ]] || {
+  echo "FETCH_BITTENSOR_CORE_WHEEL must be true or false" >&2
+  exit 2
+}
+
 sdk_sync_pid=""
 sdk_sync_log=""
 
 cleanup() {
   local status=$?
   [[ -z "$sdk_sync_pid" ]] || kill "$sdk_sync_pid" 2>/dev/null || true
+  [[ -z "$sdk_sync_log" ]] || rm -f "$sdk_sync_log"
   "$SCRIPT_DIR/stop-local-clone.sh" || true
   exit "$status"
 }
 trap cleanup EXIT
 
 start_clone() {
-  "$SCRIPT_DIR/start-local-clone-and-wait.sh" accelerated
+  if [[ "$clone_already_started" == 1 ]]; then
+    # Consumed once so a second start after checkpoint restore still boots fresh.
+    clone_already_started=0
+    "$SCRIPT_DIR/start-local-clone-and-wait.sh" verify
+  else
+    "$SCRIPT_DIR/start-local-clone-and-wait.sh" accelerated
+  fi
 }
 
 upgrade_runtime() {
@@ -67,20 +86,24 @@ run_pristine() {
 # against the upgraded chain.
 start_sdk_sync() {
   [[ "$run_sdk_drift" == true ]] || return 0
-  if ! command -v uv >/dev/null 2>&1; then
-    "$REPO_ROOT/.github/scripts/install-tool.sh" uv
-    export PATH="$HOME/.local/bin:$PATH"
-  fi
   sdk_sync_log=$(mktemp)
-  if [[ -n "${BITTENSOR_CORE_WHEEL_DIR:-}" ]]; then
-    "$REPO_ROOT/.github/scripts/sync-sdk-with-core-wheel.sh" "$BITTENSOR_CORE_WHEEL_DIR" \
-      >"$sdk_sync_log" 2>&1 &
-  else
-    (
+  (
+    set -euo pipefail
+    if ! command -v uv >/dev/null 2>&1; then
+      "$REPO_ROOT/.github/scripts/install-tool.sh" uv
+      export PATH="$PATH:$HOME/.local/bin"
+    fi
+    if [[ -n "${BITTENSOR_CORE_WHEEL_DIR:-}" ]]; then
+      if [[ "$fetch_bittensor_core_wheel" == true ]]; then
+        "$REPO_ROOT/.github/scripts/fetch-run-artifact.sh" bittensor-core-wheel \
+          "bittensor-core wheel / build bittensor-core wheel" "$BITTENSOR_CORE_WHEEL_DIR"
+      fi
+      "$REPO_ROOT/.github/scripts/sync-sdk-with-core-wheel.sh" "$BITTENSOR_CORE_WHEEL_DIR"
+    else
       cd "$REPO_ROOT/sdk/python"
       uv sync --locked --all-extras --dev
-    ) >"$sdk_sync_log" 2>&1 &
-  fi
+    fi
+  ) >"$sdk_sync_log" 2>&1 &
   sdk_sync_pid=$!
 }
 
@@ -91,13 +114,14 @@ run_sdk_metadata_drift() {
   sdk_sync_pid=""
   cat "$sdk_sync_log"
   rm -f "$sdk_sync_log"
+  sdk_sync_log=""
   if [[ "$sync_status" -ne 0 ]]; then
     echo "SDK environment sync failed (exit $sync_status)" >&2
     return "$sync_status"
   fi
   (
     cd "$REPO_ROOT/sdk/python"
-    uv run --no-sync python -m codegen.check --drift "${WS_ENDPOINT:-ws://127.0.0.1:9944}"
+    PATH="$PATH:$HOME/.local/bin" uv run --no-sync python -m codegen.check --drift "${WS_ENDPOINT:-ws://127.0.0.1:9944}"
   )
 }
 

@@ -4902,3 +4902,36 @@ fn free_channel_and_legacy_commitments_still_enforce_max_space() {
         );
     });
 }
+
+#[test]
+fn swap_neuron_purges_legacy_commitment_and_timelocked_index() {
+    new_test_ext().execute_with(|| {
+        let netuid = NetUid::from(1);
+        let old_hotkey = 777;
+        let new_hotkey = 778;
+        TestCommitDeposit::set(100, 0);
+        Balances::make_free_balance_be(&old_hotkey, 10_000.into());
+
+        let info = Box::new(CommitmentInfo {
+            fields: BoundedVec::try_from(vec![Data::TimelockEncrypted {
+                encrypted: produce_ciphertext(b"legacy-swap", 5000),
+                reveal_round: 5000,
+            }])
+            .expect("one field fits"),
+        });
+        assert_ok!(Pallet::<Test>::set_commitment(
+            RuntimeOrigin::signed(old_hotkey),
+            netuid,
+            info,
+        ));
+        assert!(CommitmentOf::<Test>::get(netuid, old_hotkey).is_some());
+        assert!(TimelockedIndex::<Test>::get().contains(&(netuid, old_hotkey)));
+        assert_eq!(Balances::reserved_balance(old_hotkey), 100.into());
+
+        Pallet::<Test>::swap_neuron(netuid, &old_hotkey, &new_hotkey);
+
+        assert!(CommitmentOf::<Test>::get(netuid, old_hotkey).is_none());
+        assert!(!TimelockedIndex::<Test>::get().contains(&(netuid, old_hotkey)));
+        assert_eq!(Balances::reserved_balance(old_hotkey), 0.into());
+    });
+}

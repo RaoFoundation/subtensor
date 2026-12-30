@@ -1,0 +1,21 @@
+{
+  "kind": "python",
+  "packages": [
+    {
+      "name": "bittensor",
+      "version": "11.3.19"
+    },
+    {
+      "name": "bittensor-core",
+      "version": "0.1.26"
+    }
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v604-upgrade/page.tsx",
+  "public_path": "/releases/v604-upgrade",
+  "audiences": [
+    "Python SDK users",
+    "wallets and indexers",
+    "validators"
+  ],
+  "summary": "Bittensor 11.3.19 and bittensor-core 0.1.26 pair with runtime spec 604, update generated bindings for SubtensorModule::allow_coldkey_swap_from, and chunk state_queryStorageAt batch reads at 1,000 keys pinned to one block hash (older SDK versions fail against v604 nodes on batches over 1,000 keys)."
+}

@@ -1671,7 +1671,10 @@ impl<T: Config> Pallet<T> {
 
     /// Queue one deferred rename. Empty intermediate edges remain until their
     /// incoming source has drained, so storage iteration order cannot strand rows.
+    /// Legacy commitment rows for `old_hotkey` are purged immediately so an
+    /// unregistered hotkey cannot orphan entries in `CommitmentOf` or `TimelockedIndex`.
     pub fn swap_neuron(netuid: NetUid, old_hotkey: &T::AccountId, new_hotkey: &T::AccountId) {
+        Self::purge_neuron(netuid, old_hotkey);
         if ChannelSwapPendingHotkeys::<T>::get(netuid, new_hotkey).as_ref() == Some(old_hotkey)
             && ChannelSwapOrigins::<T>::contains_key((netuid, old_hotkey, new_hotkey))
         {

@@ -80,6 +80,8 @@ logger = logging.getLogger("bittensor.transport")
 
 # How long a probed finalized-head height is trusted (one mainnet block).
 _FINALIZED_TTL = 12.0
+# Node-side RPC cap on keys per `state_queryStorageAt` request.
+_STORAGE_BATCH_CHUNK_SIZE = 1000
 
 _SubmissionResult = TypeVar("_SubmissionResult")
 
@@ -425,7 +427,7 @@ class SubstrateConnection:
         params_list: list[list],
         block_hash: Optional[str] = None,
     ) -> list[Any]:
-        """The same storage item for many keys in one RPC; results in input order."""
+        """The same storage item for many keys (chunked at a pinned head); in input order."""
         if not params_list:
             return []
         if block_hash is None:
@@ -434,11 +436,15 @@ class SubstrateConnection:
         entry = codec.storage_entry(module, storage_function)
         keys = codec.storage_key_batch(entry, params_list)
         key_hexes = ["0x" + key.hex() for key in keys]
-        response = await self._session.request("state_queryStorageAt", [key_hexes, block_hash])
         by_key: dict[str, Optional[bytes]] = {}
-        for group in response or []:
-            for key_hex, value_hex in group["changes"]:
-                by_key[key_hex] = bytes.fromhex(value_hex[2:]) if value_hex is not None else None
+        for start in range(0, len(key_hexes), _STORAGE_BATCH_CHUNK_SIZE):
+            chunk = key_hexes[start : start + _STORAGE_BATCH_CHUNK_SIZE]
+            response = await self._session.request("state_queryStorageAt", [chunk, block_hash])
+            for group in response or []:
+                for key_hex, value_hex in group["changes"]:
+                    by_key[key_hex] = (
+                        bytes.fromhex(value_hex[2:]) if value_hex is not None else None
+                    )
         raws = [by_key.get(key_hex) for key_hex in key_hexes]
         return decode_storage_values(codec, entry, raws)
 

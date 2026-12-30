@@ -5,6 +5,7 @@
 #
 # Usage: DEPLOY_SEED=<seed> python deploy-wasm-pq.py [--js-output] <wsUrl> <wasmPath>
 import asyncio
+import logging
 import sys
 
 from bittensor import Client, calls, storage
@@ -93,6 +94,13 @@ async def main(js_output: bool, ws_url: str, wasm_path: str) -> None:
 
 
 def _run() -> None:
+    # Surface transport disconnect reasons on stderr if a submission drops.
+    transport_logger = logging.getLogger("bittensor.transport")
+    if not transport_logger.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        transport_logger.addHandler(handler)
+    transport_logger.setLevel(logging.INFO)
     js_output, ws_url, wasm_path = _parse_args(sys.argv[1:])
     require_seed("DEPLOY_SEED")
     try:
