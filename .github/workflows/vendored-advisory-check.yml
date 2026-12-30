@@ -1,8 +1,8 @@
 name: Vendored Crate Advisories
 
-# Checks crates vendored under vendor/ against upstream repository security
-# advisories, OSV, and crates.io yank status. Registry dependencies are covered
-# by the Cargo Audit workflow.
+# Checks Cargo.lock packages against OSV, and vendored crates present in
+# Cargo.lock against upstream repository security advisories and crates.io
+# yank status. Complements cargo audit, which covers RustSec only.
 
 on:
   schedule:
@@ -44,6 +44,7 @@ jobs:
           sparse-checkout: |
             vendor/**/Cargo.toml
             vendor/**/.cargo_vcs_info.json
+            /Cargo.lock
             .github/scripts/check-vendored-advisories.py
             .github/scripts/test_check_vendored_advisories.py
             .github/vendored-advisory-ignores.toml

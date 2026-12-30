@@ -3,6 +3,7 @@
 
 import contextlib
 import importlib.util
+import json
 import io
 import os
 import sys
@@ -160,34 +161,65 @@ class IgnoreListTests(unittest.TestCase):
         tmp = tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False)
         tmp.write(text)
         tmp.close()
+        self.addCleanup(os.unlink, tmp.name)
         return Path(tmp.name)
 
-    def test_valid(self):
-        entries = checker.load_ignores(self.write('[[ignore]]\nid = "GHSA-x"\nreason = "accepted"\ncrate = "c"\n'))
-        self.assertEqual(entries[0]["id"], "GHSA-x")
+    def entry(self, **overrides):
+        values = {"id": "GHSA-1", "crate": "c", "version": "1.0.0", "reason": "accepted"}
+        values.update(overrides)
+        return self.write("[[ignore]]\n" + "".join(
+            f'{k} = "{v}"\n' for k, v in values.items() if v is not None))
 
-    def test_missing_reason_errors(self):
-        with self.assertRaises(checker.SourceError):
-            checker.load_ignores(self.write('[[ignore]]\nid = "GHSA-x"\n'))
+    def test_valid(self):
+        entries = checker.load_ignores(self.entry())
+        self.assertEqual(entries[0]["id"], "GHSA-1")
+
+    def test_missing_required_fields_error(self):
+        for key in ("id", "crate", "version", "reason"):
+            with self.subTest(key=key), self.assertRaises(checker.SourceError):
+                checker.load_ignores(self.entry(**{key: None}))
+
+    def test_nonexact_version_errors(self):
+        for version in ("*", "< 2.0.0", ">= 1.0.0"):
+            with self.subTest(version=version), self.assertRaises(checker.SourceError):
+                checker.load_ignores(self.entry(version=version))
 
     def test_unknown_key_errors(self):
         with self.assertRaises(checker.SourceError):
-            checker.load_ignores(self.write('[[ignore]]\nid = "GHSA-x"\nreason = "r"\nwhy = "z"\n'))
+            checker.load_ignores(self.entry(why="z"))
 
     def test_ignore_matches_alias_and_crate(self):
-        c = checker.Crate("vendor/c", "c", "1.0.0", None)
-        f = checker.Finding(c, "OSV", "RUSTSEC-1", "", "", {"GHSA-1"})
-        entries = checker.load_ignores(self.write('[[ignore]]\nid = "GHSA-1"\nreason = "r"\ncrate = "other"\n'))
+        f = checker.Finding(checker.Crate("vendor/c", "c", "1.0.0", None), "OSV", "RUSTSEC-1", "", "", {"GHSA-1"})
+        entries = checker.load_ignores(self.entry(crate="other"))
         checker.apply_ignores([f], entries)
         self.assertIsNone(f.ignored_by)
         self.assertFalse(entries[0]["used"])
-        entries = checker.load_ignores(self.write('[[ignore]]\nid = "GHSA-1"\nreason = "r"\n'))
+        entries = checker.load_ignores(self.entry())
         checker.apply_ignores([f], entries)
         self.assertIsNotNone(f.ignored_by)
         self.assertTrue(entries[0]["used"])
 
+    def test_ignore_matches_only_exact_version(self):
+        findings = [checker.Finding(checker.Crate("vendor/c", "c", v, None), "OSV", "RUSTSEC-1", "", "", {"GHSA-1"})
+                    for v in ("1.0.0", "1.0.1", "1.0", "1.0.0+build")]
+        entries = checker.load_ignores(self.entry(version="1.0.0"))
+        checker.apply_ignores(findings, entries)
+        self.assertIsNotNone(findings[0].ignored_by)
+        for f in findings[1:]:
+            self.assertIsNone(f.ignored_by, f.crate.version)
+
+
+def osv_detail(events=None):
+    if events is None:
+        events = [{"introduced": "0"}, {"fixed": "9.0.0"}]
+    return {"summary": "test advisory", "affected": [
+        {"package": {"name": "risc0-zkvm", "ecosystem": "crates.io"},
+         "ranges": [{"type": "SEMVER", "events": events}]}]}
+
+
 class RunTests(unittest.TestCase):
-    def run_checker(self, version, yanked=True, osv_hit=False):
+    def run_checker(self, version, yanked=True, osv_hit=False, advisory=None, detail=None,
+                    lock_vendor=True, chunks=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             crate = root / "vendor" / "risc0-zkvm"
@@ -196,47 +228,115 @@ class RunTests(unittest.TestCase):
                 f'[package]\nname = "risc0-zkvm"\nversion = "{version}"\n'
                 'repository = "https://github.com/risc0/risc0"\n'
                 '[dependencies]\nregistry-dep = "1.0"\n')
-            (root / "Cargo.lock").write_text(
+            unused = root / "vendor" / "unused"
+            unused.mkdir()
+            (unused / "Cargo.toml").write_text(
+                '[package]\nname = "risc0-circuit-rv32im"\nversion = "4.1.0"\n'
+                'repository = "https://github.com/risc0/risc0"\n')
+            lock = ''
+            if lock_vendor:
+                lock += f'[[package]]\nname = "risc0-zkvm"\nversion = "{version}"\n'
+            lock += (
                 '[[package]]\nname = "registry-dep"\nversion = "1.0.0"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+                '[[package]]\nname = "registry-dep"\nversion = "1.0.0"\n'
+                'source = "git+https://github.com/example/registry-dep#abc"\n'
+                '[[package]]\nname = "local-dep"\nversion = "0.1.0"\n'
+                '[[package]]\nname = "risc0-groth16"\nversion = "3.0.6"\n'
                 'source = "registry+https://github.com/rust-lang/crates.io-index"\n')
+            (root / "Cargo.lock").write_text(lock)
             ignore = root / "ignore.toml"
             ignore.write_text("# no ignored advisories\n")
             summary = root / "summary.md"
             queried = []
+            yanked_queried = []
 
             def osv(pairs):
                 queried.extend(pairs)
                 return {("risc0-zkvm", version): ["RUSTSEC-2099-0001"]} if osv_hit else {}
 
+            def crates_io(pairs):
+                yanked_queried.extend(pairs)
+                return {p: "yanked" if yanked else "ok" for p in pairs}
+
             out = io.StringIO()
-            with mock.patch.object(checker, "fetch_repo_advisories", return_value=[GHSA_2HWM]), \
+            with mock.patch.object(checker, "fetch_repo_advisories", return_value=[advisory or GHSA_2HWM]), \
                  mock.patch.object(checker, "osv_query", side_effect=osv), \
                  mock.patch.object(checker, "osv_details", return_value={
-                     "RUSTSEC-2099-0001": {"summary": "test advisory", "affected": []}}), \
-                 mock.patch.object(checker, "crates_io_status",
-                                   side_effect=lambda pairs: {p: "yanked" if yanked else "ok" for p in pairs}), \
+                     "RUSTSEC-2099-0001": detail if detail is not None else osv_detail()}), \
+                 mock.patch.object(checker, "crates_io_status", side_effect=crates_io), \
                  mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), \
                  contextlib.redirect_stdout(out):
                 code = checker.run(root, ignore)
-            self.assertEqual(queried, [("risc0-zkvm", version)])
+            expected = [("local-dep", "0.1.0"), ("registry-dep", "1.0.0"), ("risc0-groth16", "3.0.6")]
+            if lock_vendor:
+                expected.append(("risc0-zkvm", version))
+            self.assertEqual(sorted(queried), sorted(expected))
+            self.assertEqual(yanked_queried, [("risc0-zkvm", version)] if lock_vendor else [])
             self.assertEqual(out.getvalue().strip(), summary.read_text().strip())
             return code, out.getvalue()
 
     def test_yanked_version_is_only_a_warning(self):
-        code, out = self.run_checker("3.2.0", yanked=True)
+        code, out = self.run_checker("3.2.0", yanked=True, advisory=dict(GHSA_2HWM, vulnerabilities=[]))
         self.assertEqual(code, 0)
         self.assertIn("## Warnings: yanked versions on crates.io: 1", out)
         self.assertIn("| risc0-zkvm | 3.2.0 | vendor/risc0-zkvm |", out)
         self.assertIn("No unignored findings.", out)
 
     def test_advisories_fail_with_or_without_yank(self):
+        no_repo = dict(GHSA_2HWM, vulnerabilities=[])
         for yanked in (False, True):
             code, out = self.run_checker("3.1.0", yanked=yanked)
             self.assertEqual(code, 1)
-            self.assertIn("## Findings: 1", out)
-            code, out = self.run_checker("3.2.0", yanked=yanked, osv_hit=True)
+            self.assertIn("## Findings: 2", out)  # vendored risc0-zkvm and locked risc0-groth16
+            code, out = self.run_checker("3.2.0", yanked=yanked, osv_hit=True, advisory=no_repo)
             self.assertEqual(code, 1)
             self.assertIn("RUSTSEC-2099-0001", out)
+
+    def test_unused_vendored_crate_is_skipped(self):
+        code, out = self.run_checker("3.2.0", yanked=False)
+        self.assertIn("Skipped 1 vendored crates not in Cargo.lock.", out)
+        self.assertNotIn("risc0-circuit-rv32im", out)
+        code, out = self.run_checker("3.1.0", yanked=False, lock_vendor=False)
+        self.assertIn("Skipped 2 vendored crates not in Cargo.lock.", out)
+        self.assertNotIn("| risc0-zkvm |", out)
+
+    def test_unparsed_repository_range_fails(self):
+        for bad in ("< commit 0822030", ">= 1.0, nonsense", "* || bogus"):
+            advisory = dict(GHSA_2HWM, vulnerabilities=[{
+                "package": {"ecosystem": "rust", "name": "risc0-zkvm"},
+                "vulnerable_version_range": bad, "patched_versions": ""}])
+            with self.subTest(bad=bad):
+                code, out = self.run_checker("3.2.0", yanked=False, advisory=advisory)
+                self.assertEqual(code, 2)
+                self.assertIn("## Errors (check failed)", out)
+                self.assertIn("unparseable advisory range: risc0-zkvm 3.2.0", out)
+                self.assertIn("GHSA-2hwm-f3w3-mqh4", out)
+
+    def test_unparsed_osv_range_fails(self):
+        no_repo = dict(GHSA_2HWM, vulnerabilities=[])
+        for events in ([], [{"introduced": "0"}, {"fixed": "unknown"}],
+                       [{"introduced": "0"}, {"unexpected": "1.0.0"}],
+                       [{"introduced": "0", "fixed": "1.0.0"}]):
+            with self.subTest(events=events):
+                code, out = self.run_checker("3.2.0", yanked=False, osv_hit=True,
+                                             advisory=no_repo, detail=osv_detail(events))
+                self.assertEqual(code, 2)
+                self.assertIn("unparseable advisory range", out)
+                self.assertIn("OSV RUSTSEC-2099-0001", out)
+
+    def test_osv_querybatch_chunks_at_1000(self):
+        pairs = [(f"crate-{i}", "1.0.0") for i in range(2001)]
+        sizes = []
+
+        def http(url, *, data=None, headers=None):
+            queries = json.loads(data)["queries"]
+            sizes.append(len(queries))
+            return 200, {"results": [{} for _ in queries]}, {}
+
+        with mock.patch.object(checker, "http", side_effect=http):
+            self.assertEqual(checker.osv_query(pairs), {})
+        self.assertEqual(sizes, [1000, 1000, 1])
 
 
 if __name__ == "__main__":

@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """Check vendored crates for published security advisories.
 
-Enumerates every crate under vendor/ (including the vendor/polkadot-sdk and
-vendor/frontier workspaces) and checks each one against three sources:
+Checks every package in the root Cargo.lock (registry, git and path) against
+OSV (RustSec and the GitHub global advisory database). Crates under vendor/
+(including the vendor/polkadot-sdk and vendor/frontier workspaces) that appear
+in Cargo.lock with the same name and version are also checked against:
 
   * published repository security advisories of the crate's upstream GitHub
     repository (catches advisories that never reached the global databases),
-  * OSV (RustSec and the GitHub global advisory database), one querybatch,
   * crates.io, for versions that were yanked (reported as warnings).
 
-Registry dependencies are covered by the existing cargo audit workflow; this
-check only looks at vendored crates.
+The repository advisories already fetched are also matched against the other
+locked packages by package name. cargo audit covers only RustSec; this check
+adds GitHub advisories through OSV and upstream repositories.
 
-Usage: check-vendored-advisories.py [--root DIR] [--ignore FILE] [--offline-test]
+Usage: check-vendored-advisories.py [--root DIR] [--ignore FILE]
 
 Exit status: 0 = no advisory findings, 1 = advisory findings, 2 = a source or input failed
 (never treated as a pass). Requires Python 3.11+ (tomllib) and no packages.
@@ -174,6 +176,7 @@ def _matches_clause(version: Version, clause: str) -> bool:
     if len(parts) > 1 and all(re.fullmatch(rf"(?:==|=)?\s*{_VERSION_TOKEN}", p) for p in parts):
         return any(version == _ver(re.sub(r"^(==|=)\s*", "", p)) for p in parts)
 
+    matched = True
     for part in parts:
         plus = part.endswith("+")
         if plus:
@@ -199,8 +202,8 @@ def _matches_clause(version: Version, clause: str) -> bool:
         else:  # "~"
             ok = version >= bound and version < Version((bound.core[0], bound.core[1] + 1, 0), (), "")
         if not ok:
-            return False
-    return True
+            matched = False
+    return matched
 
 
 def _caret_upper(b: Version) -> Version:
@@ -223,8 +226,11 @@ def range_matches(version: str, vrange: str | None) -> bool:
         raise UnparsedRange(f"crate version {version!r}")
     if vrange is None:
         return True
-    clauses = vrange.split("||")
-    return any(_matches_clause(v, c) for c in clauses)
+    if not isinstance(vrange, str):
+        raise UnparsedRange(repr(vrange))
+    # Evaluate every alternative so a malformed one cannot be hidden by a match.
+    results = [_matches_clause(v, c) for c in vrange.split("||")]
+    return any(results)
 
 
 # --------------------------------------------------------------------------
@@ -307,6 +313,22 @@ def enumerate_crates(root: Path) -> list[Crate]:
     if not crates:
         raise SourceError("no vendored crates found")
     return crates
+
+
+def load_lock(root: Path) -> list[Crate]:
+    path = root / "Cargo.lock"
+    packages = _load_toml(path).get("package", [])
+    if not isinstance(packages, list) or not packages:
+        raise SourceError(f"{path}: no locked packages found")
+    unique = {}
+    for pkg in packages:
+        if not isinstance(pkg, dict):
+            raise SourceError(f"{path}: malformed package entry")
+        name, version = pkg.get("name"), pkg.get("version")
+        if not isinstance(name, str) or not name or not isinstance(version, str) or not version:
+            raise SourceError(f"{path}: package entry without a name or version")
+        unique.setdefault((name, version), Crate("Cargo.lock", name, version, None))
+    return [unique[k] for k in sorted(unique)]
 
 
 # --------------------------------------------------------------------------
@@ -433,6 +455,62 @@ def osv_details(ids: set[str]) -> dict[str, dict]:
         return dict(pool.map(get, sorted(ids)))
 
 
+def osv_validate(detail: dict, c: Crate) -> None:
+    """Validate the OSV ranges and events for this crate; raise UnparsedRange."""
+    if not isinstance(detail, dict):
+        raise UnparsedRange("OSV details are not an object")
+    affected = detail.get("affected")
+    if not isinstance(affected, list):
+        raise UnparsedRange("OSV affected is missing or not a list")
+    found = False
+    for aff in affected:
+        if not isinstance(aff, dict):
+            raise UnparsedRange("malformed OSV affected entry")
+        pkg = aff.get("package") or {}
+        if not isinstance(pkg, dict):
+            raise UnparsedRange("malformed OSV affected package")
+        if _norm(pkg.get("name") or "") != _norm(c.name):
+            continue
+        eco = pkg.get("ecosystem")
+        if eco and eco != "crates.io":
+            continue
+        found = True
+        ranges = aff.get("ranges", [])
+        versions = aff.get("versions", [])
+        if not isinstance(ranges, list) or not isinstance(versions, list):
+            raise UnparsedRange("OSV ranges or versions is not a list")
+        if not ranges and not versions:
+            raise UnparsedRange("OSV affected entry has no ranges or versions")
+        for v in versions:
+            if not isinstance(v, str) or parse_version(v) is None:
+                raise UnparsedRange(f"OSV version {v!r}")
+        for r in ranges:
+            if not isinstance(r, dict):
+                raise UnparsedRange(f"OSV range {r!r}")
+            kind = r.get("type")
+            events = r.get("events")
+            if kind not in ("SEMVER", "ECOSYSTEM", "GIT"):
+                raise UnparsedRange(f"OSV range type {kind!r}")
+            if not isinstance(events, list) or not events:
+                raise UnparsedRange(f"OSV range {r!r} has no events")
+            for e in events:
+                if not isinstance(e, dict) or len(e) != 1:
+                    raise UnparsedRange(f"OSV event {e!r}")
+                key, value = next(iter(e.items()))
+                if key not in ("introduced", "fixed", "last_affected", "limit"):
+                    raise UnparsedRange(f"OSV event {e!r}")
+                if not isinstance(value, str) or not value:
+                    raise UnparsedRange(f"OSV event {e!r}")
+                if kind == "GIT":
+                    continue
+                if key == "limit" and value == "*":
+                    continue
+                if parse_version(value) is None:
+                    raise UnparsedRange(f"OSV event {e!r}")
+    if not found:
+        raise UnparsedRange(f"OSV details contain no affected entry for {c.name}")
+
+
 def osv_fixed(detail: dict, name: str) -> str:
     fixed = []
     for aff in detail.get("affected") or []:
@@ -476,15 +554,14 @@ def load_ignores(path: Path) -> list[dict]:
     for i, e in enumerate(entries, 1):
         if not isinstance(e, dict):
             raise SourceError(f"{path}: ignore entry {i} is not a table")
-        extra = set(e) - {"id", "reason", "crate"}
+        extra = set(e) - {"id", "reason", "crate", "version"}
         if extra:
             raise SourceError(f"{path}: ignore entry {i} has unknown keys {sorted(extra)}")
-        if not isinstance(e.get("id"), str) or not e["id"].strip():
-            raise SourceError(f"{path}: ignore entry {i} needs an advisory 'id'")
-        if not isinstance(e.get("reason"), str) or not e["reason"].strip():
-            raise SourceError(f"{path}: ignore entry {i} ({e['id']}) needs a non-empty 'reason'")
-        if "crate" in e and (not isinstance(e["crate"], str) or not e["crate"].strip()):
-            raise SourceError(f"{path}: ignore entry {i} ({e['id']}) has an invalid 'crate'")
+        for key in ("id", "crate", "version", "reason"):
+            if not isinstance(e.get(key), str) or not e[key].strip():
+                raise SourceError(f"{path}: ignore entry {i} needs a non-empty '{key}'")
+        if parse_version(e["version"]) is None or e["version"] != e["version"].strip():
+            raise SourceError(f"{path}: ignore entry {i} ({e['id']}) needs an exact 'version'")
         e["used"] = False
     return entries
 
@@ -492,7 +569,7 @@ def load_ignores(path: Path) -> list[dict]:
 def apply_ignores(findings: list[Finding], ignores: list[dict]) -> None:
     for f in findings:
         for e in ignores:
-            if e["id"] in f.ids() and ("crate" not in e or _norm(e["crate"]) == _norm(f.crate.name)):
+            if e["id"] in f.ids() and e["crate"] == f.crate.name and e["version"] == f.crate.version:
                 e["used"] = True
                 if f.ignored_by is None:
                     f.ignored_by = e
@@ -505,19 +582,21 @@ def apply_ignores(findings: list[Finding], ignores: list[dict]) -> None:
 def _row(f: Finding) -> str:
     c = f.crate
     return (f"| {c.name} | {c.version} | {c.path} | {f.source} | {f.advisory} | "
-            f"{f.summary.replace('|', '/')} | {f.patched} |")
+            f"{' '.join(f.summary.splitlines()).replace('|', '/')} | {f.patched} |")
 
 
 HEADER = ("| Crate | Version | Path | Source | Advisory | Summary | Patched |\n"
           "|---|---|---|---|---|---|---|")
 
 
-def build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors, yanked=()) -> str:
+def build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors, yanked=(),
+                 locked_count=0, unused_count=0) -> str:
     active = [f for f in findings if not f.ignored_by]
     ignored = [f for f in findings if f.ignored_by]
     repos = {c.repo.lower() for c in crates if c.repo}
-    lines = ["# Vendored crate advisory check", "",
-             f"Checked {len(crates)} vendored crates from {len(repos)} upstream GitHub repositories.", ""]
+    lines = ["# Crate advisory check", "",
+             f"Checked {locked_count} unique Cargo.lock packages and {len(crates)} vendored crates present in Cargo.lock "
+             f"from {len(repos)} upstream GitHub repositories. Skipped {unused_count} vendored crates not in Cargo.lock.", ""]
     if errors:
         lines += ["## Errors (check failed)", ""] + [f"- {e}" for e in errors] + [""]
     if active:
@@ -535,9 +614,7 @@ def build_report(crates, findings, ignores, unchecked, unparsed, not_published, 
     stale = [e for e in ignores if not e["used"]]
     if stale:
         lines += ["## Warnings: stale ignore entries", ""] + [
-            f"- {e['id']}{' (' + e['crate'] + ')' if 'crate' in e else ''} matched nothing" for e in stale] + [""]
-    if unparsed:
-        lines += ["## Warnings: advisory ranges not evaluated", ""] + [f"- {u}" for u in unparsed] + [""]
+            f"- {e['id']} ({e['crate']} {e['version']}) matched nothing" for e in stale] + [""]
     if UNAUTH_FALLBACK:
         lines += ["## Notes", "", "- GitHub token refused for repository advisories of "
                   + ", ".join(sorted(UNAUTH_FALLBACK)) + "; read without authentication.", ""]
@@ -556,12 +633,19 @@ def build_report(crates, findings, ignores, unchecked, unparsed, not_published, 
 
 def run(root: Path, ignore_path: Path) -> int:
     errors: list[str] = []
-    crates = enumerate_crates(root)
+    locked = load_lock(root)
+    locked_pairs = {(c.name, c.version) for c in locked}
+    all_vendored = enumerate_crates(root)
+    crates = [c for c in all_vendored if (c.name, c.version) in locked_pairs]
     ignores = load_ignores(ignore_path)
     findings: list[Finding] = []
     unparsed: list[str] = []
 
-    repos = sorted({c.repo for c in crates if c.repo}, key=str.lower)
+    unique_repos = {}
+    for c in crates:
+        if c.repo:
+            unique_repos.setdefault(c.repo.lower(), c.repo)
+    repos = [unique_repos[k] for k in sorted(unique_repos)]
     advisories: dict[str, list[dict]] = {}
     with ThreadPoolExecutor(max_workers=8) as pool:
         futures = {r: pool.submit(fetch_repo_advisories, r) for r in repos}
@@ -571,20 +655,38 @@ def run(root: Path, ignore_path: Path) -> int:
             except SourceError as e:
                 errors.append(f"repository advisories for {r}: {e}")
     findings += match_repo_advisories(crates, advisories, unparsed)
+    vendored_pairs = {(c.name, c.version) for c in crates}
+    # Reuse the fetched repository advisories for locked packages from the same
+    # upstream projects; some of these advisories are absent from OSV.
+    advisory_names = {
+        repo: {_norm((v.get("package") or {}).get("name") or "")
+               for a in advs for v in a.get("vulnerabilities") or []}
+        for repo, advs in advisories.items()
+    }
+    others = [c for c in locked if (c.name, c.version) not in vendored_pairs]
+    for repo in repos:
+        names = advisory_names.get(repo.lower(), set())
+        related = [Crate(c.path, c.name, c.version, repo) for c in others if _norm(c.name) in names]
+        findings += match_repo_advisories(related, advisories, unparsed)
 
     pairs = sorted({(c.name, c.version) for c in crates})
     try:
-        hits = osv_query(pairs)
+        hits = osv_query(sorted(locked_pairs))
         details = osv_details({i for ids in hits.values() for i in ids})
         by_pair: dict[tuple[str, str], list[Crate]] = {}
-        for c in crates:
+        for c in crates + others:
             by_pair.setdefault((c.name, c.version), []).append(c)
         for pair, ids in hits.items():
             for i in ids:
                 d = details[i]
-                if d.get("withdrawn"):
+                if isinstance(d, dict) and d.get("withdrawn"):
                     continue
                 for c in by_pair[pair]:
+                    try:
+                        osv_validate(d, c)
+                    except UnparsedRange as e:
+                        unparsed.append(f"{c.name} {c.version} ({c.path}): OSV {i}: {e}")
+                        continue
                     findings.append(Finding(c, "OSV", i, d.get("summary") or "", osv_fixed(d, c.name),
                                             set(d.get("aliases") or [])))
     except SourceError as e:
@@ -601,9 +703,11 @@ def run(root: Path, ignore_path: Path) -> int:
     except SourceError as e:
         errors.append(f"crates.io: {e}")
 
+    errors += [f"unparseable advisory range: {u}" for u in dict.fromkeys(unparsed)]
     apply_ignores(findings, ignores)
     unchecked = [c for c in crates if not c.repo]
-    report = build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors, yanked)
+    report = build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors, yanked,
+                          len(locked), len(all_vendored) - len(crates))
     print(report)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
