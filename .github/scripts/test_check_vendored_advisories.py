@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Unit tests for check-vendored-advisories.py (offline)."""
 
+import contextlib
 import importlib.util
+import io
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("checker", HERE / "check-vendored-advisories.py")
@@ -181,6 +185,58 @@ class IgnoreListTests(unittest.TestCase):
         checker.apply_ignores([f], entries)
         self.assertIsNotNone(f.ignored_by)
         self.assertTrue(entries[0]["used"])
+
+class RunTests(unittest.TestCase):
+    def run_checker(self, version, yanked=True, osv_hit=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            crate = root / "vendor" / "risc0-zkvm"
+            crate.mkdir(parents=True)
+            (crate / "Cargo.toml").write_text(
+                f'[package]\nname = "risc0-zkvm"\nversion = "{version}"\n'
+                'repository = "https://github.com/risc0/risc0"\n'
+                '[dependencies]\nregistry-dep = "1.0"\n')
+            (root / "Cargo.lock").write_text(
+                '[[package]]\nname = "registry-dep"\nversion = "1.0.0"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n')
+            ignore = root / "ignore.toml"
+            ignore.write_text("# no ignored advisories\n")
+            summary = root / "summary.md"
+            queried = []
+
+            def osv(pairs):
+                queried.extend(pairs)
+                return {("risc0-zkvm", version): ["RUSTSEC-2099-0001"]} if osv_hit else {}
+
+            out = io.StringIO()
+            with mock.patch.object(checker, "fetch_repo_advisories", return_value=[GHSA_2HWM]), \
+                 mock.patch.object(checker, "osv_query", side_effect=osv), \
+                 mock.patch.object(checker, "osv_details", return_value={
+                     "RUSTSEC-2099-0001": {"summary": "test advisory", "affected": []}}), \
+                 mock.patch.object(checker, "crates_io_status",
+                                   side_effect=lambda pairs: {p: "yanked" if yanked else "ok" for p in pairs}), \
+                 mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), \
+                 contextlib.redirect_stdout(out):
+                code = checker.run(root, ignore)
+            self.assertEqual(queried, [("risc0-zkvm", version)])
+            self.assertEqual(out.getvalue().strip(), summary.read_text().strip())
+            return code, out.getvalue()
+
+    def test_yanked_version_is_only_a_warning(self):
+        code, out = self.run_checker("3.2.0", yanked=True)
+        self.assertEqual(code, 0)
+        self.assertIn("## Warnings: yanked versions on crates.io: 1", out)
+        self.assertIn("| risc0-zkvm | 3.2.0 | vendor/risc0-zkvm |", out)
+        self.assertIn("No unignored findings.", out)
+
+    def test_advisories_fail_with_or_without_yank(self):
+        for yanked in (False, True):
+            code, out = self.run_checker("3.1.0", yanked=yanked)
+            self.assertEqual(code, 1)
+            self.assertIn("## Findings: 1", out)
+            code, out = self.run_checker("3.2.0", yanked=yanked, osv_hit=True)
+            self.assertEqual(code, 1)
+            self.assertIn("RUSTSEC-2099-0001", out)
 
 
 if __name__ == "__main__":

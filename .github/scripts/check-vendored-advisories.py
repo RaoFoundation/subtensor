@@ -7,14 +7,14 @@ vendor/frontier workspaces) and checks each one against three sources:
   * published repository security advisories of the crate's upstream GitHub
     repository (catches advisories that never reached the global databases),
   * OSV (RustSec and the GitHub global advisory database), one querybatch,
-  * crates.io, for versions that were yanked.
+  * crates.io, for versions that were yanked (reported as warnings).
 
 Registry dependencies are covered by the existing cargo audit workflow; this
 check only looks at vendored crates.
 
 Usage: check-vendored-advisories.py [--root DIR] [--ignore FILE] [--offline-test]
 
-Exit status: 0 = no findings, 1 = findings, 2 = a source or input failed
+Exit status: 0 = no advisory findings, 1 = advisory findings, 2 = a source or input failed
 (never treated as a pass). Requires Python 3.11+ (tomllib) and no packages.
 GITHUB_TOKEN, when set, authenticates the GitHub API requests.
 """
@@ -512,7 +512,7 @@ HEADER = ("| Crate | Version | Path | Source | Advisory | Summary | Patched |\n"
           "|---|---|---|---|---|---|---|")
 
 
-def build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors) -> str:
+def build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors, yanked=()) -> str:
     active = [f for f in findings if not f.ignored_by]
     ignored = [f for f in findings if f.ignored_by]
     repos = {c.repo.lower() for c in crates if c.repo}
@@ -524,6 +524,10 @@ def build_report(crates, findings, ignores, unchecked, unparsed, not_published, 
         lines += [f"## Findings: {len(active)}", "", HEADER] + [_row(f) for f in active] + [""]
     elif not errors:
         lines += ["No unignored findings.", ""]
+    if yanked:
+        lines += [f"## Warnings: yanked versions on crates.io: {len(yanked)}", "",
+                  "| Crate | Version | Path |", "|---|---|---|"] + [
+            f"| {c.name} | {c.version} | {c.path} |" for c in yanked] + [""]
     if ignored:
         hdr = HEADER.replace("| Patched |", "| Patched | Ignore reason |")
         lines += [f"## Ignored findings: {len(ignored)}", "", hdr, hdr.splitlines()[1] + "---|"] + [
@@ -587,18 +591,19 @@ def run(root: Path, ignore_path: Path) -> int:
         errors.append(f"OSV: {e}")
 
     not_published = []
+    yanked = []
     try:
         status = crates_io_status(pairs)
         not_published = [p for p in pairs if status[p] == "not-published"]
         for c in crates:
             if status[(c.name, c.version)] == "yanked":
-                findings.append(Finding(c, "crates.io", "yanked", "This version is yanked on crates.io", "n/a"))
+                yanked.append(c)
     except SourceError as e:
         errors.append(f"crates.io: {e}")
 
     apply_ignores(findings, ignores)
     unchecked = [c for c in crates if not c.repo]
-    report = build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors)
+    report = build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors, yanked)
     print(report)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
