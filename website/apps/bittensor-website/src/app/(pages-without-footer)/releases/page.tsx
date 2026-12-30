@@ -23,13 +23,12 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
-    tag: 'v605',
+    tag: 'v606',
     date: 'Proposed',
-    title: 'Mining gamma burns and max subnet emission share cap',
+    title: 'Disable proof-based post-quantum migrations',
     summary:
-      'Routes neuron registration burns and commitment burns through TAO -> alpha -> gamma burns on the deterministic protocol mining service account (incrementing AlphaBurned and recording GammaSpent without blocking on oracle or gamma flags), and adds a root-settable water-filling per-subnet max emission share cap (MaxSubnetEmissionShare / sudo_set_max_subnet_emission_share at call index 165). ' +
-      'Raises the runtime spec from 604 to 605 and pairs Python SDK 11.3.20 / bittensor-core 0.1.27.',
-    href: '/releases/v605-upgrade',
+      'Raises the runtime spec from 604 to 606 (605 to 606 on devnet; transaction_version stays 3) and disables proof-based post-quantum account migrations while keeping signed bindings, existing bound accounts, and governance recovery unchanged.',
+    href: '/releases/v606-upgrade',
   },
   {
     tag: 'v604',

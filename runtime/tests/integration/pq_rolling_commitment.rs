@@ -143,10 +143,28 @@ fn migrated_commitment_rejects_classical_signatures_through_executive() {
                 proof: receipt.to_vec().try_into().expect("bounded receipt"),
             },
         ));
-        validate(migration.clone()).expect("migration validates");
-        Executive::apply_extrinsic(migration)
-            .expect("migration applies")
-            .expect("migration dispatches");
+        assert_eq!(
+            validate(migration.clone()),
+            Err(InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
+            Executive::apply_extrinsic(migration),
+            Err(InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
+            PqKeys::migrate_with_commitment(
+                RuntimeOrigin::none(),
+                account.clone(),
+                commitment,
+                receipt.to_vec().try_into().expect("bounded receipt"),
+            ),
+            Err(pallet_pq_keys::Error::<Runtime>::InvalidMigrationProof.into())
+        );
+        assert_eq!(PqCommitmentOf::<Runtime>::get(&account), None);
+        assert_ok!(PqKeys::bind_with_commitment(
+            RuntimeOrigin::signed(account.clone()),
+            commitment,
+        ));
         assert_eq!(PqCommitmentOf::<Runtime>::get(&account), Some(commitment));
         let sudo = AccountId::new([10; 32]);
         pallet_sudo::Key::<Runtime>::put(&sudo);

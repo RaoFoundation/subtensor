@@ -347,7 +347,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 605,
+    spec_version: 606,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -1705,7 +1705,7 @@ impl pallet_pq_keys::Config for Runtime {
             AccountId,
         >>::into_account_id(address))
     }
-    type MigrationProofVerifier = pallet_pq_keys::Risc0Verifier;
+    type MigrationProofVerifier = pallet_pq_keys::DisabledVerifier;
     type FreezeOrigin = EnsureRoot<AccountId>;
     type MaxPqPublicKeyLen = ConstU32<1952>;
     type MaxMigrationProofLen = ConstU32<262144>;

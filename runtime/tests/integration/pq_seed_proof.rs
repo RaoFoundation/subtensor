@@ -9,7 +9,9 @@ use node_subtensor_runtime::{
     check_nonzero_sender, sudo_wrapper, transaction_payment_wrapper,
 };
 use pallet_evm::FeeCalculator;
-use pallet_pq_keys::{EvmMigrationProofJournal, MigrationProofJournal, SeedStatement};
+use pallet_pq_keys::{
+    EvmMigrationProofJournal, MigrationProofJournal, RotatingAccountBinder, SeedStatement,
+};
 use sp_core::{H160, U256, sr25519};
 use sp_runtime::{BuildStorage, generic::Era, traits::TransactionExtension};
 use subtensor_hashed::{Descriptor, Proof, Scheme, SignerAddress};
@@ -103,20 +105,6 @@ fn rotating_sr25519_tx(
     )
 }
 
-fn apply_unsigned(call: RuntimeCall) {
-    let xt = UncheckedExtrinsic::new_bare(call);
-    let block_hash = System::parent_hash();
-    Executive::validate_transaction(
-        sp_runtime::transaction_validity::TransactionSource::External,
-        xt.clone(),
-        block_hash,
-    )
-    .expect("unsigned migration validates");
-    Executive::apply_extrinsic(xt)
-        .expect("unsigned migration applies")
-        .expect("unsigned migration dispatches");
-}
-
 #[test]
 fn ledger_receipt_migrates_through_executive() {
     let receipt =
@@ -169,7 +157,82 @@ fn ledger_receipt_migrates_through_executive() {
             "stateless accounts must be rejected before unsigned proof verification"
         );
         let _ = Balances::make_free_balance_be(&address, TaoBalance::new(1_000_000_000_000));
-        apply_unsigned(call);
+        assert_eq!(
+            Executive::validate_transaction(
+                sp_runtime::transaction_validity::TransactionSource::External,
+                UncheckedExtrinsic::new_bare(call.clone()),
+                System::parent_hash(),
+            ),
+            Err(sp_runtime::transaction_validity::InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
+            Executive::apply_extrinsic(UncheckedExtrinsic::new_bare(call)),
+            Err(sp_runtime::transaction_validity::InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
+            PqKeys::migrate_with_seed_proof(
+                RuntimeOrigin::none(),
+                address.clone(),
+                SeedStatement::LedgerEd25519Bip32,
+                descriptor,
+                receipt.to_vec().try_into().expect("bounded receipt"),
+            ),
+            Err(pallet_pq_keys::Error::<Runtime>::InvalidMigrationProof.into())
+        );
+        let seed_receipt = include_bytes!(
+            "../../../pallets/pq-keys/src/fixtures/r0-ledger-commitment-succinct.borsh"
+        );
+        let seed_journal = include_bytes!(
+            "../../../pallets/pq-keys/src/fixtures/r0-ledger-commitment-journal.bin"
+        );
+        let seed_commitment = pallet_pq_keys::KeyCommitment {
+            alg: pallet_pq_keys::KeyAlg::from_byte(seed_journal[33]).expect("fixture alg"),
+            hash: sp_core::H256::from_slice(&seed_journal[34..66]),
+        };
+        let seed_address = AccountId::new(seed_journal[..32].try_into().expect("fixture address"));
+        let _ = Balances::make_free_balance_be(&seed_address, TaoBalance::new(1_000_000_000_000));
+        frame_system::BlockHash::<Runtime>::insert(0u32, sp_core::H256::from_slice(&seed_journal[66..]));
+        let seed_commitment_call =
+            RuntimeCall::PqKeys(pallet_pq_keys::Call::migrate_with_seed_commitment {
+                address: seed_address.clone(),
+                statement: SeedStatement::LedgerEd25519Bip32,
+                commitment: seed_commitment,
+                proof: seed_receipt.to_vec().try_into().expect("bounded receipt"),
+            });
+        assert_eq!(
+            Executive::validate_transaction(
+                sp_runtime::transaction_validity::TransactionSource::External,
+                UncheckedExtrinsic::new_bare(seed_commitment_call),
+                System::parent_hash(),
+            ),
+            Err(sp_runtime::transaction_validity::InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
+            PqKeys::migrate_with_seed_commitment(
+                RuntimeOrigin::none(),
+                seed_address,
+                SeedStatement::LedgerEd25519Bip32,
+                seed_commitment,
+                seed_receipt.to_vec().try_into().expect("bounded receipt"),
+            ),
+            Err(pallet_pq_keys::Error::<Runtime>::InvalidMigrationProof.into())
+        );
+        frame_system::BlockHash::<Runtime>::insert(0u32, genesis);
+        assert!(!pallet_pq_keys::MigratedAccounts::<Runtime>::contains_key(
+            &address
+        ));
+        assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 0);
+        assert_eq!(
+            <<Runtime as pallet_pq_keys::Config>::MaxMigrationProofLen as frame_support::traits::Get<u32>>::get() as usize,
+            256 * 1024
+        );
+        // Already-migrated Ledger V1 accounts still execute rotating transfers during freeze.
+        frame_support::assert_ok!(
+            <Runtime as pallet_pq_keys::Config>::RotatingAccountBinder::bind_rotating_in_place(
+                &address, descriptor
+            )
+        );
+        pallet_pq_keys::MigratedAccounts::<Runtime>::insert(&address, ());
         assert!(pallet_pq_keys::MigratedAccounts::<Runtime>::contains_key(
             &address
         ));
@@ -178,11 +241,6 @@ fn ledger_receipt_migrates_through_executive() {
                 .expect("migrated rotating record")
                 .descriptor,
             descriptor
-        );
-        assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 1);
-        assert_eq!(
-            <<Runtime as pallet_pq_keys::Config>::MaxMigrationProofLen as frame_support::traits::Get<u32>>::get() as usize,
-            256 * 1024
         );
         // Immediately execute a V1 rotating transfer while EcFrozen == true and HashedAccountsEnabled == false.
         assert!(!pallet_admin_utils::HashedAccountsEnabled::<Runtime>::get());
@@ -253,7 +311,94 @@ fn evm_receipt_migrates_through_executive() {
             )
             .expect("fixture H160 maps to its native balance account");
         let _ = Balances::make_free_balance_be(&mapped, TaoBalance::new(10_000_000_000_000_000));
-        apply_unsigned(call);
+        assert_eq!(
+            Executive::validate_transaction(
+                sp_runtime::transaction_validity::TransactionSource::External,
+                UncheckedExtrinsic::new_bare(call.clone()),
+                System::parent_hash(),
+            ),
+            Err(sp_runtime::transaction_validity::InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
+            Executive::apply_extrinsic(UncheckedExtrinsic::new_bare(call)),
+            Err(sp_runtime::transaction_validity::InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
+            PqKeys::migrate_h160_with_proof(
+                RuntimeOrigin::none(),
+                address,
+                descriptor,
+                receipt.to_vec().try_into().expect("bounded receipt"),
+            ),
+            Err(pallet_pq_keys::Error::<Runtime>::InvalidMigrationProof.into())
+        );
+        let evm_comm_receipt = include_bytes!(
+            "../../../pallets/pq-keys/src/fixtures/r0-evm-commitment-succinct.borsh"
+        );
+        let evm_comm_journal =
+            include_bytes!("../../../pallets/pq-keys/src/fixtures/r0-evm-commitment-journal.bin");
+        let h160_address = H160::from_slice(&evm_comm_journal[..20]);
+        let h160_commitment = pallet_pq_keys::KeyCommitment {
+            alg: pallet_pq_keys::KeyAlg::from_byte(evm_comm_journal[21]).expect("fixture alg"),
+            hash: sp_core::H256::from_slice(&evm_comm_journal[22..54]),
+        };
+        let h160_mapped =
+            <node_subtensor_runtime::Runtime as pallet_pq_keys::Config>::h160_binding_account(
+                h160_address,
+            )
+            .expect("fixture H160 maps to its native balance account");
+        let _ =
+            Balances::make_free_balance_be(&h160_mapped, TaoBalance::new(10_000_000_000_000_000));
+        frame_system::BlockHash::<Runtime>::insert(
+            0u32,
+            sp_core::H256::from_slice(&evm_comm_journal[54..]),
+        );
+        let h160_commitment_call =
+            RuntimeCall::PqKeys(pallet_pq_keys::Call::migrate_h160_with_commitment {
+                address: h160_address,
+                commitment: h160_commitment,
+                proof: evm_comm_receipt
+                    .to_vec()
+                    .try_into()
+                    .expect("bounded receipt"),
+            });
+        assert_eq!(
+            Executive::validate_transaction(
+                sp_runtime::transaction_validity::TransactionSource::External,
+                UncheckedExtrinsic::new_bare(h160_commitment_call),
+                System::parent_hash(),
+            ),
+            Err(sp_runtime::transaction_validity::InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
+            PqKeys::migrate_h160_with_commitment(
+                RuntimeOrigin::none(),
+                h160_address,
+                h160_commitment,
+                evm_comm_receipt
+                    .to_vec()
+                    .try_into()
+                    .expect("bounded receipt"),
+            ),
+            Err(pallet_pq_keys::Error::<Runtime>::InvalidMigrationProof.into())
+        );
+        frame_system::BlockHash::<Runtime>::insert(0u32, genesis);
+        assert_eq!(pallet_pq_keys::MigratedH160::<Runtime>::get(address), None);
+        assert!(!pallet_pq_keys::MigratedAccounts::<Runtime>::contains_key(
+            &mapped
+        ));
+        assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 0);
+        // Already-migrated H160 accounts still drive PqKeys::evm_call during freeze.
+        frame_support::assert_ok!(
+            <Runtime as pallet_pq_keys::Config>::RotatingAccountBinder::bind_rotating_in_place(
+                &mapped, descriptor
+            )
+        );
+        pallet_pq_keys::MigratedAccounts::<Runtime>::insert(&mapped, ());
+        if address.as_bytes() != &AsRef::<[u8; 32]>::as_ref(&mapped)[..20] {
+            pallet_pq_keys::BindingH160OfAccount::<Runtime>::insert(&mapped, address);
+        }
+        pallet_pq_keys::MigratedH160::<Runtime>::insert(address, &mapped);
         assert_eq!(
             pallet_pq_keys::MigratedH160::<Runtime>::get(address),
             Some(mapped.clone())
@@ -267,7 +412,6 @@ fn evm_receipt_migrates_through_executive() {
                 .descriptor,
             descriptor
         );
-        assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 1);
         assert_eq!(
             PqKeys::migrate_h160_with_proof(
                 RuntimeOrigin::none(),

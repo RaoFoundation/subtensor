@@ -12,8 +12,8 @@ use node_subtensor_runtime::{
 };
 use pallet_evm::{AddressMapping, EnsureAddressOrigin, FeeCalculator};
 use pallet_pq_keys::{
-    PQ_TRANSACTION_CONTEXT, PqScheme, h160_bind_message, h160_bind_pq_payload,
-    ml_dsa_65_public_from_seed, sign_ml_dsa_65,
+    PQ_TRANSACTION_CONTEXT, PqScheme, RotatingAccountBinder, h160_bind_message,
+    h160_bind_pq_payload, ml_dsa_65_public_from_seed, sign_ml_dsa_65,
 };
 use sp_core::{H160, H256, Pair, U256, ecdsa};
 use sp_runtime::{
@@ -468,7 +468,20 @@ fn migrated_h160_blocks_legacy_ethereum_and_authorizes_rotating_evm_call_during_
                 proof: receipt.to_vec().try_into().unwrap(),
             },
         ));
-        Executive::apply_extrinsic(migration).unwrap().unwrap();
+        assert_eq!(
+            Executive::apply_extrinsic(migration),
+            Err(InvalidTransaction::BadProof.into())
+        );
+        frame_support::assert_ok!(
+            <Runtime as pallet_pq_keys::Config>::RotatingAccountBinder::bind_rotating_in_place(
+                &mapped, descriptor
+            )
+        );
+        pallet_pq_keys::MigratedAccounts::<Runtime>::insert(&mapped, ());
+        if source.as_bytes() != &AsRef::<[u8; 32]>::as_ref(&mapped)[..20] {
+            pallet_pq_keys::BindingH160OfAccount::<Runtime>::insert(&mapped, source);
+        }
+        pallet_pq_keys::MigratedH160::<Runtime>::insert(source, &mapped);
         // Migrated H160 blocks legacy Ethereum ECDSA with Custom(220) both during and after freeze.
         assert_ethereum_allowed(ethereum_call(&eoa_pair, 0), Some(220));
         assert!(

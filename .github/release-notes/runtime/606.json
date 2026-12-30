@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 606,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v606-upgrade/page.tsx",
+  "public_path": "/releases/v606-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "SDK developers"
+  ],
+  "summary": "V606 raises the runtime spec version from 604 to 606 (605 to 606 on devnet) and keeps transaction version 3. Proof-based post-quantum migrations are disabled while keeping signed key bindings, already-bound accounts, and governance recovery unchanged, with no new calls or storage migrations. Refresh runtime metadata and rebuild pending signing payloads after activation."
+}

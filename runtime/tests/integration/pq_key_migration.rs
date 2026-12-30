@@ -9,8 +9,8 @@ use node_subtensor_runtime::{
     check_nonce, check_nonzero_sender, sudo_wrapper, transaction_payment_wrapper,
 };
 use pallet_pq_keys::{
-    PQ_TRANSACTION_CONTEXT, PqScheme, derive_pq_seed_from_mnemonic, ml_dsa_65_public_from_seed,
-    sign_ml_dsa_65,
+    PQ_TRANSACTION_CONTEXT, PqScheme, RotatingAccountBinder, derive_pq_seed_from_mnemonic,
+    ml_dsa_65_public_from_seed, sign_ml_dsa_65,
 };
 use sp_core::{Pair, sr25519};
 use sp_keystore::{Keystore, KeystoreExt, testing::MemoryKeystore};
@@ -324,14 +324,44 @@ fn production_risc0_verifier_accepts_real_migration_through_runtime() {
             Err(pallet_pq_keys::Error::<Runtime>::MigrationNotActive.into())
         );
         assert_ok_root_freeze(true);
-        // HashedAccountsEnabled stays false; migrated V1 accounts must still work during freeze.
+        // HashedAccountsEnabled stays false; proof-based migration fails closed under DisabledVerifier.
         assert!(!pallet_admin_utils::HashedAccountsEnabled::<Runtime>::get());
-        frame_support::assert_ok!(PqKeys::migrate_with_proof(
-            RuntimeOrigin::none(),
-            address.clone(),
-            descriptor,
-            receipt.to_vec().try_into().expect("bounded receipt"),
+        let migration_xt = UncheckedExtrinsic::new_bare(RuntimeCall::PqKeys(
+            pallet_pq_keys::Call::migrate_with_proof {
+                address: address.clone(),
+                descriptor,
+                proof: receipt.to_vec().try_into().expect("bounded receipt"),
+            },
         ));
+        assert_eq!(
+            validate(migration_xt.clone()),
+            Err(InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
+            Executive::apply_extrinsic(migration_xt),
+            Err(InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
+            PqKeys::migrate_with_proof(
+                RuntimeOrigin::none(),
+                address.clone(),
+                descriptor,
+                receipt.to_vec().try_into().expect("bounded receipt"),
+            ),
+            Err(pallet_pq_keys::Error::<Runtime>::InvalidMigrationProof.into())
+        );
+        assert!(!pallet_pq_keys::MigratedAccounts::<Runtime>::contains_key(
+            &address
+        ));
+        assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 0);
+
+        // Already-migrated V1 accounts still authorize transfers during freeze.
+        frame_support::assert_ok!(
+            <Runtime as pallet_pq_keys::Config>::RotatingAccountBinder::bind_rotating_in_place(
+                &address, descriptor
+            )
+        );
+        pallet_pq_keys::MigratedAccounts::<Runtime>::insert(&address, ());
         assert!(pallet_pq_keys::MigratedAccounts::<Runtime>::contains_key(
             &address
         ));
@@ -341,7 +371,6 @@ fn production_risc0_verifier_accepts_real_migration_through_runtime() {
                 .descriptor,
             descriptor
         );
-        assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 1);
 
         // Execute a real V1 rotating transfer signed via bittensor-core while frozen.
         let destination = AccountId::new([0xaa; 32]);

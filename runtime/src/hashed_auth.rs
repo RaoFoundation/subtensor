@@ -1553,23 +1553,23 @@ mod pq_migration_policy_tests {
                         (),
                     );
                 }
-                crate::PqKeys::migrate_with_proof(
-                    RuntimeOrigin::none(),
-                    account.clone(),
-                    descriptor,
-                    receipt
-                        .to_vec()
-                        .try_into()
-                        .map_err(|_| DispatchError::Other("fixture receipt bound"))?,
-                )?;
-                assert!(pallet_pq_keys::MigratedAccounts::<Runtime>::contains_key(
+                assert!(PqMigrationAccountState::has_state(&account));
+                assert_eq!(
+                    crate::PqKeys::migrate_with_proof(
+                        RuntimeOrigin::none(),
+                        account.clone(),
+                        descriptor,
+                        receipt
+                            .to_vec()
+                            .try_into()
+                            .map_err(|_| DispatchError::Other("fixture receipt bound"))?,
+                    ),
+                    Err(pallet_pq_keys::Error::<Runtime>::InvalidMigrationProof.into())
+                );
+                assert!(!pallet_pq_keys::MigratedAccounts::<Runtime>::contains_key(
                     &account
                 ));
-                assert_eq!(
-                    pallet_hashed_accounts::Accounts::<Runtime>::get(&account)
-                        .map(|record| record.descriptor),
-                    Some(descriptor)
-                );
+                assert!(pallet_hashed_accounts::Accounts::<Runtime>::get(&account).is_none());
                 if gamma {
                     assert_eq!(
                         pallet_subtensor::GammaBalances::<Runtime>::get(netuid, &account),
