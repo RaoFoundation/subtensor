@@ -42,6 +42,8 @@ class SemverRangeTests(unittest.TestCase):
         self.assertFalse(MOD.range_matches("1.5.0", "= 1.0.0, >= 2.0.0, < 2.5.0"))
         self.assertTrue(MOD.range_matches("1.5.0", ">= 1.0.0, < 2.0.0"))
         self.assertFalse(MOD.range_matches("2.0.0", ">= 1.0.0, < 2.0.0"))
+        self.assertTrue(MOD.range_matches("0.22.0", "<=0.21.0, ==0.22.0, ==0.23.0"))
+        self.assertFalse(MOD.range_matches("0.43.0", "<=0.21.0, ==0.22.0, ==0.23.0"))
 
     def test_partial_versions_caret_tilde_and_trailing_plus(self):
         # H-4: partial versions, prerelease upper bounds, trailing +.

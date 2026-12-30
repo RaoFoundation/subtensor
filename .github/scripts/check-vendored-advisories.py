@@ -251,7 +251,7 @@ def _match_atom(version: Version, tok: str) -> bool:
         if vhi.parts < 3 and not vhi.pre:
             return version >= vlo and version < _next_partial_upper(vhi)
         return version >= vlo and version <= vhi
-    m = re.match(r"^(<=|>=|<|>|=|\^|~)\s*(.+)$", tok)
+    m = re.match(r"^(<=|>=|==|<|>|=|\^|~)\s*(.+)$", tok)
     if not m:
         b = _ver(tok)
         if b.parts < 3 and not b.pre:
@@ -271,7 +271,7 @@ def _match_atom(version: Version, tok: str) -> bool:
         return version > b
     if op == ">=":
         return version >= b
-    if op == "=":
+    if op in ("=", "=="):
         if b.parts < 3 and not b.pre:
             return b <= version < _next_partial_upper(b)
         return version == b
