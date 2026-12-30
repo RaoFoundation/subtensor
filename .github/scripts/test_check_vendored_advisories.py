@@ -23,6 +23,7 @@ EXAMPLE_ADVISORY = {
     "ghsa_id": "GHSA-xxxx-xxxx-xxxx",
     "state": "published",
     "summary": "Synthetic advisory for example-crate",
+    "severity": "critical",
     "identifiers": [{"type": "GHSA", "value": "GHSA-xxxx-xxxx-xxxx"}],
     "vulnerabilities": [
         {"package": {"ecosystem": "rust", "name": "example-crate"},
@@ -212,7 +213,7 @@ class IgnoreListTests(unittest.TestCase):
 def osv_detail(events=None):
     if events is None:
         events = [{"introduced": "0"}, {"fixed": "9.0.0"}]
-    return {"summary": "test advisory", "affected": [
+    return {"summary": "test advisory", "database_specific": {"severity": "HIGH"}, "affected": [
         {"package": {"name": "example-crate", "ecosystem": "crates.io"},
          "ranges": [{"type": "SEMVER", "events": events}]}]}
 
@@ -279,21 +280,24 @@ class RunTests(unittest.TestCase):
                 expected.append(("example-crate", version))
             self.assertEqual(sorted(queried), sorted(expected))
             self.assertEqual(yanked_queried, [("example-crate", version)] if lock_vendor else [])
-            self.assertEqual(out.getvalue().strip(), summary.read_text().strip())
+            summary_text = summary.read_text().strip()
+            self.assertEqual(out.getvalue().split("\n---\n")[0], summary_text.split("\n---\n")[0])
+            self.assertIn("<details>", summary_text)
+            self.summary = summary_text
             return code, out.getvalue()
 
     def test_yanked_version_is_only_a_warning(self):
         code, out = self.run_checker("3.2.0", yanked=True, advisory=dict(EXAMPLE_ADVISORY, vulnerabilities=[]))
         self.assertEqual(code, 0)
         self.assertIn("- Warning: example-crate 3.2.0 (vendor/example-crate): yanked on crates.io.", out)
-        self.assertIn("No blocking findings.", out)
+        self.assertEqual(out.splitlines()[0], "PASS: no Critical/High advisories")
 
     def test_advisories_fail_with_or_without_yank(self):
         no_repo = dict(EXAMPLE_ADVISORY, vulnerabilities=[])
         for yanked in (False, True):
             code, out = self.run_checker("3.1.0", yanked=yanked)
             self.assertEqual(code, 1)
-            self.assertIn("## Findings: 2", out)  # vendored example-crate and locked example-locked
+            self.assertIn("FAIL: 2 Critical/High advisories", out)  # vendored example-crate and locked example-locked
             code, out = self.run_checker("3.2.0", yanked=yanked, osv_hit=True, advisory=no_repo)
             self.assertEqual(code, 1)
             self.assertIn("RUSTSEC-2099-0001", out)
@@ -363,7 +367,7 @@ class RunTests(unittest.TestCase):
                                      detail=detail, workflow=workflow)
         self.assertEqual(code, 0, out)
         self.assertIn("## Accepted by cargo-audit: 2", out)
-        self.assertNotIn("## Findings:", out)
+        self.assertNotIn("FAIL:", out)
 
         # The accepted ID can also be the other record's alias, from .cargo/audit.toml.
         detail = osv_detail()
@@ -385,7 +389,7 @@ class RunTests(unittest.TestCase):
                                      advisory=dict(EXAMPLE_ADVISORY, vulnerabilities=[]),
                                      workflow="cargo audit --ignore RUSTSEC-2099-0002\n")
         self.assertEqual(code, 1, out)
-        self.assertIn("## Findings: 1", out)
+        self.assertIn("FAIL: 1 Critical/High advisories", out)
 
     def test_informational_rustsec_is_a_warning(self):
         no_repo = dict(EXAMPLE_ADVISORY, vulnerabilities=[])
@@ -398,7 +402,7 @@ class RunTests(unittest.TestCase):
                     code, out = self.run_checker("3.2.0", yanked=False, osv_hit=True,
                                                  advisory=no_repo, detail=detail)
                     self.assertEqual(code, 0, out)
-                    self.assertIn("Informational RustSec advisories: 1.", out)
+                    self.assertIn("| Informational RustSec advisories | 1 |", out)
 
     def test_ghsa_and_repo_advisories_are_never_informational(self):
         c = checker.Crate("vendor/example-crate", "example-crate", "3.1.0", None)
@@ -409,8 +413,8 @@ class RunTests(unittest.TestCase):
         advisory = dict(EXAMPLE_ADVISORY, vulnerabilities=[EXAMPLE_ADVISORY["vulnerabilities"][0]])
         code, out = self.run_checker("3.1.0", yanked=False, osv_hit=True, advisory=advisory, detail=detail)
         self.assertEqual(code, 1, out)
-        self.assertIn("## Findings: 1", out)
-        self.assertIn("Informational RustSec advisories: 1.", out)
+        self.assertIn("FAIL: 1 Critical/High advisories", out)
+        self.assertIn("| Informational RustSec advisories | 1 |", out)
 
     def test_cargo_audit_deny_does_not_change_severity_policy(self):
         detail = osv_detail()
@@ -451,6 +455,7 @@ class RunTests(unittest.TestCase):
     def test_high_cvss_vector_blocks(self):
         vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
         detail = osv_detail()
+        detail.pop("database_specific")
         detail["severity"] = [{"type": "CVSS_V3", "score": vector}]
         code, out = self.severity_run(detail=detail)
         self.assertEqual(code, 1, out)
@@ -458,6 +463,7 @@ class RunTests(unittest.TestCase):
         self.assertIn("7.5", out)
 
         advisory = dict(EXAMPLE_ADVISORY, cvss={"vector_string": vector})
+        advisory.pop("severity")
         code, out = self.severity_run(advisory=advisory)
         self.assertEqual(code, 1, out)
         self.assertIn("7.5", out)
@@ -465,15 +471,17 @@ class RunTests(unittest.TestCase):
     def test_medium_cvss_vector_warns(self):
         vector = "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N"
         detail = osv_detail()
+        detail.pop("database_specific")
         detail["severity"] = [{"type": "CVSS_V3", "score": vector}]
         code, out = self.severity_run(detail=detail)
         self.assertEqual(code, 0, out)
         self.assertIn("- Warning: example-crate", out)
         self.assertIn("5.3", out)
         advisory = dict(EXAMPLE_ADVISORY, cvss_severities={"cvss_v3": {"vector_string": vector}})
+        advisory.pop("severity")
         code, out = self.severity_run(advisory=advisory)
         self.assertEqual(code, 0, out)
-        self.assertNotIn("## Findings:", out)
+        self.assertNotIn("FAIL:", out)
         self.assertIn("- Warning: example-crate", out)
 
     def test_label_only_severity(self):
@@ -486,15 +494,21 @@ class RunTests(unittest.TestCase):
                 code, out = self.severity_run(advisory=dict(EXAMPLE_ADVISORY, severity=label.lower()))
                 self.assertEqual(code, expected, out)
 
-    def test_no_severity_data_blocks(self):
-        code, out = self.severity_run(detail=osv_detail())
-        self.assertEqual(code, 1, out)
-        self.assertIn("unknown (no severity data; blocking)", out)
-        code, out = self.severity_run(advisory=EXAMPLE_ADVISORY)
-        self.assertEqual(code, 1, out)
-        self.assertIn("unknown (no severity data; blocking)", out)
+    def test_no_severity_data_warns(self):
+        detail = osv_detail()
+        detail.pop("database_specific")
+        code, out = self.severity_run(detail=detail)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines()[0], "PASS: no Critical/High advisories")
+        self.assertIn("unrated (no severity data)", out)
+        self.assertIn("| Unrated advisories | 1 |", out)
+        advisory = dict(EXAMPLE_ADVISORY)
+        advisory.pop("severity")
+        code, out = self.severity_run(advisory=advisory)
+        self.assertEqual(code, 0, out)
+        self.assertIn("unrated (no severity data)", out)
 
-    def test_unparseable_cvss_vector_fails(self):
+    def test_unparseable_cvss_vector_without_label_fails(self):
         for kind, vector in (("CVSS_V3", "garbage"),
                              ("CVSS_V3", "CVSS:3.1/AV:N/AC:L"),
                              ("CVSS_V3", "CVSS:3.1/AV:X/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"),
@@ -502,26 +516,86 @@ class RunTests(unittest.TestCase):
                              ("CVSS_V4", "CVSS:4.0/AV:N")):
             with self.subTest(vector=vector):
                 detail = osv_detail()
+                detail.pop("database_specific")
                 detail["severity"] = [{"type": kind, "score": vector}]
-                detail["database_specific"] = {"severity": "LOW"}
                 code, out = self.severity_run(detail=detail)
                 self.assertEqual(code, 2, out)
-                self.assertIn("unparseable CVSS vector", out)
-                advisory = dict(EXAMPLE_ADVISORY, severity="low", cvss={"vector_string": vector})
+                self.assertTrue(out.startswith("ERROR: "), out)
+                self.assertIn("unparseable CVSS vector", out.splitlines()[0])
+                advisory = dict(EXAMPLE_ADVISORY, cvss={"vector_string": vector})
+                advisory.pop("severity")
                 code, out = self.severity_run(advisory=advisory)
                 self.assertEqual(code, 2, out)
-                self.assertIn("unparseable CVSS vector", out)
+                self.assertIn("unparseable CVSS vector", out.splitlines()[0])
 
-    def test_cvss_v4_uses_label_or_blocks(self):
-        vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N"
-        for label, expected in (("HIGH", 1), ("MODERATE", 0), (None, 1)):
+    def test_unparseable_cvss_vector_with_label_uses_label(self):
+        for label, expected in (("LOW", 0), ("HIGH", 1)):
             with self.subTest(label=label):
                 detail = osv_detail()
+                detail["severity"] = [{"type": "CVSS_V3", "score": "garbage"}]
+                detail["database_specific"] = {"severity": label}
+                code, out = self.severity_run(detail=detail)
+                self.assertEqual(code, expected, out)
+                advisory = dict(EXAMPLE_ADVISORY, severity=label.lower(), cvss={"vector_string": "garbage"})
+                code, out = self.severity_run(advisory=advisory)
+                self.assertEqual(code, expected, out)
+
+    def test_cvss_v4_uses_label_or_warns(self):
+        vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N"
+        for label, expected in (("HIGH", 1), ("MODERATE", 0), (None, 0)):
+            with self.subTest(label=label):
+                detail = osv_detail()
+                detail.pop("database_specific")
                 detail["severity"] = [{"type": "CVSS_V4", "score": vector}]
                 if label:
                     detail["database_specific"] = {"severity": label}
                 code, out = self.severity_run(detail=detail)
                 self.assertEqual(code, expected, out)
+
+    def test_verdict_and_blocking_table_format(self):
+        advisory = dict(EXAMPLE_ADVISORY, vulnerabilities=[EXAMPLE_ADVISORY["vulnerabilities"][0]])
+        code, out = self.run_checker("3.1.0", yanked=True, advisory=advisory)
+        self.assertEqual(code, 1, out)
+        expected = "\n".join([
+            "FAIL: 1 Critical/High advisories",
+            "",
+            "| Crate | Version | Advisory | Severity | Fixed version |",
+            "|---|---|---|---|---|",
+            "| example-crate | 3.1.0 | GHSA-xxxx-xxxx-xxxx | Critical | 3.2.0 |",
+            "",
+            "---",
+        ])
+        self.assertTrue(out.startswith(expected + "\n"), out)
+        self.assertTrue(self.summary.startswith(expected + "\n"), self.summary)
+        below = self.summary.split("\n---\n", 1)[1].lstrip()
+        self.assertTrue(below.startswith("<details>\n<summary>"), below)
+        self.assertLess(below.index("## Counts"), below.index("## Warnings:"))
+        self.assertTrue(self.summary.endswith("</details>"), self.summary)
+
+        code, out = self.run_checker("3.2.0", yanked=False, advisory=advisory)
+        self.assertEqual(code, 0, out)
+        for text in (out, self.summary):
+            self.assertEqual(text.splitlines()[0], "PASS: no Critical/High advisories")
+            self.assertNotIn("| Crate | Version | Advisory | Severity | Fixed version |", text)
+
+    def test_tool_errors_start_with_error_line(self):
+        advisory = dict(EXAMPLE_ADVISORY, vulnerabilities=[{
+            "package": {"ecosystem": "rust", "name": "example-crate"},
+            "vulnerable_version_range": "unknown", "patched_versions": ""}])
+        code, out = self.run_checker("3.1.0", yanked=False, advisory=advisory)
+        self.assertEqual(code, 2, out)
+        self.assertTrue(out.startswith("ERROR: unparseable advisory range:"), out)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            out = io.StringIO()
+            with mock.patch.object(checker, "run", side_effect=checker.SourceError("OSV: source unreachable")), \
+                 mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), \
+                 contextlib.redirect_stdout(out):
+                code = checker.main(["--root", tmp])
+            self.assertEqual(code, 2)
+            self.assertEqual(out.getvalue(), "ERROR: OSV: source unreachable\n")
+            self.assertEqual(summary.read_text(), out.getvalue())
 
     def test_cvss_v3_base_scores(self):
         cases = [
@@ -537,6 +611,7 @@ class RunTests(unittest.TestCase):
 
     def test_missing_severity_uses_alias_severity(self):
         detail = osv_detail()
+        detail.pop("database_specific")
         detail["aliases"] = [EXAMPLE_ADVISORY["ghsa_id"]]
         advisory = dict(EXAMPLE_ADVISORY, severity="medium",
                         vulnerabilities=[EXAMPLE_ADVISORY["vulnerabilities"][0]])
@@ -547,7 +622,7 @@ class RunTests(unittest.TestCase):
         code, out = self.run_checker("3.1.0", yanked=False, osv_hit=True,
                                      detail=detail, advisory=advisory)
         self.assertEqual(code, 1, out)
-        self.assertIn("## Findings: 2", out)
+        self.assertIn("FAIL: 2 Critical/High advisories", out)
 
 
 if __name__ == "__main__":

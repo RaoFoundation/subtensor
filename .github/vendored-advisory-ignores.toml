@@ -66,3 +66,15 @@ id = "GHSA-2vgh-3wfw-qj7c"
 crate = "hickory-proto"
 version = "0.24.4"
 reason = "DNSSEC validation issue. No dnssec* feature is enabled. See .github/workflows/cargo-audit.yml:88-90,119-124."
+
+[[ignore]]
+id = "GHSA-36hh-v3qg-5jq4"
+crate = "pyo3"
+version = "0.23.5"
+reason = "The affected optimized iterators were added in 0.24.0; RUSTSEC-2026-0176 marks <0.24.0 as unaffected. See https://rustsec.org/advisories/RUSTSEC-2026-0176.html and pyo3 0.23.5 src/types/list.rs:533-590, src/types/tuple.rs:361-393."
+
+[[ignore]]
+id = "GHSA-vxx9-2994-q338"
+crate = "yamux"
+version = "0.12.1"
+reason = "Upstream advisory lists only 0.13.9 as affected; 0.12.1 rejects the oversized SYN frame before creating the stream (src/connection.rs:621-643). See https://github.com/libp2p/rust-yamux/security/advisories/GHSA-vxx9-2994-q338."
