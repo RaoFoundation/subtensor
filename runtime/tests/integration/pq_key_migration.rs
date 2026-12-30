@@ -449,3 +449,45 @@ fn drand_adapter_preserves_sr25519_offchain_signing() {
         ));
     });
 }
+
+#[test]
+fn clear_invalid_bindings_migration_restores_target_account_in_runtime() {
+    use frame_support::traits::{Currency, OnRuntimeUpgrade};
+    use sp_core::crypto::Ss58Codec;
+
+    let account = AccountId::from_ss58check("5GYLM5xLj3rDmMLCYeagfbZG8Pa7V3jaxFGcPyzYc6YR7iYC")
+        .expect("valid target ss58");
+    let target_commitment = pallet_pq_keys::KeyCommitment {
+        alg: pallet_pq_keys::KeyAlg::MlDsa65,
+        hash: sp_core::H256::from_slice(
+            &hex::decode("6d02bcd2e91844ba383cf7cead4b44d3d5764f2648b1f4a72354711b1cbbfb72")
+                .expect("valid hex"),
+        ),
+    };
+    let mut ext = new_test_ext();
+    ext.execute_with(|| {
+        let _ = Balances::deposit_creating(&account, INITIAL_BALANCE);
+        frame_system::Pallet::<Runtime>::inc_sufficients(&account);
+        pallet_pq_keys::PqCommitmentOf::<Runtime>::insert(&account, target_commitment);
+        assert!(PqKeys::is_bound(&account));
+        assert!(!PqKeys::is_ec_allowed(&account));
+        assert_eq!(frame_system::Pallet::<Runtime>::sufficients(&account), 1);
+
+        let w = pallet_pq_keys::migrations::clear_invalid_bindings::Migration::<Runtime>::on_runtime_upgrade();
+        assert!(w.ref_time() > 0);
+        assert!(!PqKeys::is_bound(&account));
+        assert!(PqKeys::is_ec_allowed(&account));
+        assert!(!pallet_pq_keys::PqCommitmentOf::<Runtime>::contains_key(
+            &account
+        ));
+        assert_eq!(frame_system::Pallet::<Runtime>::sufficients(&account), 0);
+        assert_eq!(frame_system::Pallet::<Runtime>::providers(&account), 1);
+        assert_eq!(Balances::free_balance(&account), INITIAL_BALANCE);
+
+        // Second run is a one-read no-op.
+        let w2 = pallet_pq_keys::migrations::clear_invalid_bindings::Migration::<Runtime>::on_runtime_upgrade();
+        let db: frame_support::weights::RuntimeDbWeight =
+            <Runtime as frame_system::Config>::DbWeight::get();
+        assert_eq!(w2, db.reads(1));
+    });
+}

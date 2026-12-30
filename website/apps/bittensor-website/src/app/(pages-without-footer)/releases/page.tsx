@@ -23,6 +23,14 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v607',
+    date: 'Proposed',
+    title: 'Clear invalid proof-based post-quantum bindings',
+    summary:
+      'Raises the runtime spec to 607 (transaction_version stays 3), keeps proof-based post-quantum migrations off, and runs a one-shot migration clearing six invalid proof-based bindings from blocks 9,832,964 to 9,833,874 so those accounts regain classical signing access.',
+    href: '/releases/v607-upgrade',
+  },
+  {
     tag: 'v606',
     date: 'Proposed',
     title: 'Disable proof-based post-quantum migrations',

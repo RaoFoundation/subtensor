@@ -11,6 +11,7 @@ codec = { workspace = true, features = ["derive"] }
 scale-info = { workspace = true, features = ["derive"] }
 frame-support.workspace = true
 frame-system.workspace = true
+log.workspace = true
 frame-benchmarking = { workspace = true, optional = true }
 bip32 = { version = "0.5.3", default-features = false, features = ["secp256k1"], optional = true }
 sp-core.workspace = true
@@ -61,6 +62,7 @@ std = [
     "scale-info/std",
     "frame-support/std",
     "frame-system/std",
+    "log/std",
     "frame-benchmarking?/std",
     "bip32?/std",
     "sp-core/std",

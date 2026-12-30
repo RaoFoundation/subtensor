@@ -347,7 +347,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 606,
+    spec_version: 607,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -2623,6 +2623,8 @@ type Migrations = (
     >,
     // One-shot reconciliation of SubnetAlphaOut against live alpha claims plus AlphaBurned.
     pallet_subtensor::migrations::migrate_reconcile_alpha_accounting::Migration<Runtime>,
+    // One-shot cleanup of the six invalid proof-based PqKeys bindings from blocks 9,832,964–9,833,874.
+    pallet_pq_keys::migrations::clear_invalid_bindings::Migration<Runtime>,
 );
 
 // Unchecked extrinsic type as expected by this runtime.
