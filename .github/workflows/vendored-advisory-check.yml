@@ -12,6 +12,8 @@ on:
     paths:
       - "vendor/**"
       - "Cargo.lock"
+      - ".cargo/audit.toml"
+      - ".github/workflows/cargo-audit.yml"
       - ".github/scripts/check-vendored-advisories.py"
       - ".github/scripts/test_check_vendored_advisories.py"
       - ".github/vendored-advisory-ignores.toml"
@@ -21,6 +23,8 @@ on:
     paths:
       - "vendor/**"
       - "Cargo.lock"
+      - ".cargo/audit.toml"
+      - ".github/workflows/cargo-audit.yml"
       - ".github/scripts/check-vendored-advisories.py"
       - ".github/scripts/test_check_vendored_advisories.py"
       - ".github/vendored-advisory-ignores.toml"
@@ -45,6 +49,8 @@ jobs:
             vendor/**/Cargo.toml
             vendor/**/.cargo_vcs_info.json
             /Cargo.lock
+            /.cargo/audit.toml
+            /.github/workflows/cargo-audit.yml
             .github/scripts/check-vendored-advisories.py
             .github/scripts/test_check_vendored_advisories.py
             .github/vendored-advisory-ignores.toml

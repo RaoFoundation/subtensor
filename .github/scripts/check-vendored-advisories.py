@@ -14,6 +14,10 @@ The repository advisories already fetched are also matched against the other
 locked packages by package name. cargo audit covers only RustSec; this check
 adds GitHub advisories through OSV and upstream repositories.
 
+Advisories already accepted by cargo audit are read from
+.github/workflows/cargo-audit.yml and .cargo/audit.toml. Informational RustSec
+advisories are warnings, matching cargo audit's default policy.
+
 Usage: check-vendored-advisories.py [--root DIR] [--ignore FILE]
 
 Exit status: 0 = no advisory findings, 1 = advisory findings, 2 = a source or input failed
@@ -27,6 +31,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 import time
 import tomllib
@@ -261,7 +266,7 @@ def github_repo(url) -> str | None:
 def _load_toml(path: Path) -> dict:
     try:
         return tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as e:
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as e:
         raise SourceError(f"cannot read {path}: {e}")
 
 
@@ -388,6 +393,11 @@ class Finding:
     patched: str
     aliases: set = field(default_factory=set)
     ignored_by: dict | None = None
+    cargo_audit_id: str | None = None
+    informational: str | None = None
+
+    def open(self):
+        return not (self.ignored_by or self.cargo_audit_id or self.informational)
 
     def ids(self):
         return {self.advisory, *self.aliases}
@@ -575,6 +585,148 @@ def apply_ignores(findings: list[Finding], ignores: list[dict]) -> None:
                     f.ignored_by = e
 
 
+AUDIT_WORKFLOW = ".github/workflows/cargo-audit.yml"
+AUDIT_CONFIG = ".cargo/audit.toml"
+AUDIT_ID = re.compile(r"(?:RUSTSEC-\d{4}-\d{4,}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}|CVE-\d{4}-\d{4,})", re.I)
+
+
+def load_cargo_audit(root: Path) -> tuple[set[str], set[str]]:
+    """Read cargo-audit's accepted advisory IDs and its denied warning kinds."""
+    accepted: set[str] = set()
+    denied: set[str] = set()
+    wf = root / AUDIT_WORKFLOW
+    try:
+        lines = wf.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as e:
+        raise SourceError(f"cannot read {wf}: {e}")
+
+    commands = []
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        number = i + 1
+        i += 1
+        if not line or line.startswith("#"):
+            continue
+        if re.fullmatch(r"(?:-\s+)?name:\s*cargo audit", line):
+            continue
+        m = re.search(r"(?:^|\s)cargo\s+audit(?=\s|$)", line)
+        if not m:
+            if re.search(r"(?:^|\s)--ignore(?:\s|=|$)", line):
+                raise SourceError(f"{wf}:{number}: --ignore outside a cargo audit command")
+            continue
+        command = line[m.start():].strip()
+        while command.endswith("\\"):
+            command = command[:-1]
+            if i >= len(lines):
+                raise SourceError(f"{wf}:{number}: unterminated cargo audit command")
+            nxt = lines[i].strip()
+            i += 1
+            if not nxt or nxt.startswith("#"):
+                raise SourceError(f"{wf}:{i}: unexpected line in cargo audit command")
+            command += " " + nxt
+        try:
+            args = shlex.split(command, comments=True)
+        except ValueError as e:
+            raise SourceError(f"{wf}:{number}: cannot parse cargo audit command: {e}")
+        commands.append(args)
+    if not commands:
+        raise SourceError(f"{wf}: no cargo audit command found")
+
+    for args in commands:
+        j = 2
+        while j < len(args):
+            arg = args[j]
+            j += 1
+            option, eq, value = arg.partition("=")
+            if option not in ("--ignore", "--deny", "-D"):
+                if arg.startswith("-D") and len(arg) > 2:
+                    denied.add(arg[2:])
+                elif arg in ("&&", "||", ";", "|"):
+                    raise SourceError(f"{wf}: unsupported shell operator in cargo audit command: {arg}")
+                continue
+            if not eq:
+                if j >= len(args):
+                    raise SourceError(f"{wf}: {option} has no value")
+                value = args[j]
+                j += 1
+            if option == "--ignore":
+                if not AUDIT_ID.fullmatch(value):
+                    raise SourceError(f"{wf}: invalid --ignore advisory ID {value!r}")
+                accepted.add(value)
+            else:
+                denied.add(value)
+
+    cfg = _load_toml(root / AUDIT_CONFIG)
+    advisories = cfg.get("advisories")
+    if not isinstance(advisories, dict):
+        raise SourceError(f"{root / AUDIT_CONFIG}: missing or invalid [advisories] table")
+    unknown = set(advisories) - {"ignore"}
+    if unknown:
+        raise SourceError(f"{root / AUDIT_CONFIG}: unsupported [advisories] keys {sorted(unknown)}")
+    entries = advisories.get("ignore", [])
+    if not isinstance(entries, list):
+        raise SourceError(f"{root / AUDIT_CONFIG}: [advisories] ignore must be a list")
+    for value in entries:
+        if not isinstance(value, str) or not AUDIT_ID.fullmatch(value):
+            raise SourceError(f"{root / AUDIT_CONFIG}: invalid ignored advisory ID {value!r}")
+        accepted.add(value)
+    invalid = denied - {"warnings", "unmaintained", "unsound", "yanked"}
+    if invalid:
+        raise SourceError(f"{wf}: unsupported cargo audit --deny values {sorted(invalid)}")
+    return accepted, denied
+
+
+def osv_informational(detail: dict, c: Crate, advisory: str) -> str | None:
+    """Informational category of a RUSTSEC record; GHSA advisories are never informational."""
+    if not advisory.startswith("RUSTSEC-"):
+        return None
+    candidates = [detail.get("database_specific")]
+    for aff in detail.get("affected") or []:
+        pkg = aff.get("package") or {}
+        if _norm(pkg.get("name") or "") == _norm(c.name):
+            candidates.append(aff.get("database_specific"))
+    for db in candidates:
+        if db is None:
+            continue
+        if not isinstance(db, dict):
+            raise SourceError(f"OSV {advisory}: malformed database_specific")
+        value = db.get("informational")
+        if value is None:
+            continue
+        if value not in ("unmaintained", "unsound", "notice"):
+            raise SourceError(f"OSV {advisory}: unknown informational category {value!r}")
+        return value
+    return None
+
+
+def apply_cargo_audit(findings: list[Finding], accepted: set[str], denied: set[str]) -> None:
+    # Repository advisories may not list the RUSTSEC aliases recorded by OSV.
+    osv_aliases = {}
+    for f in findings:
+        if f.source == "OSV":
+            key = (f.crate.name, f.crate.version)
+            osv_aliases.setdefault(key, []).append(f.ids())
+    for f in findings:
+        ids = f.ids()
+        changed = True
+        while changed:
+            changed = False
+            for group in osv_aliases.get((f.crate.name, f.crate.version), []):
+                if ids & group and not group <= ids:
+                    ids |= group
+                    changed = True
+        if f.ignored_by is None:
+            matches = sorted(ids & accepted)
+            if matches:
+                f.cargo_audit_id = matches[0]
+                f.informational = None
+        else:
+            f.informational = None
+        if f.informational and ("warnings" in denied or f.informational in denied):
+            f.informational = None
+
+
 # --------------------------------------------------------------------------
 # Report
 # --------------------------------------------------------------------------
@@ -591,8 +743,10 @@ HEADER = ("| Crate | Version | Path | Source | Advisory | Summary | Patched |\n"
 
 def build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors, yanked=(),
                  locked_count=0, unused_count=0) -> str:
-    active = [f for f in findings if not f.ignored_by]
+    active = [f for f in findings if f.open()]
     ignored = [f for f in findings if f.ignored_by]
+    accepted = [f for f in findings if not f.ignored_by and f.cargo_audit_id]
+    informational = [f for f in findings if not f.ignored_by and not f.cargo_audit_id and f.informational]
     repos = {c.repo.lower() for c in crates if c.repo}
     lines = ["# Crate advisory check", "",
              f"Checked {locked_count} unique Cargo.lock packages and {len(crates)} vendored crates present in Cargo.lock "
@@ -603,6 +757,19 @@ def build_report(crates, findings, ignores, unchecked, unparsed, not_published, 
         lines += [f"## Findings: {len(active)}", "", HEADER] + [_row(f) for f in active] + [""]
     elif not errors:
         lines += ["No unignored findings.", ""]
+    if accepted:
+        lines += [f"## Accepted by cargo-audit: {len(accepted)}", "",
+                  "<details>", f"<summary>Show {len(accepted)} findings accepted in {AUDIT_WORKFLOW} or {AUDIT_CONFIG}</summary>", "",
+                  "| Crate | Version | Advisory | Accepted cargo-audit ID |", "|---|---|---|---|"] + [
+                  f"| {f.crate.name} | {f.crate.version} | {f.advisory} | {f.cargo_audit_id} |" for f in accepted] + [
+                  "", "</details>", ""]
+    if informational:
+        lines += [f"## Warnings: informational RustSec advisories: {len(informational)}", "",
+                  "<details>", f"<summary>Show {len(informational)} informational advisories</summary>", "",
+                  "| Crate | Version | Advisory | Category | Summary |", "|---|---|---|---|---|"] + [
+                  f"| {f.crate.name} | {f.crate.version} | {f.advisory} | {f.informational} | "
+                  f"{' '.join(f.summary.splitlines()).replace('|', '/')} |" for f in informational] + [
+                  "", "</details>", ""]
     if yanked:
         lines += [f"## Warnings: yanked versions on crates.io: {len(yanked)}", "",
                   "| Crate | Version | Path |", "|---|---|---|"] + [
@@ -638,6 +805,7 @@ def run(root: Path, ignore_path: Path) -> int:
     all_vendored = enumerate_crates(root)
     crates = [c for c in all_vendored if (c.name, c.version) in locked_pairs]
     ignores = load_ignores(ignore_path)
+    accepted, denied = load_cargo_audit(root)
     findings: list[Finding] = []
     unparsed: list[str] = []
 
@@ -688,7 +856,8 @@ def run(root: Path, ignore_path: Path) -> int:
                         unparsed.append(f"{c.name} {c.version} ({c.path}): OSV {i}: {e}")
                         continue
                     findings.append(Finding(c, "OSV", i, d.get("summary") or "", osv_fixed(d, c.name),
-                                            set(d.get("aliases") or [])))
+                                            set(d.get("aliases") or []),
+                                            informational=osv_informational(d, c, i)))
     except SourceError as e:
         errors.append(f"OSV: {e}")
 
@@ -705,6 +874,7 @@ def run(root: Path, ignore_path: Path) -> int:
 
     errors += [f"unparseable advisory range: {u}" for u in dict.fromkeys(unparsed)]
     apply_ignores(findings, ignores)
+    apply_cargo_audit(findings, accepted, denied)
     unchecked = [c for c in crates if not c.repo]
     report = build_report(crates, findings, ignores, unchecked, unparsed, not_published, errors, yanked,
                           len(locked), len(all_vendored) - len(crates))
@@ -718,7 +888,7 @@ def run(root: Path, ignore_path: Path) -> int:
             print(f"::warning::stale ignore entry {e['id']} matched nothing")
     if errors:
         return 2
-    return 1 if any(not f.ignored_by for f in findings) else 0
+    return 1 if any(f.open() for f in findings) else 0
 
 
 def main(argv=None) -> int:

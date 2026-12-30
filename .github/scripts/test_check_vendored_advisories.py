@@ -219,7 +219,7 @@ def osv_detail(events=None):
 
 class RunTests(unittest.TestCase):
     def run_checker(self, version, yanked=True, osv_hit=False, advisory=None, detail=None,
-                    lock_vendor=True, chunks=False):
+                    lock_vendor=True, workflow=None, audit_config=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             crate = root / "vendor" / "risc0-zkvm"
@@ -245,6 +245,12 @@ class RunTests(unittest.TestCase):
                 '[[package]]\nname = "risc0-groth16"\nversion = "3.0.6"\n'
                 'source = "registry+https://github.com/rust-lang/crates.io-index"\n')
             (root / "Cargo.lock").write_text(lock)
+            (root / ".github" / "workflows").mkdir(parents=True)
+            (root / ".cargo").mkdir()
+            (root / checker.AUDIT_WORKFLOW).write_text(
+                workflow if workflow is not None else "      - name: cargo audit\n        run: cargo audit\n")
+            (root / checker.AUDIT_CONFIG).write_text(
+                audit_config if audit_config is not None else "[advisories]\nignore = []\n")
             ignore = root / "ignore.toml"
             ignore.write_text("# no ignored advisories\n")
             summary = root / "summary.md"
@@ -337,6 +343,105 @@ class RunTests(unittest.TestCase):
         with mock.patch.object(checker, "http", side_effect=http):
             self.assertEqual(checker.osv_query(pairs), {})
         self.assertEqual(sizes, [1000, 1000, 1])
+
+    def audit_workflow(self, *args):
+        lines = ["      - name: cargo audit", "        run: |",
+                 "          # cargo audit --ignore RUSTSEC-2099-9999",
+                 "          cargo audit \\"]
+        for n, arg in enumerate(args):
+            lines.append("                      " + arg + (" \\" if n + 1 < len(args) else ""))
+        if not args:
+            lines[2] = "          cargo audit"
+            lines = lines[:3]
+        return "\n".join(lines) + "\n"
+
+    def test_cargo_audit_accepts_osv_and_repo_findings_by_alias(self):
+        advisory = dict(GHSA_2HWM, vulnerabilities=[GHSA_2HWM["vulnerabilities"][0]])
+        detail = osv_detail()
+        detail["aliases"] = [GHSA_2HWM["ghsa_id"]]
+        workflow = self.audit_workflow("--ignore RUSTSEC-2099-0001")
+        code, out = self.run_checker("3.1.0", yanked=False, osv_hit=True, advisory=advisory,
+                                     detail=detail, workflow=workflow)
+        self.assertEqual(code, 0, out)
+        self.assertIn("## Accepted by cargo-audit: 2", out)
+        self.assertNotIn("## Findings:", out)
+
+        # The accepted ID can also be the other record's alias, from .cargo/audit.toml.
+        detail = osv_detail()
+        detail["aliases"] = ["RUSTSEC-2099-0002"]
+        code, out = self.run_checker("3.2.0", yanked=False, osv_hit=True,
+                                     advisory=dict(GHSA_2HWM, vulnerabilities=[]), detail=detail,
+                                     audit_config='[advisories]\nignore = ["RUSTSEC-2099-0002"]\n')
+        self.assertEqual(code, 0, out)
+        self.assertIn("## Accepted by cargo-audit: 1", out)
+
+        # A commented-out ID does not accept anything.
+        code, out = self.run_checker("3.2.0", yanked=False, osv_hit=True,
+                                     advisory=dict(GHSA_2HWM, vulnerabilities=[]),
+                                     workflow="# cargo audit --ignore RUSTSEC-2099-0001\ncargo audit\n")
+        self.assertEqual(code, 1, out)
+
+    def test_unrelated_advisory_is_not_accepted_by_cargo_audit(self):
+        code, out = self.run_checker("3.2.0", yanked=False, osv_hit=True,
+                                     advisory=dict(GHSA_2HWM, vulnerabilities=[]),
+                                     workflow="cargo audit --ignore RUSTSEC-2099-0002\n")
+        self.assertEqual(code, 1, out)
+        self.assertIn("## Findings: 1", out)
+
+    def test_informational_rustsec_is_a_warning(self):
+        no_repo = dict(GHSA_2HWM, vulnerabilities=[])
+        for category in ("unmaintained", "unsound", "notice"):
+            for top_level in (False, True):
+                with self.subTest(category=category, top_level=top_level):
+                    detail = osv_detail()
+                    target = detail if top_level else detail["affected"][0]
+                    target["database_specific"] = {"informational": category}
+                    code, out = self.run_checker("3.2.0", yanked=False, osv_hit=True,
+                                                 advisory=no_repo, detail=detail)
+                    self.assertEqual(code, 0, out)
+                    self.assertIn("## Warnings: informational RustSec advisories: 1", out)
+
+    def test_ghsa_and_repo_advisories_are_never_informational(self):
+        c = checker.Crate("vendor/risc0-zkvm", "risc0-zkvm", "3.1.0", None)
+        detail = osv_detail()
+        detail["database_specific"] = {"informational": "unmaintained"}
+        self.assertIsNone(checker.osv_informational(detail, c, "GHSA-2222-3333-4444"))
+        detail["aliases"] = [GHSA_2HWM["ghsa_id"]]
+        advisory = dict(GHSA_2HWM, vulnerabilities=[GHSA_2HWM["vulnerabilities"][0]])
+        code, out = self.run_checker("3.1.0", yanked=False, osv_hit=True, advisory=advisory, detail=detail)
+        self.assertEqual(code, 1, out)
+        self.assertIn("## Findings: 1", out)
+        self.assertIn("## Warnings: informational RustSec advisories: 1", out)
+
+    def test_cargo_audit_deny_makes_informational_a_failure(self):
+        detail = osv_detail()
+        detail["affected"][0]["database_specific"] = {"informational": "unmaintained"}
+        code, out = self.run_checker("3.2.0", yanked=False, osv_hit=True,
+                                     advisory=dict(GHSA_2HWM, vulnerabilities=[]), detail=detail,
+                                     workflow="cargo audit -D warnings\n")
+        self.assertEqual(code, 1, out)
+
+    def test_malformed_cargo_audit_configuration_fails(self):
+        cases = [
+            {"workflow": "jobs: {}\n"},
+            {"workflow": "cargo audit --ignore\n"},
+            {"workflow": "cargo audit --ignore '$DYNAMIC'\n"},
+            {"workflow": 'cargo audit --ignore "RUSTSEC-2099-0001\n'},
+            {"workflow": "cargo audit \\\n"},
+            {"audit_config": "[advisories\nignore = []"},
+            {"audit_config": "[other]\nx = 1\n"},
+            {"audit_config": '[advisories]\nignore = "RUSTSEC-2099-0001"\n'},
+            {"audit_config": "[advisories]\nignore = [1]\n"},
+        ]
+        for case in cases:
+            with self.subTest(case=case), self.assertRaises(checker.SourceError):
+                self.run_checker("3.2.0", **case)
+
+    def test_missing_cargo_audit_files_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(checker.SourceError):
+                checker.load_cargo_audit(root)
 
 
 if __name__ == "__main__":
