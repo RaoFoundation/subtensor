@@ -75,8 +75,9 @@ jobs:
         run: python3 .github/scripts/check-vendored-advisories.py
 
       - name: Save auditor verdict cache
-        # Only main writes the shared cache; pull request caches stay in their own ref scope.
-        if: always() && github.ref == 'refs/heads/main' && steps.cache-restore.outputs.cache-hit != 'true'
+        # Pull requests never write the cache, so a PR cannot poison the cache its base restores.
+        # Push and schedule run on main; workflow_dispatch saves to the ref it was started on.
+        if: always() && github.event_name != 'pull_request' && steps.cache-restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .cache/advisory-auditor
