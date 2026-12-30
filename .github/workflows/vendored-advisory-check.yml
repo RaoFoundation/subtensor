@@ -5,19 +5,31 @@ on:
     paths:
       - 'vendor/**'
       - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - 'node/**'
+      - 'runtime/**'
+      - 'pallets/**'
+      - 'precompiles/**'
       - '.cargo/audit.toml'
       - '.github/workflows/cargo-audit.yml'
       - '.github/workflows/vendored-advisory-check.yml'
       - '.github/scripts/check-vendored-advisories.py'
+      - '.github/scripts/test_check_vendored_advisories.py'
   push:
     branches: [main]
     paths:
       - 'vendor/**'
       - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - 'node/**'
+      - 'runtime/**'
+      - 'pallets/**'
+      - 'precompiles/**'
       - '.cargo/audit.toml'
       - '.github/workflows/cargo-audit.yml'
       - '.github/workflows/vendored-advisory-check.yml'
       - '.github/scripts/check-vendored-advisories.py'
+      - '.github/scripts/test_check_vendored_advisories.py'
   schedule:
     - cron: '17 8 * * *'
   workflow_dispatch:
@@ -26,6 +38,10 @@ on:
         description: Behave as if OPENAI_API_KEY is unavailable (fork-style check)
         type: boolean
         default: false
+      audit_pull_request:
+        description: Pull request number whose files are audited as data with the secret (maintainer re-run for fork PRs)
+        type: string
+        default: ''
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -36,49 +52,117 @@ permissions:
 
 jobs:
   check-vendored-advisories:
-    # Fork pull requests run the checked-out PR code on a GitHub-hosted runner
-    # and never receive OPENAI_API_KEY; they judge candidates from the base
-    # branch verdict cache only.
+    # Fork pull requests run on a GitHub-hosted runner and never receive secrets.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || 'ci-light' }}
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 1
+          persist-credentials: false
 
-      - name: Resolve auditor cache prefix
-        id: auditor-cache
+      # The checker runs from the base branch, never from the pull request, so
+      # pull request files are data only. Before the checker exists on the base
+      # branch (the pull request that introduces it), the checked-out copy is used.
+      - name: Load trusted checker from the base branch
+        id: trusted
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          AUDIT_PR: ${{ inputs.audit_pull_request }}
         run: |
-          script=.github/scripts/check-vendored-advisories.py
-          prompt=$(sed -n 's/^PROMPT_VERSION = "\(.*\)"/\1/p' "$script")
-          model=$(sed -n 's/^DEFAULT_MODEL = "\(.*\)"/\1/p' "$script")
-          if [ -z "$prompt" ] || [ -z "$model" ]; then
-            echo "ERROR: cannot read PROMPT_VERSION or DEFAULT_MODEL from $script"
-            exit 2
+          set -euo pipefail
+          trusted_dir="$RUNNER_TEMP/advisory-trusted"
+          data_dir="$GITHUB_WORKSPACE"
+          mkdir -p "$trusted_dir"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            git fetch -q --depth=1 origin "$BASE_REF"
+            if git cat-file -e "FETCH_HEAD:.github/scripts/check-vendored-advisories.py" 2>/dev/null; then
+              git show "FETCH_HEAD:.github/scripts/check-vendored-advisories.py" > "$trusted_dir/check-vendored-advisories.py"
+              git show "FETCH_HEAD:.github/scripts/test_check_vendored_advisories.py" > "$trusted_dir/test_check_vendored_advisories.py" || true
+            else
+              echo "Base branch has no checker yet; using the checked-out copy."
+              cp .github/scripts/check-vendored-advisories.py .github/scripts/test_check_vendored_advisories.py "$trusted_dir/"
+            fi
+          else
+            cp .github/scripts/check-vendored-advisories.py .github/scripts/test_check_vendored_advisories.py "$trusted_dir/"
           fi
-          echo "prefix=advisory-auditor-${prompt}-${model}-" >> "$GITHUB_OUTPUT"
+          if [ -n "${AUDIT_PR:-}" ]; then
+            case "$AUDIT_PR" in
+              *[!0-9]*) echo "ERROR: audit_pull_request must be a number"; exit 2 ;;
+            esac
+            data_dir="$RUNNER_TEMP/advisory-pr-$AUDIT_PR"
+            git init -q "$data_dir"
+            git -C "$data_dir" fetch -q --depth=1 "https://github.com/$GITHUB_REPOSITORY" "refs/pull/$AUDIT_PR/head"
+            git -C "$data_dir" checkout -q FETCH_HEAD
+          fi
+          echo "dir=$trusted_dir" >> "$GITHUB_OUTPUT"
+          echo "data=$data_dir" >> "$GITHUB_OUTPUT"
+          prefix=$(python3 - "$trusted_dir/check-vendored-advisories.py" <<'PY'
+          import re, sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          prompt = re.search(r'^PROMPT_VERSION = "([^"]+)"', text, re.M).group(1)
+          model = re.search(r'^DEFAULT_MODEL = "([^"]+)"', text, re.M).group(1)
+          print(f"advisory-auditor-{prompt}-{model}-")
+          PY
+          )
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+
+      - name: Run checker unit tests
+        run: python3 "$TRUSTED_DIR/test_check_vendored_advisories.py"
+        env:
+          TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}
+
+      - name: Clear verdict cache directory
+        run: rm -rf "$RUNNER_TEMP/advisory-auditor"
 
       - name: Restore auditor verdict cache
         id: cache-restore
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .cache/advisory-auditor
-          key: ${{ steps.auditor-cache.outputs.prefix }}${{ hashFiles('Cargo.lock', '.github/scripts/check-vendored-advisories.py') }}
+          path: ${{ runner.temp }}/advisory-auditor
+          key: ${{ steps.trusted.outputs.prefix }}restore-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ${{ steps.auditor-cache.outputs.prefix }}
+            ${{ steps.trusted.outputs.prefix }}
 
-      - name: Check Cargo.lock and vendored crate advisories
+      - name: Check advisories (fork pull request, no secrets)
+        id: check-fork
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        env:
+          CHECKER: ${{ steps.trusted.outputs.dir }}/check-vendored-advisories.py
+          DATA: ${{ steps.trusted.outputs.data }}
+          CACHE: ${{ runner.temp }}/advisory-auditor
+        run: |
+          set +e
+          python3 "$CHECKER" --root "$DATA" --cache-dir "$CACHE"
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Check advisories
+        id: check
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OPENAI_API_KEY: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '' || secrets.OPENAI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ADVISORY_AUDITOR_NO_KEY: ${{ inputs.simulate_missing_openai_key && '1' || '' }}
-        run: python3 .github/scripts/check-vendored-advisories.py
+          CHECKER: ${{ steps.trusted.outputs.dir }}/check-vendored-advisories.py
+          DATA: ${{ steps.trusted.outputs.data }}
+          CACHE: ${{ runner.temp }}/advisory-auditor
+        run: |
+          set +e
+          python3 "$CHECKER" --root "$DATA" --cache-dir "$CACHE"
+          echo "code=$?" >> "$GITHUB_OUTPUT"
 
       - name: Save auditor verdict cache
-        # Pull requests never write the cache, so a PR cannot poison the cache its base restores.
-        # Push and schedule run on main; workflow_dispatch saves to the ref it was started on.
-        if: always() && github.event_name != 'pull_request' && steps.cache-restore.outputs.cache-hit != 'true'
+        # Never from pull requests or simulated no-key runs; only after a complete audit (exit 0 or 1).
+        if: >-
+          github.event_name != 'pull_request'
+          && inputs.simulate_missing_openai_key != true
+          && (steps.check.outputs.code == '0' || steps.check.outputs.code == '1')
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .cache/advisory-auditor
-          key: ${{ steps.auditor-cache.outputs.prefix }}${{ hashFiles('Cargo.lock', '.github/scripts/check-vendored-advisories.py') }}
+          path: ${{ runner.temp }}/advisory-auditor
+          key: ${{ steps.trusted.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Report checker exit code
+        env:
+          CODE: ${{ steps.check.outputs.code || steps.check-fork.outputs.code }}
+        run: exit "${CODE:-2}"

@@ -95,3 +95,6 @@ sdk/python/dist/
 .github/scripts/deploy/proxy_proxy_blob.hex
 .github/scripts/deploy/pending-release.json
 .github/scripts/deploy/deployment-multisig-proposal.hex
+
+# Verdict cache written by the vendored advisory checker
+.cache/advisory-auditor/
