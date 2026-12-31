@@ -42,7 +42,7 @@ use frame_support::{
     pallet_prelude::Get,
     traits::{Contains, InsideBoth, LinearStoragePrice, fungible::HoldConsideration},
 };
-use frame_system::{EnsureRoot, EnsureRootWithSuccess, EnsureSigned};
+use frame_system::{EnsureRoot, EnsureRootWithSuccess};
 use pallet_commitments::{CanCommit, OnMetadataCommitment};
 use pallet_grandpa::{AuthorityId as GrandpaId, fg_primitives};
 pub use pallet_shield;
@@ -347,7 +347,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 607,
+    spec_version: 608,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -2438,9 +2438,14 @@ impl pallet_contracts::Config for Runtime {
     type Environment = ();
     type Xcm = ();
     type MaxTransientStorageSize = ConstU32<{ 1024 * 1024 }>;
-    type UploadOrigin = EnsureSigned<AccountId>;
-    type InstantiateOrigin = EnsureSigned<AccountId>;
+    type UploadOrigin = EnsureRootWithSuccess<AccountId, RootContractsOrigin>;
+    type InstantiateOrigin = EnsureRootWithSuccess<AccountId, RootContractsOrigin>;
     type ApiVersion = ();
+}
+
+parameter_types! {
+    pub RootContractsOrigin: AccountId = pallet_sudo::Key::<Runtime>::get()
+        .unwrap_or_else(|| PalletId(*b"bt/cntrc").into_account_truncating());
 }
 
 // Create the runtime by composing the FRAME pallets that were previously configured.
@@ -3249,42 +3254,32 @@ impl_runtime_apis! {
         }
 
         fn instantiate(
-            origin: AccountId,
-            value: Balance,
-            gas_limit: Option<Weight>,
-            storage_deposit_limit: Option<Balance>,
-            code: pallet_contracts::Code<Hash>,
-            data: Vec<u8>,
-            salt: Vec<u8>,
+            _origin: AccountId,
+            _value: Balance,
+            _gas_limit: Option<Weight>,
+            _storage_deposit_limit: Option<Balance>,
+            _code: pallet_contracts::Code<Hash>,
+            _data: Vec<u8>,
+            _salt: Vec<u8>,
         ) -> pallet_contracts::ContractInstantiateResult<AccountId, Balance, EventRecord>
         {
-            let max_gas = BlockWeights::get().max_block;
-            let gas_limit = gas_limit.map_or(max_gas, |g| g.min(max_gas));
-            Contracts::bare_instantiate(
-                origin,
-                value,
-                gas_limit,
-                storage_deposit_limit,
-                code,
-                data,
-                salt,
-                pallet_contracts::DebugInfo::Skip,
-                pallet_contracts::CollectEvents::Skip,
-            )
+            pallet_contracts::ContractInstantiateResult {
+                gas_consumed: Weight::zero(),
+                gas_required: Weight::zero(),
+                storage_deposit: Default::default(),
+                debug_message: Vec::new(),
+                result: Err(sp_runtime::DispatchError::BadOrigin),
+                events: None,
+            }
         }
 
         fn upload_code(
-            origin: AccountId,
-            code: Vec<u8>,
-            storage_deposit_limit: Option<Balance>,
-            determinism: pallet_contracts::Determinism,
+            _origin: AccountId,
+            _code: Vec<u8>,
+            _storage_deposit_limit: Option<Balance>,
+            _determinism: pallet_contracts::Determinism,
         ) -> pallet_contracts::CodeUploadResult<Hash, Balance> {
-            Contracts::bare_upload_code(
-                origin,
-                code,
-                storage_deposit_limit,
-                determinism,
-            )
+            Err(sp_runtime::DispatchError::BadOrigin)
         }
 
         fn get_storage(

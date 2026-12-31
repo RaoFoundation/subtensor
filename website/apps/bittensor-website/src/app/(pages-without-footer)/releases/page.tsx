@@ -23,6 +23,14 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v608',
+    date: 'Proposed',
+    title: 'Restrict contract upload and instantiation to root',
+    summary:
+      'Raises the runtime spec to 608 (transaction_version stays 3) with no storage migrations or metadata changes, and restricts Wasm contract upload and instantiation to root across extrinsics and ContractsApi RPCs.',
+    href: '/releases/v608-upgrade',
+  },
+  {
     tag: 'v607',
     date: 'Proposed',
     title: 'Clear invalid proof-based post-quantum bindings',
