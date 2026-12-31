@@ -65,6 +65,16 @@ function Anchor({href, ...props}: ComponentProps<'a'>) {
   return <a href={href} {...props} />;
 }
 
+// docs.css keeps inline code on one line so short names and flags never split.
+// Past this length it no longer fits a list item on a 320px screen and would
+// widen the whole page, so it gets a class that lets it wrap.
+const MAX_UNBROKEN_CODE = 34;
+
+function Code({className, ...props}: ComponentProps<'code'>) {
+  const isLong = typeof props.children === 'string' && props.children.length > MAX_UNBROKEN_CODE;
+  return <code className={cn(className, isLong && 'bt-code-long') || undefined} {...props} />;
+}
+
 function Pre(props: ComponentProps<'pre'>) {
   return (
     <div className='bt-codeblock'>
@@ -124,6 +134,7 @@ export function getMDXComponents(components?: MDXComponents) {
     h3: heading('h3'),
     h4: heading('h4'),
     a: Anchor,
+    code: Code,
     pre: Pre,
     Cards,
     Card,
