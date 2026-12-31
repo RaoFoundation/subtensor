@@ -106,6 +106,36 @@ is bit-for-bit identical to release 508.
 * If all Stage-3 weighted shares underflow to zero, Stage-2 weights are restored
   (renormalized over enabled subnets) and `flow_gate_mult` is reported as `1`.
 
+## Reserve cap on emission
+
+`EmissionReserveCap` (default: both rates `0` = off) bounds what a subnet receives after
+the three stages and after disabled subnets are removed:
+
+```text
+cap_i = first_bps / 10,000 * min(tau_i, first_tranche)
+      + rest_bps  / 10,000 * max(tau_i - first_tranche, 0)   per day
+```
+
+`tau_i` is the pool reserve of Stage 1. Emission above a subnet's cap goes to the subnets
+below theirs, in proportion to their own emission, so the block total is unchanged. If
+every emitting subnet is capped, the remainder is recycled or burned under
+`TaoRemovalMode`.
+
+The stages decide each subnet's share; the cap decides how fast a subnet can be paid
+relative to the TAO in its pool. The higher first rate lets a small pool grow from
+ordinary demand. It covers a fixed amount of TAO, so a larger deposit earns only
+`rest_bps` on what it adds: at 200 / 50 bps and 300 TAO, a 5,000 TAO flash buy raises the
+cap by 25 TAO a day. Unmatured TAO still lowers a subnet's share in Stage 1; the cap counts
+the whole reserve, so a new pool is not held at zero while its registration funding
+matures.
+
+The cap cannot tell an owner who holds most of the alpha from outside demand; it limits
+what that position can earn. Splitting a deposit across subnets gains at most the
+first-tranche premium per subnet, `(first_bps - rest_bps) * first_tranche`, and each of
+them costs a registration.
+
+`EmissionGateInfo.final_weight` reports the share before the cap.
+
 ## Why pool size matters
 
 The flow gate rewards subnets that attract and retain TAO. A withdrawal
@@ -249,6 +279,7 @@ All indices are local to `AdminUtils` unless marked `Lending`.
 | PriceGateEnabled | true (508 parity) | bool | 155 | sudo_set_price_gate_enabled |
 | FlowLockBonusBps | 0 | u64 | 156 | sudo_set_flow_lock_bonus_bps |
 | FlowPriceLiquidityK | 0 (dormant) | u64 (rao TAO) | 164 | sudo_set_flow_price_liquidity_k |
+| EmissionReserveCap.first_tranche, first_bps, rest_bps | 0 / 0 / 0 (dormant) | u64 (rao TAO), u16, u16 (bps per day); `first_bps >= rest_bps` | 165 | sudo_set_emission_reserve_cap |
 | ShortParamsStore.cover_bps, max_short_share_bps, max_short_duration_blocks | 40,000 / 100 / 50,400 | `cover_bps >= 10,000`; `u32` for rest | Lending 11 | set_short_params |
 | LendingParamsStore.min_notional, apr_bps, yield_margin_bps, rate_cap_bps, charge_interval_blocks | 10 billion RAO / 1,800 / 500 / 20,000 / 1,800 | u64 then u32 each | Lending 12 | set_lending_params |
 | LongParamsStore.dump_cover_bps, max_long_share_bps, max_long_duration_blocks, apr_bps, rate_cap_bps | 10,000 / 100 / 50,400 / 1,800 / 20,000 | u32 each | Lending 15 | set_long_params |

@@ -108,7 +108,7 @@ impl<T: Config> Pallet<T> {
             shares_with_emission_enabled.push((netuid, share, emission_enabled));
         }
 
-        let emissions = shares_with_emission_enabled
+        let mut emissions = shares_with_emission_enabled
             .into_iter()
             .map(|(netuid, share, emission_enabled)| {
                 let share = if has_disabled_subnets {
@@ -124,6 +124,7 @@ impl<T: Config> Pallet<T> {
                 (netuid, U96F32::saturating_from_num(emission))
             })
             .collect::<BTreeMap<NetUid, U96F32>>();
+        Self::apply_emission_reserve_cap(&mut emissions);
         (emissions, total_moving_prices)
     }
     pub fn record_tao_inflow(netuid: NetUid, tao: TaoBalance) {

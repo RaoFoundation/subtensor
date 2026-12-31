@@ -69,8 +69,8 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
     pub(crate) fn flow_gate_weight() -> Weight {
         // Gate flags (`FlowGateEnabled`, `PriceGateEnabled`), count, K, temperature
         // and both clocks, then eligibility and three flow reads for each live subnet.
-        // Also charge the maturity price-discount and pool-depth ramp flags and, when
-        // active, their clock + per-subnet reads.
+        // Also charge the maturity price-discount, pool-depth ramp and reserve cap flags
+        // and, when active, their clock and per-subnet reads.
         let maturity = FlowPriceMaturityLambda::<T>::get() > U64F64::default();
         let liquidity_ramp = FlowPriceLiquidityK::<T>::get() > 0;
         let reads_reserve_in_stage1 = maturity || liquidity_ramp;
@@ -88,7 +88,17 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         } else {
             2
         };
-        T::DbWeight::get().reads(gate_reads.saturating_add(discount_reads))
+        // The reserve cap reads its parameters, then the reserve of each subnet.
+        let cap_reads = if EmissionReserveCap::<T>::get().is_off() {
+            1
+        } else {
+            2u64.saturating_add(u64::from(TotalNetworks::<T>::get()))
+        };
+        T::DbWeight::get().reads(
+            gate_reads
+                .saturating_add(discount_reads)
+                .saturating_add(cap_reads),
+        )
     }
 
     fn try_set_pending_children(all_netuids: &[NetUid], block_number: u64) {
