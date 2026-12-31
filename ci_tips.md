@@ -95,7 +95,6 @@ These names matter today:
 | `typescript-formatting` | Typescript E2E | `cd ts-tests && pnpm run fmt` |
 | `typescript-e2e-zombienet_evm` | Typescript E2E | gate name; skip when EVM not selected |
 | `typescript-e2e-zombienet_shield` | Typescript E2E | gate name; skip when shield not selected |
-| `ai-review` | ai-review | not required, but its open threads block the merge; often not a compile bug |
 
 `cargo fix leaves no diff` and `no cargo check warnings` run on main /
 manual, not on pull requests.
@@ -495,40 +494,7 @@ first (a vendored crate), not three migration bugs.
 
 Local Mac cannot build the try-runtime wasm. Leave it to CI.
 
-### `ai-review`
-
-**What it is:** the AI review. It only reads. `CRITICAL`, `HIGH`
-and `MEDIUM` findings open a thread, `LOW` ones are in the summary comment.
-Its collapsed "Likely nits" block never blocks. See
-`.github/ai-review/README.md`.
-
-**Read the verdict text**, not the red X. The findings are in the
-summary comment and the review threads:
-
-```bash
-gh api repos/RaoFoundation/subtensor/issues/<N>/comments
-```
-
-**When to fix:**
-
-- New unbounded walk or unpaid work **this commit** added.
-- Real economic loss (for example recycled credits on eviction).
-- Secrets inherited by `npm install`, or unbounded PR archive
-  extract. Do not waive those.
-
-**When not to thrash:**
-
-- A finding you disagree with: a maintainer resolves the thread, then
-  reruns the job. Later rounds respect that.
-- HTTP 406 / “PR exceeds 300 files” / merge-base missing: infra.
-  The workflow reads prefetch scripts from the **base** branch.
-  A `prefetch.sh` fix on the PR head does nothing until it is
-  on `main`. Do not rewrite pallet code for a 406.
-- Fork PRs fail on auto-trigger. A nucleus member must
-  `gh workflow run ai-review.yml -f pr_number=<N>`.
-- Drafts are not reviewed until they are marked ready.
-- User said "green ignoring the AI review": keep fixing every
-  required check. Do not invent weights.
+### Benchmarks
 
 Do not invent `WeightInfo` numbers. CI measures on reference
 hardware (threshold cited: 40%) and uploads a `bench-patch`
@@ -657,7 +623,6 @@ Rerun once when the log is one of these:
 - `Bad warp proof` / `Downloading finality proofs, 0.00 MiB`
 - Job `cancelled` because a cheaper sibling failed, `--fail-fast`,
   or a newer push
-- `ai-review` HTTP 406 / “PR exceeds 300 files” / `NOT_REVIEWED`
 
 ```bash
 gh run rerun <run-id> --failed
@@ -688,7 +653,6 @@ If it fails the same way on the same commit, treat it as real.
 - Use system `ruff` instead of `uv run ruff`.
 - Regen `_generated/` from a `--dev` / faucet node.
 - Treat `pristine` green as “SDK metadata is fine.”
-- Treat an `ai-review` 406 as a pallet bug. Prefetch is read from **base**.
 - Add `python3-dev` for a compile error that never reached py-sp-core.
 - Exclude `py-sp-core` from `--all-features` instead of removing
   the `extension-module` crate feature.

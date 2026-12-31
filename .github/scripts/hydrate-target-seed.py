@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -80,6 +81,28 @@ def copy_tree(src: Path, dst: Path, *options: str) -> None:
             proc.check_returncode()
     for here, target in reversed(created):
         shutil.copystat(here, target)
+
+
+def seed_workspace(seed: Path) -> Path | None:
+    """Return the resolved workspace path the seed was built in, if recorded."""
+    ws_file = seed / "WORKSPACE"
+    try:
+        if ws_file.is_file():
+            raw = ws_file.read_text(encoding="utf-8").strip()
+            if raw:
+                return Path(raw).resolve()
+        wbuild_toml = (
+            seed / "target/release/wbuild/node-subtensor-runtime/Cargo.toml"
+        )
+        if wbuild_toml.is_file():
+            with wbuild_toml.open("rb") as f:
+                data = tomllib.load(f)
+            runtime_path = data["dependencies"]["wasm-project"]["path"]
+            if isinstance(runtime_path, str) and runtime_path:
+                return Path(runtime_path).parent.resolve()
+    except (OSError, KeyError, TypeError, ValueError, tomllib.TOMLDecodeError):
+        return None
+    return None
 
 
 def sync_mtimes(workspace: Path, manifest_path: Path) -> tuple[int, int]:
@@ -139,7 +162,9 @@ def main() -> int:
     if not seed_env or not work_env:
         return 0
 
-    seed = Path(seed_env)
+    # Resolve the seed symlink once so a concurrent generation flip cannot mix
+    # metadata, target/ files, and manifest.tsv across generations.
+    seed = Path(seed_env).resolve()
     work = Path(work_env)
     workspace = Path.cwd()
 
@@ -210,12 +235,20 @@ def main() -> int:
 
     ws_target.symlink_to(work_target)
     synced, skipped = sync_mtimes(workspace, manifest_file)
+    seed_ws = seed_workspace(seed)
+    vendor_mismatch = seed_ws is not None and seed_ws != workspace.resolve()
+    if vendor_mismatch:
+        gh_output = os.environ.get("GITHUB_OUTPUT")
+        if gh_output:
+            with open(gh_output, "a", encoding="utf-8") as f:
+                f.write("vendor_path_mismatch=true\n")
     total = time.monotonic() - t0
     rev = rev_file.read_text(encoding="utf-8").strip()[:12]
+    extra = ", vendor_path_mismatch=true" if vendor_mismatch else ""
     print(
         f"Hydrated local build cache from {rev} in {total:.2f}s "
         f"(reflink={t_target:.2f}s, registry={t_registry:.2f}s, "
-        f"synced={synced}, skipped={skipped})."
+        f"synced={synced}, skipped={skipped}{extra})."
     )
     return 0
 

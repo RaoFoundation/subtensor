@@ -77,7 +77,7 @@ while IFS= read -r path; do
         [[ "$publisher" == docker-localnet.yml ]] && verdict=node || verdict=unlinked ;;
       .github/workflows/*|.github/scripts/deploy/*|.github/scripts/test[-_]*|scripts/srtool/*)
         verdict=unlinked ;;
-      .github/ai-review/*|.github/docs-preview-vercel/*|.github/release-tweet/*|.github/vercel/*|sudo/*)
+      .github/docs-preview-vercel/*|.github/release-tweet/*|.github/vercel/*|sudo/*)
         verdict=unlinked ;;
       # Source code can include its Markdown files.
       vendor/*|support/*|common/*|node/*)
