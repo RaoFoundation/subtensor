@@ -15,8 +15,10 @@ Every epoch recomputes permits from scratch
 [`is_topk_nonzero(&stake, k)`](/code/pallets/subtensor/src/epoch/math.rs#L227-L241)
 with `k = MaxAllowedValidators` grants permits to the top-`k` neurons by
 stake weight (alpha stake plus TAO stake scaled by `tao_weight`), skipping
-zero-stake neurons; the subnet owner's UID is always permitted. The mainnet
-default is 128, and the value must not exceed `max_allowed_uids`.
+zero-stake neurons; the subnet owner's UID is always permitted. A new subnet
+starts at 64
+([`init_new_network`](/code/pallets/subtensor/src/subnets/subnet.rs#L572)),
+and the value must not exceed `max_allowed_uids`.
 
 Losing a permit is immediate and total: non-permitted validators' stake is
 masked from the active-stake vector, their weight rows are discarded before

@@ -151,12 +151,12 @@ btcli query subnet-hyperparameters --netuid 42 --json
 btcli tx set-hyperparameter --netuid 42 --name commit_reveal_weights_enabled --value 1 -w my_coldkey
 ```
 
-The important owner-settable parameters, with chain defaults:
+The important owner-settable parameters, with the values a new subnet starts with:
 
 | Parameter | Default | What it does |
 | --- | --- | --- |
 | `tempo` | 360 | Blocks per epoch. Owner changes bounded 360–50,400 and reset the epoch cycle. |
-| `immunity_period` | 4,096 | Blocks a fresh UID is protected from pruning and trimming. |
+| `immunity_period` | 5,000 | Blocks a fresh UID is protected from pruning and trimming. |
 | `min_burn` / `max_burn` | 0.0005 τ / 100 τ | Clamp on the neuron registration price. Read the live price with [`burn`](/docs/query/burn). |
 | `burn_half_life` | 360 | Shared decay half-life; burn price and PoW difficulty each decay toward their own minimum. |
 | `burn_increase_mult` | 1.26 | Shared multiplier; each successful registration raises only the price of its own method. |
@@ -169,7 +169,7 @@ The important owner-settable parameters, with chain defaults:
 | `commit_reveal_period` | 1 | Tempos between commit and reveal. |
 | `liquid_alpha_enabled` | false | Per-weight-pair bond smoothing between `alpha_low` and `alpha_high`. Only takes effect with `yuma3_enabled` on. |
 | `alpha_values` * | 0.7 / 0.9 | The `alpha_low` / `alpha_high` bounds used by liquid alpha. |
-| `yuma3_enabled` | false | Runs Yuma Consensus v3 instead of v2. |
+| `yuma3_enabled` | true | Runs Yuma Consensus v3 instead of v2. |
 | `bonds_moving_avg` | 900,000 | Bond EMA window; larger is smoother and slower, smaller is faster and more volatile. |
 | `transfers_enabled` | true | Allows stake transfers on the subnet. |
 | `recycle_or_burn` * | burn | Whether miner emission directed at burn UIDs is destroyed or recycled back into the pool. |
@@ -210,7 +210,7 @@ Two chain-side constraints on owner changes:
   an epoch is being computed.
 
 Root-only parameters — `kappa` (default 32,767 ≈ 0.5),
-`max_allowed_validators` (128), `weights_set_rate_limit` (100 blocks between
+`max_allowed_validators` (64), `weights_set_rate_limit` (100 blocks between
 weight submissions), tempo outside the owner bounds, `min_difficulty`,
 and others — need root privileges and the
 [raw-call escape hatch](/docs/concepts/advanced).

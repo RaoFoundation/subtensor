@@ -11,7 +11,7 @@ When a subnet is at [`max_allowed_uids`](/docs/hyperparameters/max-allowed-uids)
 
 Immunity is not absolute: if pruning a non-immune neuron would leave `MinNonImmuneUids` (default 10) or fewer non-immune UIDs, the chain instead prunes the lowest-emission immune neuron. If no candidate exists at all, registration fails with [`NoNeuronIdAvailable`](/code/pallets/subtensor/src/macros/errors.rs#L119).
 
-The default is 4096 blocks, about 13.7 hours at 12-second blocks. Longer periods shelter newcomers but shrink the pool of prunable slots; with heavy registration churn, most of the subnet can end up immune.
+A new subnet starts at 5,000 blocks, about 16.7 hours at 12-second blocks ([`init_new_network`](/code/pallets/subtensor/src/subnets/subnet.rs#L574)). Longer periods shelter newcomers but shrink the pool of prunable slots; with heavy registration churn, most of the subnet can end up immune.
 
 <HyperparamUidLifecycle focus="immunity_period" />
 
