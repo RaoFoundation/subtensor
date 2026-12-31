@@ -720,6 +720,11 @@ pub mod pallet {
             /// Half-credit pool depth K in rao TAO (0 disables the ramp).
             value: u64,
         },
+        /// Changed the TAO in every pool that the pool liquidity tax leaves alone.
+        PoolLiquidityTaxExemptionSet {
+            /// Untaxed TAO per pool in rao (0 = every pool pays the same fraction).
+            value: u64,
+        },
     }
 
     // Errors inform users that something went wrong.
@@ -4356,6 +4361,21 @@ pub mod pallet {
         pub fn sudo_set_pool_liquidity_tax_bps(origin: OriginFor<T>, bps: u16) -> DispatchResult {
             ensure_root(origin)?;
             pallet_subtensor::Pallet::<T>::set_pool_liquidity_tax_bps(bps)
+        }
+
+        /// Sets the TAO (in rao) at the bottom of every pool that the liquidity tax leaves
+        /// alone (default 0). The TAO above it pays more, so the network total stays that of
+        /// the flat annual rate. Root only.
+        #[pallet::call_index(166)]
+        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_pool_liquidity_tax_exemption())]
+        pub fn sudo_set_pool_liquidity_tax_exemption(
+            origin: OriginFor<T>,
+            value: u64,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::PoolLiquidityTaxExemption::<T>::put(value);
+            Self::deposit_event(Event::PoolLiquidityTaxExemptionSet { value });
+            Ok(())
         }
 
         /// Sets the exact EMA half-life (blocks) of the measured alpha-staker yield used

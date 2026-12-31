@@ -327,6 +327,7 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_start_call_delay",
         # annual matched SubnetTAO/SubnetAlphaIn burn — root-only
         "sudo_set_pool_liquidity_tax_bps",
+        "sudo_set_pool_liquidity_tax_exemption",
         # superseded by v2, which the SetSubnetEmissionWeights intent sends
         "sudo_set_subnet_emission_weights",
         # global owner-update interval for the emission weight vector — root-only
