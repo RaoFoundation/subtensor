@@ -240,7 +240,7 @@ test('commitments expose sealed, failed, and revealed-only history at a pinned b
 
 test('metagraph uses the graph token symbol, normalizes scores and distinguishes unsupported collateral', async () => {
   const graph = { netuid: 2, symbol: [...new TextEncoder().encode('र')], name: [65], block: 100, tempo: 360, hotkeys: ['hot'], coldkeys: ['cold'], rank: [32767], emission: [9007199254740997n], tao_stake: [12n], alpha_in: 2n, tao_in: 3n, axons: [{ ip: 1n, ip_type: 6, port: 80 }] }
-  const v = view({ runtime: { 'SubnetInfoRuntimeApi.get_metagraph': graph } })
+  const v = view({ runtime: { 'SubnetInfoRuntimeApi.get_metagraph': graph, 'SwapRuntimeApi.current_alpha_price': 1_500_000_000n } })
   const result = await fetchMetagraph(v, 2, { commitments: false })
   assert.equal(result.symbol, 'र')
   assert.equal(result.neuron(0).emission.symbol, 'र')
@@ -392,4 +392,29 @@ test('legacy JS mortal signing anchors the parent of the best head, including at
   assert.deepEqual(await client.normalizeEra(8, { ...snapshot, blockNumber: 0 }), { era: { period: 8, current: 0 }, eraBlockHash: 'block-0' })
   assert.deepEqual(seen, [undefined, 99, 0])
   await client.close()
+})
+
+test('typed metagraph reads spot price on the graph snapshot, including zero', async () => {
+  const graph = { netuid: 2, block: 99, tao_in: 10_000_000_000n, alpha_in: 4_000_000_000n }
+  for (const price of [5_000_000_000n, 2_500_000_000n, 0n]) {
+    const snapshot = view({ block: 99, runtime: {
+      'SubnetInfoRuntimeApi.get_metagraph': graph,
+      'SwapRuntimeApi.current_alpha_price': price,
+    } })
+    const result = await fetchMetagraph({ at: async () => snapshot }, 2, { commitments: false })
+    assert.equal(result.price, Number(price) / 1e9)
+    assert.equal(result.raw, graph)
+    assert.deepEqual(snapshot.calls, [['SubnetInfoRuntimeApi.get_metagraph', [2]], ['SwapRuntimeApi.current_alpha_price', [2]]])
+  }
+})
+
+test('metagraph omits unavailable prices and propagates transport failures', async () => {
+  const graph = { netuid: 2, tao_in: 10n, alpha_in: 4n }
+  const fetch = error => fetchMetagraph(view({ runtime: {
+    'SubnetInfoRuntimeApi.get_metagraph': graph,
+    'SwapRuntimeApi.current_alpha_price': error,
+  } }), 2, { commitments: false })
+  assert.equal((await fetch(undefined)).price, null)
+  assert.equal((await fetch(new Error('runtime API SwapRuntimeApi.current_alpha_price not found'))).price, null)
+  await assert.rejects(fetch(new Error('block not found')), /block not found/)
 })

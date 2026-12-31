@@ -1,6 +1,6 @@
 import { evaluatePolicy } from './policy'
 import { Balance } from './balance'
-import { type ReadView, type ChainRecord, st, api, integer, num, fixed, bigintRatio, textRecord, utf8Text, fromHex, toHex, blockOf, keyOf } from './reads/base'
+import { type ReadView, type ChainRecord, st, api, integer, num, fixed, bigintRatio, raoToNumber, textRecord, utf8Text, fromHex, toHex, blockOf, keyOf } from './reads/base'
 /** Immutable Quicknet beacon schedule; also used by sdk/bittensor-core timelock constants. */
 export function commitmentRevealTime(round: number | bigint): Date {
   const timestamp = BigInt(evaluatePolicy<string>('validation.timelock.time', { round })) * 1000n
@@ -116,10 +116,13 @@ export class Metagraph implements Iterable<MetagraphNeuron> {
   readonly unregistered_commitments: Record<string, NeuronCommitment>
   readonly netuid: number; readonly mechid: number; readonly name: string; readonly symbol: string; readonly block: number; readonly tempo: number; readonly last_step: number; readonly blocks_since_last_step: number
   readonly owner_hotkey: string; readonly owner_coldkey: string; readonly network_registered_at: number; readonly num_uids: number; readonly max_uids: number; readonly price: number | null; readonly moving_price: number | null; readonly identity: ChainRecord | null
-  constructor(netuid: number, readonly raw: ChainRecord, commitmentMap: Record<string, NeuronCommitment>) {
+  /** Offline callers without a spot quote retain the legacy reserve ratio. */
+  constructor(netuid: number, readonly raw: ChainRecord, commitmentMap: Record<string, NeuronCommitment>, spotPrice?: number | null) {
     this.netuid = netuid; this.mechid = Math.floor(num(raw.netuid ?? netuid) / 4096); this.name = String(utf8Text(raw.name) ?? ''); this.symbol = String(utf8Text(raw.symbol) ?? ''); this.block = num(raw.block); this.tempo = num(raw.tempo); this.last_step = num(raw.last_step); this.blocks_since_last_step = num(raw.blocks_since_last_step)
     this.owner_hotkey = String(raw.owner_hotkey); this.owner_coldkey = String(raw.owner_coldkey); this.network_registered_at = num(raw.network_registered_at); this.max_uids = num(raw.max_uids); this.identity = raw.identity && typeof raw.identity === 'object' ? textRecord(raw.identity) : null
-    const alphaIn = integer(raw.alpha_in); this.price = alphaIn ? bigintRatio(integer(raw.tao_in), alphaIn) : null; this.moving_price = raw.moving_price?.bits == null ? null : fixed(raw.moving_price, 32)
+    const alphaIn = integer(raw.alpha_in)
+    this.price = spotPrice === undefined ? (alphaIn ? bigintRatio(integer(raw.tao_in), alphaIn) : null) : spotPrice
+    this.moving_price = raw.moving_price?.bits == null ? null : fixed(raw.moving_price, 32)
     this.unregistered_commitments = { ...commitmentMap }
     this.neurons = (raw.hotkeys ?? []).map((hotkey: any, uid: number): MetagraphNeuron => {
       const key = String(hotkey), commitment = this.unregistered_commitments[key] ?? null
@@ -142,5 +145,15 @@ export class Metagraph implements Iterable<MetagraphNeuron> {
 export async function fetchMetagraph(view: ReadView, netuid: number, options: CommitmentReadOptions & { commitments?: boolean } = {}): Promise<Metagraph | null> {
   view = await view.at()
   const [graph, commitments] = await Promise.all([view.runtime(api('SubnetInfoRuntimeApi', 'get_metagraph'), [netuid]), options.commitments === false ? Promise.resolve({}) : fetchCommitments(view, netuid, options)])
-  return graph && typeof graph === 'object' ? new Metagraph(netuid, graph, commitments) : null
+  if (!graph || typeof graph !== 'object') return null
+  let price: number | null = null
+  try {
+    const rao = await view.runtime(api('SwapRuntimeApi', 'current_alpha_price'), [netuid])
+    if (typeof rao === 'bigint' || typeof rao === 'number' || typeof rao === 'string') {
+      price = raoToNumber(integer(rao))
+    }
+  } catch (error) {
+    if (!(error instanceof Error && /runtime API .*current_alpha_price not found/i.test(error.message))) throw error
+  }
+  return new Metagraph(netuid, graph, commitments, price)
 }

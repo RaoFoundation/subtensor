@@ -12,6 +12,7 @@ import typer
 from ..._generated import storage
 from ...balance import Balance
 from ...intents import BurnedRegister, RegisterSubnet, RootRegister
+from ...metagraph import spot_price
 from ...settings import BLOCKTIME, guide_docs_url
 from ..context import AppContext, address_cli_name, ctx_of, ss58_param_help
 from ..globals import with_globals, with_tx_globals
@@ -665,5 +666,13 @@ def metagraph(
 ):
     """Show metagraph data for a subnet."""
     app_ctx: AppContext = ctx_of(ctx)
-    graph = app_ctx.run(lambda c: c.read("metagraph", netuid=netuid))
-    show_metagraph(app_ctx, netuid, graph)
+
+    async def _op(client):
+        view = await client.at()
+        graph = await view.read("metagraph", netuid=netuid)
+        if graph is None or app_ctx.output.json_mode:
+            return graph, None
+        return graph, await spot_price(view, netuid)
+
+    graph, price = app_ctx.run(_op)
+    show_metagraph(app_ctx, netuid, graph, price)

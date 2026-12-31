@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 from typer.testing import CliRunner
@@ -171,3 +172,51 @@ async def test_sdk_balances_keep_each_snapshots_symbol(chain):
             assert balance.unit == symbol
         assert neuron.tao_stake.unit == "τ"
     assert client.token_symbols == {92: "stale"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("price_rao", [5_000_000_000, 2_500_000_000, 0])
+async def test_metagraph_uses_spot_price_at_the_requested_block(chain, price_rao):
+    graph = graph_at("β", 2, block=99)
+    graph.update(tao_in=10_000_000_000, alpha_in=4_000_000_000)
+    chain.seed_runtime("SubnetInfoRuntimeApi", "get_metagraph", graph)
+    chain.seed_runtime("SwapRuntimeApi", "current_alpha_price", price_rao)
+    chain.runtime_call = AsyncMock(wraps=chain.runtime_call)
+    client = Client("local", substrate=chain)
+    result = await client.subnets.metagraph(2, block=99, commitments=False)
+
+    assert result.price == price_rao / 10**9
+    assert result.raw == graph
+    block_hash = await chain.block_hash(99)
+    chain.runtime_call.assert_any_await(
+        "SubnetInfoRuntimeApi", "get_metagraph", [2], block_hash=block_hash
+    )
+    chain.runtime_call.assert_any_await(
+        "SwapRuntimeApi", "current_alpha_price", [2], block_hash=block_hash
+    )
+
+
+def test_cli_metagraph_shows_weighted_spot_price(chain):
+    graph = graph_at("β", 2)
+    graph.update(tao_in=10_000_000_000, alpha_in=4_000_000_000)
+    chain.seed_runtime("SubnetInfoRuntimeApi", "get_metagraph", graph)
+    chain.seed_runtime("SwapRuntimeApi", "current_alpha_price", 5_000_000_000)
+
+    result = CliRunner().invoke(app, ["subnets", "metagraph", "2"])
+
+    assert result.exit_code == 0, result.output
+    assert "price 5.000000 τ per alpha (spot)" in " ".join(result.output.split())
+
+
+@pytest.mark.asyncio
+async def test_metagraph_without_swap_api_has_no_spot_price(chain):
+    graph = graph_at("β", 2)
+    chain.seed_runtime("SubnetInfoRuntimeApi", "get_metagraph", graph)
+    method = ("SwapRuntimeApi", "current_alpha_price")
+    chain._runtime.pop(method)
+    chain.missing_runtime.add(method)
+
+    result = await Client("local", substrate=chain).subnets.metagraph(2, commitments=False)
+
+    assert result.price is None
+    assert result.raw == graph
