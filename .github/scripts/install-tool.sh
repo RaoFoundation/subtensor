@@ -14,7 +14,6 @@ set -euo pipefail
 # this revision: the commit fixes its source, and its Cargo.lock every dependency.
 tools='
 aws           2.37.8     Linux-x86_64   6a2f98fee0901ff623ff9abb5c80f4d67c40e5c0ac5e2ad7afa2ba756a7d5088  -  https://awscli.amazonaws.com/awscli-exe-linux-x86_64-VERSION.zip
-cargo-audit   0.22.2     Linux-x86_64   7fb9497f8594b389e5fce5ef9b92db08432996895b2e0c5a0167a69ed445c428  cargo-audit-x86_64-unknown-linux-musl-vVERSION/cargo-audit  https://github.com/rustsec/rustsec/releases/download/cargo-audit%2FvVERSION/cargo-audit-x86_64-unknown-linux-musl-vVERSION.tgz
 cargo-nextest 0.9.140    Linux-x86_64   4ee9aaa0d0171a985a5d0eb735b87355894c1c455972e9674fb9fdbd1387c9a3  cargo-nextest  https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-VERSION/cargo-nextest-VERSION-x86_64-unknown-linux-gnu.tar.gz
 cloudflared   2026.7.1   Linux-x86_64   79a0ade7fc854f62c1aaef48424d9d979e8c2fcd039189d24db82b84cd146be1  -  https://github.com/cloudflare/cloudflared/releases/download/VERSION/cloudflared-linux-amd64
 cross         64b5bb4d3d34de062552b9a2093affe77b4ad16a  Linux-x86_64  -  -  https://github.com/cross-rs/cross

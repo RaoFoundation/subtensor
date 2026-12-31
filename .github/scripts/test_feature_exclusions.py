@@ -1,4 +1,4 @@
-"""Regression tests for the enforced unreachable-code advisory exclusions."""
+"""Unit tests for workspace feature exclusion checks."""
 
 import importlib.util
 from pathlib import Path
@@ -6,13 +6,13 @@ import unittest
 
 
 spec = importlib.util.spec_from_file_location(
-    "audit_exclusions", Path(__file__).with_name("check-audit-feature-exclusions.py")
+    "feature_exclusions", Path(__file__).with_name("check-feature-exclusions.py")
 )
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 
-class AuditExclusions(unittest.TestCase):
+class FeatureExclusions(unittest.TestCase):
     def test_core_wasm_and_fixed_decoder_are_allowed(self):
         self.assertEqual(
             module.violations(
@@ -21,7 +21,7 @@ class AuditExclusions(unittest.TestCase):
             [],
         )
 
-    def test_each_affected_decoder_fails(self):
+    def test_each_disallowed_decoder_fails(self):
         for version in ("0.4.0", "0.6.0", "0.9.0", "0.9.1-alpha.1"):
             with self.subTest(version=version):
                 self.assertTrue(module.violations(f"ruzstd v{version} std"))
@@ -36,7 +36,7 @@ class AuditExclusions(unittest.TestCase):
             with self.subTest(features=features):
                 self.assertTrue(module.violations(f"wasmtime v8.0.1 {features}"))
 
-    def test_reviewed_dns_noise_and_quic_graph_is_allowed(self):
+    def test_allowed_dns_noise_and_quic_graph_passes(self):
         tree = "\n".join(
             (
                 "libp2p v0.54.1 dns,identify,noise,tcp",
@@ -83,7 +83,7 @@ class AuditExclusions(unittest.TestCase):
             with self.subTest(tree=tree):
                 self.assertTrue(module.violations(tree))
 
-    def test_wasmtime_async_and_gc_require_review(self):
+    def test_wasmtime_async_and_gc_fail(self):
         for feature in ("async", "gc", "gc-drc"):
             with self.subTest(feature=feature):
                 self.assertTrue(module.violations(f"wasmtime v8.0.1 cache,{feature}"))
