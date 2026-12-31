@@ -21,8 +21,15 @@ CPU/OpenCL mining are Node APIs. Frontends can sign through injected extensions,
 Vault callbacks, or WASM keypairs and supply a worker/service to the portable
 registration-mining workflow.
 
-The package is monorepo-internal (`"private": true`). A public npm release still
-requires a cross-platform native binary publishing layout and CI matrix.
+`@bittensor/sdk` is packaged for public npm distribution with platform-specific
+native addons published as exact-version `optionalDependencies` (`@bittensor/sdk-linux-x64-gnu`,
+`@bittensor/sdk-linux-arm64-gnu`, `@bittensor/sdk-darwin-arm64`, and
+`@bittensor/sdk-darwin-x64`). The main `@bittensor/sdk` tarball contains the
+Node/browser JavaScript entry points, TypeScript declarations, `native.cjs`
+loader, and browser WASM bundle under `dist/wasm/`, while npm installs only the
+matching platform `.node` package automatically (Windows is not yet packaged,
+and `darwin-x64` ships without the local RISC Zero `pq-prover` feature to match
+the Python `bittensor-core` wheel matrix).
 
 ## Release wallet and account APIs
 

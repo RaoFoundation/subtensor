@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Report whether a release-train run for COMMIT is still publishing, or has
-# already published, the stable Python packages and production docs for its
-# runtime upgrade.
+# already published, the stable Python packages, stable TypeScript packages,
+# and production docs for its runtime upgrade.
 #
 # Usage: release-train-enactment-state.sh COMMIT
 # Prints:
 #   train_publishes_python=true|false
 #   train_deploys_docs=true|false
+#   train_publishes_ts=true|false
 #
 # true means a release-train job for COMMIT is still waiting or running, or
 # finished its upload/deploy step successfully. watch-mainnet-release.yml uses
@@ -23,6 +24,8 @@ python_job="Publish stable Python once mainnet runs this upgrade"
 python_step="Publish to PyPI"
 docs_job="Deploy production docs once mainnet runs this upgrade"
 docs_step="Deploy to Vercel (production)"
+ts_job="Publish stable TypeScript once mainnet runs this upgrade"
+ts_step="Publish to npm"
 
 gh_api() {
   if command -v timeout >/dev/null 2>&1; then
@@ -34,6 +37,7 @@ gh_api() {
 
 python=false
 docs=false
+ts=false
 
 # Prints true when the named job is not finished yet, or finished with the
 # named step succeeding.
@@ -51,6 +55,7 @@ if runs=$(gh_api "repos/$GITHUB_REPOSITORY/actions/workflows/release-train.yml/r
     jobs=$(gh_api "repos/$GITHUB_REPOSITORY/actions/runs/${run}/jobs?filter=latest&per_page=100") || continue
     [ "$(handles "$jobs" "$python_job" "$python_step")" = true ] && python=true
     [ "$(handles "$jobs" "$docs_job" "$docs_step")" = true ] && docs=true
+    [ "$(handles "$jobs" "$ts_job" "$ts_step")" = true ] && ts=true
   done
 else
   echo "could not list release-train runs for $commit; assuming the train is not publishing" >&2
@@ -58,3 +63,4 @@ fi
 
 echo "train_publishes_python=$python"
 echo "train_deploys_docs=$docs"
+echo "train_publishes_ts=$ts"

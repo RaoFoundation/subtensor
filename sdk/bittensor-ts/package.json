@@ -4,6 +4,9 @@
   "private": true,
   "description": "bittensor-ts: the TypeScript SDK backed by the monorepo's bittensor-core Rust SDK",
   "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "imports": {
@@ -78,7 +81,14 @@
     "policy:generate": "node scripts/generate-policy-catalog.cjs"
   },
   "napi": {
-    "binaryName": "bittensor_sdk"
+    "binaryName": "bittensor_sdk",
+    "packageName": "@bittensor/sdk",
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "aarch64-apple-darwin",
+      "x86_64-apple-darwin"
+    ]
   },
   "devDependencies": {
     "@napi-rs/cli": "3.7.2",
@@ -90,7 +100,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/RaoFoundation/subtensor.git",
+    "url": "git+https://github.com/RaoFoundation/subtensor.git",
     "directory": "sdk/bittensor-ts"
   },
   "type": "commonjs",

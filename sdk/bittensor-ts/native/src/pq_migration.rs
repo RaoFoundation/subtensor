@@ -10,7 +10,9 @@ use bittensor_core::keys::{
 };
 use bittensor_core::signers::{MlDsa44PqMigrationSigner, PqMigrationSigner, SlhPqMigrationSigner};
 use codec::Encode;
+#[cfg(feature = "pq-prover")]
 use napi::bindgen_prelude::AsyncTask;
+#[cfg(feature = "pq-prover")]
 use napi::{Env, Task};
 use napi_derive::napi;
 use zeroize::Zeroizing;
