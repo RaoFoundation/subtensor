@@ -109,6 +109,13 @@ redistributed among enabled subnets. That also stops its `tao_in` and
 `alpha_in` pool injection, while its participant-side `alpha_out` continues
 to accrue.
 
+A subnet still inside the network immunity period, counted from the later of
+its registration and its first emission block, enters this split with zero
+price, so it receives no TAO-side share and takes no place in the `theta`
+ranking. As with an emission-disabled subnet, its new `tao_in` and `alpha_in`
+pool injection stop while `alpha_out` continues. If no price is beyond
+immunity, raw prices are used.
+
 The EMA uses an age-dependent smoothing factor:
 
 ```

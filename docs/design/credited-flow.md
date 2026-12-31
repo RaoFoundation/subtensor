@@ -54,6 +54,14 @@ where each stage is independently root-toggleable:
 maybe_matured(price)  ×  maybe_gated_price(p_eff)  ×  maybe_gated_flow(flow)
 ```
 
+Before Stage 1, a subnet still inside `NetworkImmunityPeriod`
+(`current_block < max(NetworkRegisteredAt, FirstEmissionBlockNumber) + NetworkImmunityPeriod`)
+enters the pipeline with zero price, so it takes no TAO-side emission (no new
+`tao_in` or `alpha_in` pool injection) and no slot at the emission bar; its
+participant-side `alpha_out` is unchanged. `root_sell_flag`'s raw moving-price
+sum still counts it. If no price is beyond immunity (a fresh chain), raw
+prices are used so the block's emission is not stranded.
+
 1. **Stage 1 — `maybe_matured(price)` (`FlowPriceMaturityLambda`, default `0` = off; `FlowPriceLiquidityK`, default `0` = off):**
    Runs over all `subnets_to_emit_to`. When `FlowPriceMaturityLambda > 0` and/or
    `FlowPriceLiquidityK > 0`, discounts each subnet's EMA price output before
@@ -96,7 +104,8 @@ maybe_matured(price)  ×  maybe_gated_price(p_eff)  ×  maybe_gated_flow(flow)
    When `false`, skips Stage 3 (multiplier `= 1`).
 
 The upgrade default `(lambda = 0, K = 0, PriceGateEnabled = true, FlowGateEnabled = false)`
-is bit-for-bit identical to release 508.
+is bit-for-bit identical to release 508 computed over the subnets beyond
+`NetworkImmunityPeriod`.
 
 * Default `T = 50` ranks (`U64F64::from_num(50)`, slope `-1 / (4T) = -0.005000`).
   At `K = 48`: `g(1) = 0.719100`, `g(32) = 0.579324`, `g(48) = 0.500000`,
