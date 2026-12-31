@@ -429,12 +429,13 @@ impl<T: Config> Pallet<T> {
 
     /// Bind a settled credit's share mint to the root stake that earned its alpha,
     /// without iterating stakers. Closed generations are applied lazily per coldkey.
+    /// Returns the `BasketRate` increment: fund shares per rao of earning root stake.
     pub(super) fn convert_deferred_dividend(
         hotkey: &T::AccountId,
         netuid: NetUid,
         alpha: u64,
         shares: u64,
-    ) -> DispatchResult {
+    ) -> Result<I64F64, DispatchError> {
         let state = DeferredBasketRates::<T>::take(hotkey, netuid)
             .ok_or(DispatchError::Other("missing dividend entitlement"))?;
         let factor = I64F64::checked_from_num(shares)
@@ -464,7 +465,7 @@ impl<T: Config> Pallet<T> {
                 },
             );
         }
-        Ok(())
+        Ok(increment)
     }
 
     /// A claimant can redeem their own deferred alpha without repricing the

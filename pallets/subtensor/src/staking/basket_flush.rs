@@ -749,14 +749,23 @@ impl<T: Config> Pallet<T> {
         let minted = Self::basket_shares_for_value(value_added, nav_before, outstanding);
         ensure!(minted > 0 && value_added > 0, Error::<T>::AmountTooLow);
         let mut allocated = 0u64;
+        let mut rate_increment = U64F64::saturating_from_num(0);
         for (netuid, alpha, value) in converted {
             let shares = Self::mul_div_u64(minted, value, value_added);
-            Self::convert_deferred_dividend(hotkey, netuid, alpha, shares)?;
+            let increment = Self::convert_deferred_dividend(hotkey, netuid, alpha, shares)?;
+            rate_increment = rate_increment.saturating_add(U64F64::saturating_from_num(increment));
             allocated = allocated
                 .checked_add(shares)
                 .ok_or(sp_runtime::ArithmeticError::Overflow)?;
         }
         ensure!(allocated > 0, Error::<T>::AmountTooLow);
+        // Like the inline mint, compound the staker total-return series by the value the
+        // conversion added per rao of earning stake: the shares each rao gained, at this
+        // mint's price of `value_added / allocated` per share.
+        let share_price = U64F64::saturating_from_num(value_added)
+            .checked_div(U64F64::saturating_from_num(allocated))
+            .unwrap_or_default();
+        Self::compound_basket_twr(hotkey, rate_increment.saturating_mul(share_price));
         BasketShares::<T>::insert(
             hotkey,
             outstanding

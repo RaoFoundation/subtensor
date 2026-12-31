@@ -642,10 +642,16 @@ impl<T: Config> Pallet<T> {
     /// Display state only — never read by money paths. Called inside the deposit
     /// transaction so a rolled-back mint never compounds the series.
     pub(crate) fn accrue_basket_twr(hotkey: &T::AccountId, stakers_value: u64, total_root: u64) {
+        let gain = U64F64::saturating_from_num(stakers_value)
+            .checked_div(U64F64::saturating_from_num(total_root))
+            .unwrap_or_default();
+        Self::compound_basket_twr(hotkey, gain);
+    }
+
+    /// Compound [`BasketTwr`] by `gain`, the TAO a deposit added per rao of the root
+    /// stake that earned it. Shared by the inline mint and the deferred conversion.
+    pub(crate) fn compound_basket_twr(hotkey: &T::AccountId, gain: U64F64) {
         BasketTwr::<T>::mutate(hotkey, |twr| {
-            let gain = U64F64::saturating_from_num(stakers_value)
-                .checked_div(U64F64::saturating_from_num(total_root))
-                .unwrap_or_default();
             *twr = twr.saturating_mul(U64F64::saturating_from_num(1).saturating_add(gain));
         });
     }

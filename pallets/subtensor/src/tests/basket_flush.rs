@@ -13,8 +13,9 @@ use crate::tests::claim_root::{
 };
 use crate::tests::mock::*;
 use crate::{
-    AlphaV2, BasketShares, IsNetworkMember, Keys, PendingBasketDeposits, PendingBasketFlushCursor,
-    RootClaimableThreshold, SubnetAlphaIn, SubnetAlphaOut, SubnetTAO, TotalNetworks, Uids,
+    AlphaV2, BasketDepositedTao, BasketShares, BasketTwr, DeferredBasketRates, IsNetworkMember,
+    Keys, PendingBasketDeposits, PendingBasketFlushCursor, RootClaimableThreshold, SubnetAlphaIn,
+    SubnetAlphaOut, SubnetTAO, TotalNetworks, Uids,
 };
 use frame_support::assert_ok;
 use sp_core::U256;
@@ -1465,5 +1466,112 @@ fn test_shareless_escrow_only_credit_is_recycled() {
             "credit must recycle back into issuance"
         );
         assert_eq!(BasketShares::<Test>::get(hotkey), 0);
+    });
+}
+
+/// A deferred conversion advances `BasketRate`, so it must also compound `BasketTwr`
+/// by the value it credits per staked rao, as the inline mint does (issue #3407).
+#[test]
+fn deferred_conversion_compounds_basket_twr() {
+    new_test_ext(1).execute_with(|| {
+        let (hot, cold, origin) = setup_deferred_credit();
+        let root_stake =
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hot, &cold, NetUid::ROOT)
+                .to_u64();
+        let twr_before = BasketTwr::<Test>::get(hot);
+        let deposited_before = BasketDepositedTao::<Test>::get(hot).to_u64();
+        let shares_before = fund_shares(&hot);
+
+        fund_pool(origin);
+        let (_, _, complete) = SubtensorModule::settle_basket_deposits_for_test(&hot);
+        assert!(complete);
+        assert!(
+            !DeferredBasketRates::<Test>::contains_key(hot, origin),
+            "the deferred credit must convert"
+        );
+
+        let minted = fund_shares(&hot).saturating_sub(shares_before);
+        let deposited = BasketDepositedTao::<Test>::get(hot)
+            .to_u64()
+            .saturating_sub(deposited_before);
+        assert!(minted > 0 && deposited > 0);
+
+        // The staker's return: the shares this conversion owes them, valued at the
+        // mint's own price, per rao of the root stake that earned the dividend.
+        let owed = SubtensorModule::get_basket_owed_shares(&hot, &cold);
+        let staker_return = owed as f64 * deposited as f64 / minted as f64 / root_stake as f64;
+        let twr_gain =
+            BasketTwr::<Test>::get(hot).to_num::<f64>() / twr_before.to_num::<f64>() - 1.0;
+        assert!(staker_return > 0.0);
+        assert!(
+            (twr_gain - staker_return).abs() <= staker_return * 1e-4,
+            "BasketTwr grew {twr_gain}, the staker earned {staker_return}"
+        );
+    });
+}
+
+/// Two deferred origins settling in one batch compound `BasketTwr` once, by the
+/// combined value the batch credited per staked rao.
+#[test]
+fn deferred_conversion_of_two_origins_compounds_basket_twr_once() {
+    new_test_ext(1).execute_with(|| {
+        let (hot, cold, first) = setup_deferred_credit();
+        let second = add_dynamic_network(&U256::from(7401), &U256::from(7402));
+        remove_owner_registration_stake(second);
+        fund_pool(second);
+        SubnetAlphaOut::<Test>::mutate(second, |alpha| {
+            *alpha = alpha.saturating_add(1_000_000u64.into())
+        });
+        SubtensorModule::enqueue_root_dividend(&hot, second, 1_000_000u64.into());
+        assert!(DeferredBasketRates::<Test>::contains_key(hot, second));
+
+        let root_stake =
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hot, &cold, NetUid::ROOT)
+                .to_u64();
+        let twr_before = BasketTwr::<Test>::get(hot);
+        let deposited_before = BasketDepositedTao::<Test>::get(hot).to_u64();
+        let shares_before = fund_shares(&hot);
+
+        fund_pool(first);
+        let (_, _, complete) = SubtensorModule::settle_basket_deposits_for_test(&hot);
+        assert!(complete);
+        assert!(!DeferredBasketRates::<Test>::contains_key(hot, first));
+        assert!(!DeferredBasketRates::<Test>::contains_key(hot, second));
+
+        let minted = fund_shares(&hot).saturating_sub(shares_before);
+        let deposited = BasketDepositedTao::<Test>::get(hot)
+            .to_u64()
+            .saturating_sub(deposited_before);
+        let owed = SubtensorModule::get_basket_owed_shares(&hot, &cold);
+        let staker_return = owed as f64 * deposited as f64 / minted as f64 / root_stake as f64;
+        let twr_gain =
+            BasketTwr::<Test>::get(hot).to_num::<f64>() / twr_before.to_num::<f64>() - 1.0;
+        assert!(staker_return > 0.0);
+        assert!(
+            (twr_gain - staker_return).abs() <= staker_return * 1e-4,
+            "BasketTwr grew {twr_gain}, the staker earned {staker_return}"
+        );
+    });
+}
+
+/// A deferred credit whose origin pool can no longer trade is recycled, not converted
+/// into shares. Nothing reaches stakers, so `BasketTwr` must not move.
+#[test]
+fn recycled_deferred_credit_leaves_basket_twr_unchanged() {
+    new_test_ext(1).execute_with(|| {
+        let (hot, _cold, origin) = setup_deferred_credit();
+        let twr_before = BasketTwr::<Test>::get(hot);
+        let shares_before = fund_shares(&hot);
+
+        SubnetTAO::<Test>::insert(
+            origin,
+            TaoBalance::from(u64::from(SwapMinimumReserve::get()) - 1),
+        );
+        SubnetAlphaIn::<Test>::insert(origin, AlphaBalance::from(1_000_000u64));
+        let (_, _, complete) = SubtensorModule::settle_basket_deposits_for_test(&hot);
+        assert!(complete);
+        assert!(!DeferredBasketRates::<Test>::contains_key(hot, origin));
+        assert_eq!(fund_shares(&hot), shares_before);
+        assert_eq!(BasketTwr::<Test>::get(hot), twr_before);
     });
 }
