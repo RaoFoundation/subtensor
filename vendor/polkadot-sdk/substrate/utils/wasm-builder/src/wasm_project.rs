@@ -156,8 +156,9 @@ pub(crate) fn create_and_compile(
 			// The metadata hash is part of the runtime, so the runtime is linked twice.
 			// Pass 1 only computes the hash and its cdylib is discarded, so it is linked as
 			// fast as possible; every dependency `.rlib` still gets the exact profile. Pass 2
-			// links the blob at full optimization. Production needs `opt-level=1`: without any
-			// optimization, functions exceed the executor's limit on locals.
+			// links the blob at full optimization. Pass 1 uses `opt-level=1`: without any
+			// optimization, functions can exceed the executor's limit on locals and rustc's
+			// wasm32 ThinLTO + `opt-level=0` can emit invalid wasm type mismatches.
 			//
 			// The hash also is a compile time input of the runtime crate. Pass 1 uses the hash
 			// of the previous build of this project: if it still is the hash (a change that
@@ -180,7 +181,7 @@ pub(crate) fn create_and_compile(
 					}
 					&["-C", "lto=thin", "-C", "opt-level=1"]
 				},
-				_ => &["-C", "opt-level=0"],
+				_ => &["-C", "opt-level=1"],
 			};
 			let raw_blob_path = build_bloaty_blob(
 				target,

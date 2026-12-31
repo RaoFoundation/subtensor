@@ -2,18 +2,26 @@
 """RUSTC_WRAPPER for jobs that start from a hydrated target/ and only read the
 shared compiler cache, and for the seed builds that fill that target/.
 
-rust-setup enables it for pull requests only. Never use it for anything published:
-it changes how the workspace crates are optimized.
+rust-setup enables PR workspace optimizations (incremental compilation and
+lto=off) for pull requests only — never for anything published, because those
+flags change how workspace crates are optimized. Setting CI_SCCACHE_PR_WORKSPACE=0
+disables all flag overrides and only skips sccache for path-mismatched crates.
 
-The workspace crates such a job compiles are the ones its revision changed, and
-their dependents. No other run has cached those, and sending them through sccache
+The workspace crates a PR compiles are the ones its revision changed, and their
+dependents. No other run has cached those, and sending them through sccache
 costs time twice:
   - to list a crate's inputs, sccache first runs rustc an extra time, which
     repeats macro expansion (about 3 s for pallet-subtensor);
   - sccache returns rustc's output only once it has finished, so Cargo misses the
     early metadata notice and starts dependents only after code generation.
 So they run rustc directly. Everything else keeps the cache: registry and vendored
-crates, and builds outside target/ (which are not hydrated).
+crates, and builds outside target/ (which are not hydrated). When
+CI_SCCACHE_SKIP_VENDOR=1 (checkout path differs from the seed's build root, so
+crates inside the checkout have different Cargo metadata hashes and cannot hit
+the shared cache), vendored Rust crates inside target/ — and workspace crates
+when CI_SCCACHE_PR_WORKSPACE=0 — run rustc directly with Cargo's unmodified
+flags while registry crates and C/C++ builds through the cc crate keep using
+sccache.
 
 Workspace crates also compile incrementally: the seed carries rustc's state of
 main, so a job redoes only what its revision affects. The flags are added here
@@ -58,13 +66,16 @@ def main() -> None:
     out_dir = ""
     if "--out-dir" in command:
         out_dir = command[command.index("--out-dir") + 1]
-    changed = (
-        package.startswith(f"{workspace}/")
-        and not package.startswith(f"{workspace}/vendor/")
-        and out_dir.startswith(f"{workspace}/target/")
-    )
+    in_workspace = (
+        package == workspace or package.startswith(f"{workspace}/")
+    ) and out_dir.startswith(f"{workspace}/target/")
+    vendor = package.startswith(f"{workspace}/vendor/")
+    pr_workspace = os.environ.get("CI_SCCACHE_PR_WORKSPACE") != "0"
+    skip_vendor = os.environ.get("CI_SCCACHE_SKIP_VENDOR") == "1"
+    changed = in_workspace and not vendor and pr_workspace
     if not changed:
-        command.insert(0, "sccache")
+        if not (in_workspace and skip_vendor):
+            command.insert(0, "sccache")
     else:
         if (
             os.environ.get("CI_WASM_ONLY") == "1"

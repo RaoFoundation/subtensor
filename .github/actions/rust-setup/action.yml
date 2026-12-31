@@ -107,15 +107,19 @@ runs:
         fi
 
     # Registry/git-dependency cache fallback when the runner does not carry a
-    # local Cargo registry seed; pushes to main always save for hosted runners.
+    # local Cargo registry seed. Never run after hydrating target/: extracting
+    # the archive resets ~/.cargo/{registry,git} mtimes and invalidates the
+    # hydrated units. Skip rustfmt-only jobs (they download no crates) so they
+    # never save an empty cache; unhydrated main pushes and scheduled warms
+    # still save for hosted runners.
     - name: Cargo registry cache
-      if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || steps.target-seed.outputs.registry_seeded != 'true'
+      if: inputs.components != 'rustfmt' && steps.target-seed.outputs.hydrated != 'true' && (((github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main') || steps.target-seed.outputs.registry_seeded != 'true')
       uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       with:
         shared-key: cargo-registry
         cache-targets: false
         cache-on-failure: true
-        save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        save-if: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
 
     # sccache hashes every inherited CARGO_* variable into Rust cache keys.
     # Do not set cosmetic ones such as CARGO_TERM_COLOR in workflows: keys
@@ -128,13 +132,28 @@ runs:
         writer-access-key-id: ${{ inputs.sccache-writer-access-key-id }}
         writer-secret-access-key: ${{ inputs.sccache-writer-secret-access-key }}
 
-    # Pull requests only: nothing they build is published. Every other run (pushes,
-    # releases, images, chainspecs) keeps compiling through plain sccache.
+    # Pull requests skip sccache for changed workspace crates and enable
+    # incremental/lto=off there. Non-PR runs keep Cargo's exact flags, except
+    # when the checkout path differs from the hydrated target seed: workspace
+    # and vendored crates inside target/ cannot hit the shared cache then, so
+    # skip sccache for them without altering any compiler flags.
     - name: Compile changed workspace crates without the cache
       if: steps.target-seed.outputs.hydrated == 'true'
       shell: bash
+      env:
+        VENDOR_PATH_MISMATCH: ${{ steps.target-seed.outputs.vendor_path_mismatch }}
       run: |
-        if [[ "$GITHUB_EVENT_NAME" == pull_request && "${RUSTC_WRAPPER:-}" == sccache &&
-              "${SCCACHE_LOCAL_TIER:-}" == true ]]; then
-          echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/.github/scripts/rustc-cache-wrapper/sccache.py" >> "$GITHUB_ENV"
+        if [[ "${RUSTC_WRAPPER:-}" == sccache && "${SCCACHE_LOCAL_TIER:-}" == true ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/.github/scripts/rustc-cache-wrapper/sccache.py" >> "$GITHUB_ENV"
+            if [[ "${VENDOR_PATH_MISMATCH:-}" == true ]]; then
+              echo "CI_SCCACHE_SKIP_VENDOR=1" >> "$GITHUB_ENV"
+            fi
+          elif [[ "${VENDOR_PATH_MISMATCH:-}" == true ]]; then
+            {
+              echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/.github/scripts/rustc-cache-wrapper/sccache.py"
+              echo "CI_SCCACHE_SKIP_VENDOR=1"
+              echo "CI_SCCACHE_PR_WORKSPACE=0"
+            } >> "$GITHUB_ENV"
+          fi
         fi

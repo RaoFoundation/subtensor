@@ -57,7 +57,7 @@ scripts/specs/local.json
 # Node modules
 node_modules
 
-# Python bytecode cache (from .github/ai-review/*.py)
+# Python bytecode cache
 __pycache__/
 *.py[cod]
 

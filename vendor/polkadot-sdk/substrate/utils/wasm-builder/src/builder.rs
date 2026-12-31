@@ -299,9 +299,10 @@ fn check_skip_build() -> bool {
 		env::var("DOCS_RS").is_ok()
 }
 
-/// Provide a dummy WASM binary if there doesn't exist one.
+/// Provide a dummy WASM binary if there doesn't exist one, or if an existing
+/// `wasm_binary.rs` points to a `.wasm` file that is no longer on disk.
 fn provide_dummy_wasm_binary_if_not_exist(file_path: &Path) {
-	if !file_path.exists() {
+	if !wasm_binary_rs_targets_exist(file_path) {
 		crate::write_file_if_changed(
 			file_path,
 			"pub const WASM_BINARY_PATH: Option<&str> = None;\
@@ -309,6 +310,24 @@ fn provide_dummy_wasm_binary_if_not_exist(file_path: &Path) {
 			 pub const WASM_BINARY_BLOATY: Option<&[u8]> = None;",
 		);
 	}
+}
+
+fn wasm_binary_rs_targets_exist(file_path: &Path) -> bool {
+	let Ok(contents) = std::fs::read_to_string(file_path) else {
+		return false
+	};
+	let mut rest = contents.as_str();
+	while let Some(idx) = rest.find("include_bytes!(\"") {
+		rest = &rest[idx + "include_bytes!(\"".len()..];
+		let Some(end) = rest.find('"') else {
+			return false
+		};
+		if !Path::new(&rest[..end]).is_file() {
+			return false
+		}
+		rest = &rest[end + 1..];
+	}
+	true
 }
 
 /// Generate the `rerun-if-changed` instructions for cargo to make sure that the WASM binary is
