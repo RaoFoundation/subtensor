@@ -28,6 +28,9 @@ futures = { workspace = true, features = ["thread-pool"] }
 serde = { workspace = true, features = ["derive"] }
 hex.workspace = true
 hex-literal.workspace = true
+blake2.workspace = true
+bip39 = { package = "parity-bip39", version = "2.0.1", default-features = false, features = ["zeroize"] }
+substrate-bip39.workspace = true
 tokio = { workspace = true, features = ["time", "rt", "net"] }
 zeroize = "1"
 
@@ -153,7 +156,6 @@ tikv-jemallocator = { version = "0.5", optional = true, default-features = false
 tikv-jemalloc-ctl = { version = "0.5", optional = true }
 
 # Direct database access for `purge-grandpa-rounds`; the versions the client database uses.
-blake2 = "0.10"
 parity-db = "0.4.12"
 rocksdb = { version = "0.21", default-features = false }
 
