@@ -766,4 +766,72 @@ mod tests {
             );
         });
     }
+
+    #[test]
+    fn contracts_upload_and_instantiate_are_root_only() {
+        sp_io::TestExternalities::default().execute_with(|| {
+            let dummy_wasm = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+            assert_eq!(
+                crate::Contracts::upload_code(
+                    signed([0x22; 32]),
+                    dummy_wasm.clone(),
+                    None,
+                    pallet_contracts::Determinism::Enforced,
+                ),
+                Err(sp_runtime::DispatchError::BadOrigin)
+            );
+            assert_eq!(
+                crate::Contracts::instantiate_with_code(
+                    signed([0x22; 32]),
+                    crate::Balance::from(0u64),
+                    frame_support::weights::Weight::from_parts(1_000_000, 1_000),
+                    None,
+                    dummy_wasm.clone(),
+                    vec![],
+                    vec![],
+                )
+                .unwrap_err()
+                .error,
+                sp_runtime::DispatchError::BadOrigin
+            );
+            use pallet_contracts::runtime_decl_for_contracts_api::ContractsApiV2 as ContractsApi;
+            assert_eq!(
+                <Runtime as ContractsApi<
+                    crate::Block,
+                    AccountId,
+                    crate::Balance,
+                    crate::BlockNumber,
+                    crate::Hash,
+                    crate::EventRecord,
+                >>::upload_code(
+                    AccountId::new([0x22; 32]),
+                    dummy_wasm.clone(),
+                    None,
+                    pallet_contracts::Determinism::Enforced,
+                ),
+                Err(sp_runtime::DispatchError::BadOrigin)
+            );
+            assert_eq!(
+                <Runtime as ContractsApi<
+                    crate::Block,
+                    AccountId,
+                    crate::Balance,
+                    crate::BlockNumber,
+                    crate::Hash,
+                    crate::EventRecord,
+                >>::instantiate(
+                    AccountId::new([0x22; 32]),
+                    crate::Balance::from(0u64),
+                    None,
+                    None,
+                    pallet_contracts::Code::Upload(dummy_wasm),
+                    vec![],
+                    vec![],
+                )
+                .result,
+                Err(sp_runtime::DispatchError::BadOrigin)
+            );
+        });
+    }
 }

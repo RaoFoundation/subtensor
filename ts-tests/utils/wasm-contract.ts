@@ -2,6 +2,7 @@ import type { KeyringPair } from "@moonwall/util";
 import { MultiAddress, type subtensor } from "@polkadot-api/descriptors";
 import type { TypedApi } from "polkadot-api";
 import { Binary } from "polkadot-api";
+import { keyringPairFromUri } from "./account.ts";
 import { convertPublicKeyToSs58 } from "./address.ts";
 import { getBalance } from "./balance.ts";
 import {
@@ -121,11 +122,11 @@ export async function sendWasmContractExtrinsicAllowFailure(
 
 export async function instantiateWasmContract(
     api: TypedApi<typeof subtensor>,
-    coldkey: KeyringPair,
+    _coldkey: KeyringPair,
     wasmBytecode: Uint8Array,
     constructorData: { asBytes(): Uint8Array }
 ): Promise<string> {
-    const tx = api.tx.Contracts.instantiate_with_code({
+    const inner = api.tx.Contracts.instantiate_with_code({
         code: Binary.fromBytes(wasmBytecode),
         storage_deposit_limit: BigInt(10_000_000),
         value: BigInt(0),
@@ -136,8 +137,10 @@ export async function instantiateWasmContract(
         data: Binary.fromBytes(constructorData.asBytes()),
         salt: Binary.fromHex("0x"),
     });
+    const alice = keyringPairFromUri("//Alice");
+    const tx = api.tx.Sudo.sudo({ call: inner.decodedCall });
 
-    const result = await sendTransaction(tx, coldkey);
+    const result = await sendTransaction(tx, alice);
     if (!result.success) {
         throw new Error(`instantiate_with_code failed: ${result.errorMessage ?? "unknown error"}`);
     }

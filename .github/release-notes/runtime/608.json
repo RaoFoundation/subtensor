@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 608,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v608-upgrade/page.tsx",
+  "public_path": "/releases/v608-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "SDK developers"
+  ],
+  "summary": "V608 raises the runtime spec version to 608 (transaction version stays 3) and restricts Wasm contract upload and instantiation to root across both extrinsics and ContractsApi RPCs. Refresh runtime metadata and rebuild pending signing payloads after activation."
+}
