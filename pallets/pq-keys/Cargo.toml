@@ -35,7 +35,7 @@ p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 sha2.workspace = true
 substrate-bip39 = { workspace = true, optional = true }
 bip39 = { package = "parity-bip39", version = "2.0.1", default-features = false, features = ["std"], optional = true }
-risc0-zkvm = { version = "3.1.0", default-features = false, optional = true }
+risc0-zkvm = { version = "3.2.0", default-features = false, optional = true }
 risc0-zkp = { version = "3.0.6", default-features = false, optional = true }
 borsh = { version = "1.5", default-features = false, features = ["hashbrown"], optional = true }
 

@@ -420,7 +420,7 @@ default = []
 pow-faucet = []
 
 [patch.crates-io]
-# RISC Zero 3.1 verification-only builds unnecessarily pull std-only execution/proving
+# RISC Zero 3.2 (soundness fix: GHSA-2hwm-f3w3-mqh4) verification-only builds pull std-only execution/proving
 # dependencies into bare-Wasm runtimes. In addition to manifest feature gating (removing
 # `rzup`, gating Groth16 proving behind `groth16-prove`, excluding `.cargo_vcs_info.json`,
 # and updating `addr2line`/`object`), these vendored crates carry audited Rust source

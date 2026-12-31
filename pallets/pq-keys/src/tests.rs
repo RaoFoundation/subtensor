@@ -659,7 +659,7 @@ fn risc0_verifies_real_ed25519_commitment_receipt_and_rejects_tampering() {
 
 #[cfg(feature = "risc0-verifier")]
 #[test]
-fn risc0_preserves_the_legacy_raw_public_key_receipt() {
+fn risc0_rejects_the_legacy_raw_public_key_receipt() {
     let receipt = include_bytes!("fixtures/r0-mini-secret-succinct.borsh");
     let pq_public = include_bytes!("fixtures/r0-mini-secret-pq-public.bin");
     let journal = include_bytes!("fixtures/r0-mini-secret-journal.bin");
@@ -667,7 +667,8 @@ fn risc0_preserves_the_legacy_raw_public_key_receipt() {
     let genesis: [u8; 32] = journal[66..].try_into().unwrap();
     let expected = MigrationProofJournal::new(address, PqScheme::MlDsa65, pq_public, genesis);
     assert_eq!(expected.to_bytes(), *journal);
-    assert!(Risc0Verifier::verify_legacy_statement(
+    // The historical receipt was generated with the unsound 3.1 circuits.
+    assert!(!Risc0Verifier::verify_legacy_statement(
         MigrationProofStatement::MiniSecret,
         journal,
         receipt

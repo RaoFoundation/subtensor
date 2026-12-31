@@ -35,7 +35,7 @@ All current guests are built with:
 
 - builder: `risczero/risc0-guest-builder:r0.1.97.0`
 - builder digest: `sha256:7ae0a27fa72b10fb5c1066005bd949ae43dc4ead8a284f2d6572b99c82ab4468`
-- RISC Zero: 3.1.0; `risc0-build` 3.0.7; `cargo-risczero` 3.1.0
+- RISC Zero: 3.2.0; `risc0-build` 3.0.8; `cargo-risczero` 3.2.0
 - Rust: `1.97.0-dev (e638c6cfe 2026-07-15)`
 
 Current canonical pins in `guests.toml`:
@@ -43,18 +43,23 @@ Current canonical pins in `guests.toml`:
 - **Mini-secret guest (`pq-guest-r0`, Sr25519 + Ed25519, tagged commitment)**
   - crate: `guest`, SDK artifact: `sdk/bittensor-core/guests/pq-guest-r0.elf`
   - runtime constant: `RISC0_MIGRATION_IMAGE_ID`
-  - image ID: `9f6c612dbd0923a227c3dec53a2bc587f1e1eeadd692736ca0f3919d43772534`
-  - ELF SHA-256: `51d818a55ed985fe0d0537cf18fdc93e18ef3b6a15d76581b2de630b67b32d61`
+  - image ID: `c33151b70012df873340fae01cd7be808f8e804d9153eeb9be4fb7a34657ea70`
+  - ELF SHA-256: `5b20236ecb06440601b70102c864b869762d4a0c1e25b0464b610de1ce29db0f`
 - **Ledger BIP32-Ed25519 seed guest (`pq-ledger-guest-r0`, tagged commitment)**
   - crate: `guest/ledger`, SDK artifact: `sdk/bittensor-core/guests/pq-ledger-guest-r0.elf`
   - runtime constant: `RISC0_LEDGER_SEED_IMAGE_ID`
-  - image ID: `1046db446d4ab0730c93757a87b9e5adb32a0a22f6efa082f3b74429e0a09127`
-  - ELF SHA-256: `17e3766bd4bf635fac86aa69c1f5629416522db5df6c8e476d0bfea935df1346`
+  - image ID: `600a4460f56d83cdfb22258e194ff12202aeecf2e6d10d134c748c9a51ac1c37`
+  - ELF SHA-256: `e8c4ca8429ffa5190455c3587927af015cc21c0be92452d71666bd3d14116620`
 - **EVM secp256k1 seed guest (`pq-evm-guest-r0`, tagged commitment)**
   - crate: `guest/evm`, SDK artifact: `sdk/bittensor-core/guests/pq-evm-guest-r0.elf`
   - runtime constant: `RISC0_EVM_SEED_IMAGE_ID`
-  - image ID: `0d3644b45079827b55297cdf59d5b297efeecd3260240ca74adea37eb91b3095`
-  - ELF SHA-256: `2a1dcce4368d541d954ca2c6253a03a7daf2da8567edf6468bbaca630b91411f`
+  - image ID: `7bb0ecdb324db9ad0e621629322eb114ddb0bc82171ab2aff680e2d7de6cf39d`
+  - ELF SHA-256: `e792e8e6d98765c84d0b049deb63959a0605171a609f46da012f14c16af560bd`
+- **Mnemonic and rotating-wallet guest (`pq-mnemonic-guest-r0`)**
+  - crate: `guest-mnemonic`, SDK artifact: `sdk/bittensor-core/guests/pq-mnemonic-guest-r0.elf`
+  - runtime constant: `RISC0_MNEMONIC_MIGRATION_IMAGE_ID`
+  - image ID: `297f80a8c16e03a9627b402dd5dc036c39aa1250d2a4c48351e6d449c19be5df`
+  - ELF SHA-256: `90620cf7fee23af82f7dedb0c1c8db59eb098b1a7e282bb0e2d9d2e29c37eb8c`
 
 Historical pre-commitment legacy image IDs (`RISC0_LEGACY_MIGRATION_IMAGE_ID`
 `533b087dc6ce9343d211623eb9e0bc82a330791479f1fdd321df19b2e8c41acc`,
@@ -63,7 +68,8 @@ Historical pre-commitment legacy image IDs (`RISC0_LEGACY_MIGRATION_IMAGE_ID`
 `RISC0_LEGACY_EVM_SEED_IMAGE_ID`
 `f897da548b851541f88cbafc635980a4abcb5f1e5e51b5d3e2675940b4559d1d`) are also
 pinned in `guests.toml` under `[[legacy_guest]]` and verified by
-`check-guest-pins.py`.
+`check-guest-pins.py`. Their historical 3.1 receipts are retained only as
+negative verifier regressions; the fixed 3.2 verifier does not accept them.
 
 The Docker output is a **plain user ELF**, not an encoded `ProgramBinary`. The
 builder strips `.symtab` and `.strtab` with its pinned RISC-V binutils because

@@ -15,6 +15,28 @@ fn p384_commitment_receipt_has_valid_shape() {
     assert!(valid_proof_shape(receipt));
 }
 
+// PROTECTED_REGRESSION: receipts from the unsound 3.1 circuits must fail under the fixed verifier even for a matching commitment journal; changes require explicit human approval.
+#[test]
+fn old_commitment_receipt_is_rejected_after_verifier_upgrade() {
+    let journal = include_bytes!("fixtures/r0-v31-mini-secret-commitment-journal.bin");
+    let old_receipt = include_bytes!("fixtures/r0-v31-mini-secret-commitment-succinct.borsh");
+    assert!(valid_proof_shape(old_receipt));
+    assert!(!verify_image(
+        journal,
+        old_receipt,
+        RISC0_MIGRATION_IMAGE_ID
+    ));
+    assert!(!verify_image(
+        journal,
+        old_receipt,
+        [
+            0x9f, 0x6c, 0x61, 0x2d, 0xbd, 0x09, 0x23, 0xa2, 0x27, 0xc3, 0xde, 0xc5, 0x3a, 0x2b,
+            0xc5, 0x87, 0xf1, 0xe1, 0xee, 0xad, 0xd6, 0x92, 0x73, 0x6c, 0xa0, 0xf3, 0x91, 0x9d,
+            0x43, 0x77, 0x25, 0x34,
+        ],
+    ));
+}
+
 // PROTECTED_REGRESSION: migration receipts use the exact succinct encoding and canonical claim; changes require explicit human approval.
 #[test]
 fn receipt_rejects_non_succinct_variants_and_trailing_bytes() {
@@ -94,7 +116,7 @@ fn unreduced_poseidon2_digest_in_merkle_proof_is_rejected_without_panicking() {
     ));
 }
 
-// PROTECTED_REGRESSION: legacy raw-key receipts must never be accepted by commitment migration calls or current-guest commitment verification, preventing front-run permanent account bricking; changes require explicit human approval.
+// PROTECTED_REGRESSION: legacy 3.1 raw-key receipts must never authorize migration after the 3.2 verifier upgrade; changes require explicit human approval.
 #[test]
 fn legacy_raw_key_receipts_are_rejected_by_commitment_verification() {
     use crate::{
@@ -105,7 +127,7 @@ fn legacy_raw_key_receipts_are_rejected_by_commitment_verification() {
     // 1. Mini-secret legacy raw-key receipt cannot satisfy commitment verification
     let legacy_mini_receipt = include_bytes!("fixtures/r0-mini-secret-succinct.borsh");
     let legacy_mini_journal = include_bytes!("fixtures/r0-mini-secret-journal.bin");
-    assert!(Risc0Verifier::verify_legacy_statement(
+    assert!(!Risc0Verifier::verify_legacy_statement(
         MigrationProofStatement::MiniSecret,
         legacy_mini_journal,
         legacy_mini_receipt
@@ -134,7 +156,7 @@ fn legacy_raw_key_receipts_are_rejected_by_commitment_verification() {
     // 2. Ledger seed legacy raw-key receipt cannot satisfy commitment verification
     let legacy_ledger_receipt = include_bytes!("fixtures/r0-ledger-succinct.borsh");
     let legacy_ledger_journal = include_bytes!("fixtures/r0-ledger-journal.bin");
-    assert!(Risc0Verifier::verify_legacy_statement(
+    assert!(!Risc0Verifier::verify_legacy_statement(
         MigrationProofStatement::Seed(SeedStatement::LedgerEd25519Bip32),
         legacy_ledger_journal,
         legacy_ledger_receipt
@@ -148,7 +170,7 @@ fn legacy_raw_key_receipts_are_rejected_by_commitment_verification() {
     // 3. EVM seed legacy raw-key receipt cannot satisfy commitment verification
     let legacy_evm_receipt = include_bytes!("fixtures/r0-evm-succinct.borsh");
     let legacy_evm_journal = include_bytes!("fixtures/r0-evm-journal.bin");
-    assert!(Risc0Verifier::verify_legacy_statement(
+    assert!(!Risc0Verifier::verify_legacy_statement(
         MigrationProofStatement::Evm,
         legacy_evm_journal,
         legacy_evm_receipt

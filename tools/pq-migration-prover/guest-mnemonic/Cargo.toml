@@ -14,7 +14,7 @@ default = []
 
 [dependencies]
 pq-mnemonic-statement = { path = "../mnemonic-statement" }
-risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
+risc0-zkvm = { version = "3.2.0", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "pq-mnemonic-guest-r0"

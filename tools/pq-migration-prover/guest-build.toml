@@ -1,7 +1,7 @@
 # Versions and content identity for every reproducible guest build.
-risc0_zkvm = "3.1.0"
-risc0_build = "3.0.7"
-cargo_risczero = "3.1.0"
+risc0_zkvm = "3.2.0"
+risc0_build = "3.0.8"
+cargo_risczero = "3.2.0"
 rust = "1.97.0-dev (e638c6cfe 2026-07-15)"
 builder_repository = "risczero/risc0-guest-builder"
 builder_tag = "r0.1.97.0"
