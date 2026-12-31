@@ -76,7 +76,7 @@ pub struct NetworkParams {
 	///
 	/// The option doesn't apply to addresses passed with `--reserved-nodes` or
 	/// `--bootnodes`. Enabled by default for chains marked as "live" in their chain
-	/// specifications.
+	/// specifications. Disables mDNS and local peer discovery (`--discover-local`).
 	///
 	/// Address allocation for private networks is specified by
 	/// [RFC1918](https://tools.ietf.org/html/rfc1918)).
@@ -108,7 +108,8 @@ pub struct NetworkParams {
 	/// Disable mDNS discovery (default: true).
 	///
 	/// By default, the network will use mDNS to discover other nodes on the
-	/// local network. This disables it. Automatically implied when using --dev.
+	/// local network. This disables it. Automatically implied when using --dev or
+	/// --no-private-ip.
 	#[arg(long)]
 	pub no_mdns: bool,
 
@@ -126,7 +127,7 @@ pub struct NetworkParams {
 	/// Enable peer discovery on local networks.
 	///
 	/// By default this option is `true` for `--dev` or when the chain type is
-	/// `Local`/`Development` and false otherwise.
+	/// `Local`/`Development` and false otherwise. Ignored with `--no-private-ip`.
 	#[arg(long)]
 	pub discover_local: bool,
 
@@ -237,10 +238,11 @@ impl NetworkParams {
 
 		let chain_type = chain_spec.chain_type();
 		// Activate if the user explicitly requested local discovery, `--dev` is given or the
-		// chain type is `Local`/`Development`
-		let allow_non_globals_in_dht =
-			self.discover_local ||
-				is_dev || matches!(chain_type, ChainType::Local | ChainType::Development);
+		// chain type is `Local`/`Development`, unless private addresses are forbidden: the litep2p
+		// backend cannot filter them when dialing, only when discovering them.
+		let allow_non_globals_in_dht = !self.no_private_ip &&
+			(self.discover_local ||
+				is_dev || matches!(chain_type, ChainType::Local | ChainType::Development));
 
 		let allow_private_ip = match (self.allow_private_ip, self.no_private_ip) {
 			(true, true) => unreachable!("`*_private_ip` flags are mutually exclusive; qed"),
@@ -270,7 +272,7 @@ impl NetworkParams {
 			node_name: node_name.to_string(),
 			client_version: client_id.to_string(),
 			transport: TransportConfig::Normal {
-				enable_mdns: !is_dev && !self.no_mdns,
+				enable_mdns: !is_dev && !self.no_mdns && !self.no_private_ip,
 				allow_private_ip,
 			},
 			max_parallel_downloads: self.max_parallel_downloads,
@@ -329,6 +331,42 @@ mod tests {
 		];
 
 		assert_eq!(expected, params.network_params.reserved_nodes);
+	}
+
+	#[test]
+	fn no_private_ip_disables_local_discovery_on_development_chains() {
+		let chain_spec: Box<dyn ChainSpec> = Box::new(
+			sc_service::GenericChainSpec::<sc_service::NoExtension, ()>::builder(
+				Default::default(),
+				sc_service::NoExtension::None,
+			)
+			.with_name("test")
+			.with_id("test_id")
+			.with_chain_type(ChainType::Development)
+			.with_genesis_config_patch(Default::default())
+			.build(),
+		);
+		let config = |args: &[&str]| {
+			let params = Cli::try_parse_from([""].iter().chain(args)).unwrap().network_params;
+			let config = params.network_config(
+				&chain_spec,
+				false,
+				false,
+				None,
+				"client",
+				"node",
+				NodeKeyConfig::Ed25519(sc_network::config::Secret::New),
+				30333,
+			);
+			let TransportConfig::Normal { enable_mdns, .. } = config.transport else {
+				unreachable!("the CLI configures a normal transport")
+			};
+			(config.allow_non_globals_in_dht, enable_mdns)
+		};
+
+		assert_eq!(config(&[]), (true, true));
+		assert_eq!(config(&["--no-private-ip"]), (false, false));
+		assert_eq!(config(&["--no-private-ip", "--discover-local"]), (false, false));
 	}
 
 	#[test]

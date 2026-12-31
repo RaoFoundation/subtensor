@@ -994,6 +994,9 @@ where
 			},
 			Ok(Err(e)) => {
 				debug!(target: LOG_TARGET, "Request to peer {peer_id:?} failed: {e:?}.");
+				// The disconnect below is not honoured for a reserved peer, so the strategy must
+				// not wait for it to free the peer.
+				self.strategy.on_request_failed(&peer_id, key);
 
 				match e {
 					RequestFailure::Network(OutboundFailure::Timeout) => {
@@ -1042,6 +1045,7 @@ where
 					target: LOG_TARGET,
 					"Request to peer {peer_id:?} failed due to oneshot being canceled.",
 				);
+				self.strategy.on_request_failed(&peer_id, key);
 				self.network_service
 					.disconnect_peer(peer_id, self.block_announce_protocol_name.clone());
 			},
@@ -1116,5 +1120,111 @@ where
 		}
 
 		self.import_queue.import_justifications(peer_id, hash, number, justifications);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::{
+		mock::MockBlockDownloader,
+		service::network::NetworkServiceProvider,
+		strategy::{
+			disconnected_peers::DISCONNECTED_PEER_BACKOFF_SECONDS,
+			polkadot::{PolkadotSyncingStrategy, PolkadotSyncingStrategyConfig},
+		},
+	};
+	use sc_consensus::import_queue::mock::MockImportQueueHandle;
+	use sc_network::{config::NetworkConfiguration, peer_store::PeerStore, NetworkWorker};
+	use sc_network_common::sync::SyncMode;
+	use sp_consensus::block_validation::DefaultBlockAnnounceValidator;
+	use std::time::Duration;
+	use substrate_test_runtime_client::{
+		runtime::{Block, Hash},
+		TestClientBuilder, TestClientBuilderExt,
+	};
+
+	// PROTECTED_REGRESSION: a node whose only sync peer was reserved stopped syncing on the litep2p
+	// backend. A block request to that peer timed out, and the disconnect that follows a failed
+	// request is ignored for reserved peers. The peer stayed connected and kept announcing blocks,
+	// but sync still saw its request in flight and never asked it for blocks again. A peer whose
+	// request failed must be asked again once its backoff is over, whether or not it disconnects.
+	// PROTECTED_REGRESSION: changes require explicit human approval.
+	#[tokio::test(start_paused = true)]
+	async fn peer_is_asked_again_after_failed_request_without_disconnect() {
+		let peer_id = PeerId::random();
+		let mut downloader = MockBlockDownloader::<Block>::new();
+		downloader.expect_protocol_name().return_const(ProtocolName::from("/block/1"));
+		downloader
+			.expect_download_blocks()
+			.withf(move |who, _| *who == peer_id)
+			.returning(|_, _| Ok(Err(RequestFailure::Network(OutboundFailure::Timeout))));
+
+		let client = Arc::new(TestClientBuilder::with_default_backend().build());
+		let strategy = PolkadotSyncingStrategy::new(
+			PolkadotSyncingStrategyConfig {
+				mode: SyncMode::Full,
+				max_parallel_downloads: 1,
+				max_blocks_per_request: 64,
+				min_peers_to_start_warp_sync: None,
+				metrics_registry: None,
+				state_request_protocol_name: ProtocolName::from("/state/2"),
+				block_downloader: Arc::new(downloader),
+			},
+			client.clone(),
+			None,
+			None,
+		)
+		.unwrap();
+		let net_config = FullNetworkConfiguration::<Block, Hash, NetworkWorker<Block, Hash>>::new(
+			&NetworkConfiguration::new_local(),
+			None,
+		);
+		// Nothing serves the network commands, so the peer is never disconnected, as with a
+		// reserved peer on litep2p.
+		let network = NetworkServiceProvider::new();
+		let (mut engine, _service, _config) = SyncingEngine::new(
+			Roles::FULL,
+			client.clone(),
+			None,
+			NotificationMetrics::new(None),
+			&net_config,
+			ProtocolId::from("test"),
+			None,
+			Box::new(DefaultBlockAnnounceValidator),
+			Box::new(strategy),
+			network.handle(),
+			Box::new(MockImportQueueHandle::new()),
+			Arc::new(PeerStore::new(Vec::new(), None).handle()),
+		)
+		.unwrap();
+
+		let handshake = BlockAnnouncesHandshake::<Block>::build(
+			Roles::FULL,
+			10,
+			Hash::random(),
+			client.info().genesis_hash,
+		);
+		engine.process_notification_event(NotificationEvent::NotificationStreamOpened {
+			peer: peer_id,
+			direction: Direction::Outbound,
+			handshake: handshake.encode(),
+			negotiated_fallback: None,
+		});
+
+		engine.process_strategy_actions().unwrap();
+		assert_eq!(engine.pending_responses.len(), 1, "the peer is asked for blocks");
+		let response = engine.pending_responses.next().await.unwrap();
+		assert_eq!(response.peer_id, peer_id);
+		engine.process_response_event(response);
+
+		// The peer is not asked again right away, so a failing peer is not flooded.
+		engine.process_strategy_actions().unwrap();
+		assert_eq!(engine.pending_responses.len(), 0);
+
+		tokio::time::advance(Duration::from_secs(DISCONNECTED_PEER_BACKOFF_SECONDS)).await;
+		engine.process_strategy_actions().unwrap();
+		assert_eq!(engine.pending_responses.len(), 1, "the peer is asked again");
+		assert_eq!(engine.pending_responses.next().await.unwrap().peer_id, peer_id);
 	}
 }

@@ -65,6 +65,7 @@ sc-block-builder = { default-features = true, workspace = true }
 sp-test-primitives = { workspace = true }
 sp-tracing = { default-features = true, workspace = true }
 substrate-test-runtime-client = { workspace = true }
+tokio = { features = ["macros", "rt", "test-util", "time"], workspace = true, default-features = true }
 
 [build-dependencies]
 prost-build = { workspace = true }

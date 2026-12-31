@@ -23,7 +23,7 @@
 //! possible too.
 
 pub mod chain_sync;
-mod disconnected_peers;
+pub(crate) mod disconnected_peers;
 pub mod polkadot;
 pub mod state;
 pub mod state_sync;
@@ -97,6 +97,13 @@ where
 		protocol_name: ProtocolName,
 		response: Box<dyn Any + Send>,
 	);
+
+	/// Notify that the request started from a strategy with `key` to `peer_id` failed.
+	///
+	/// The peer must become free for new requests: a failed request is followed by a disconnect
+	/// request, but the network does not disconnect reserved peers, so `remove_peer()` may never
+	/// be called for it.
+	fn on_request_failed(&mut self, peer_id: &PeerId, key: StrategyKey);
 
 	/// A batch of blocks that have been processed, with or without errors.
 	///
