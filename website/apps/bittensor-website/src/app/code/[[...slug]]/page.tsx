@@ -46,7 +46,7 @@ function formatCount(n: number): string {
 
 function Breadcrumbs({ segments }: { segments: string[] }) {
   return (
-    <p className="bt-label mb-4 text-mute">
+    <p className="bt-label mb-4 text-mute wrap-anywhere">
       <Link href={codeRoute} className="hover:text-fg transition-colors">
         code
       </Link>
@@ -104,8 +104,8 @@ function DirectoryPage({ dirPath }: { dirPath: string }) {
             href={`${base}/${dir.name}`}
             className="flex items-baseline justify-between gap-4 border-b border-line py-2.5 hover:bg-hover transition-colors"
           >
-            <span className="font-mono text-[0.8125rem]">{dir.name}/</span>
-            <span className="bt-label text-mute">
+            <span className="min-w-0 font-mono text-[0.8125rem] wrap-anywhere">{dir.name}/</span>
+            <span className="bt-label shrink-0 text-mute">
               {formatCount(dir.files)} {dir.files === 1 ? 'file' : 'files'} ·{' '}
               {formatCount(dir.lines)} lines
             </span>
@@ -117,10 +117,10 @@ function DirectoryPage({ dirPath }: { dirPath: string }) {
             href={`${codeRoute}/${file.path}`}
             className="flex items-baseline justify-between gap-4 border-b border-line py-2.5 hover:bg-hover transition-colors"
           >
-            <span className="font-mono text-[0.8125rem]">
+            <span className="min-w-0 font-mono text-[0.8125rem] wrap-anywhere">
               {file.path.split('/').pop()}
             </span>
-            <span className="bt-label text-mute">{formatCount(file.lines)} lines</span>
+            <span className="bt-label shrink-0 text-mute">{formatCount(file.lines)} lines</span>
           </Link>
         ))}
       </div>
@@ -176,7 +176,7 @@ async function FilePage({ filePath }: { filePath: string }) {
     <div>
       <Breadcrumbs segments={segments} />
       <div className="flex flex-wrap items-baseline gap-x-5 gap-y-2">
-        <h1 className="font-mono text-[1.125rem] font-medium">
+        <h1 className="font-mono text-[1.125rem] font-medium wrap-anywhere">
           {segments[segments.length - 1]}
         </h1>
         <span className="bt-label text-mute">
