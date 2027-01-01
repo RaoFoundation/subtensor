@@ -1270,6 +1270,16 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn sudo_set_emission_pool_floor() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, 500_000_000_000u64, 100u16);
+        assert_eq!(
+            pallet_subtensor::EmissionPoolFloor::<T>::get(),
+            (500_000_000_000u64, 100u16)
+        );
+    }
+
+    #[benchmark]
     fn sudo_set_price_gate_enabled() {
         #[extrinsic_call]
         _(RawOrigin::Root, false);
