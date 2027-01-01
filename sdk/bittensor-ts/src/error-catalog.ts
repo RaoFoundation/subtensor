@@ -2396,7 +2396,7 @@ export const CHAIN_ERROR_CATALOG = [
     "errorIndex": 214,
     "pallet": "SubtensorModule",
     "name": "BasketSellAllowanceExceeded",
-    "docs": "A validator `swap_basket` sale of this subnet's alpha would extract more TAO than the fund's remaining inflation-matched sell allowance (banked while the fund held live alpha as subnet inflation accrued; see `SubnetBasketSellRate`). Wait for more inflation TAO to accrue on the subnet, or sell a smaller amount. Staker `claim_root` claims are not blocked by this allowance (they still debit realized TAO from it, saturating at 0); dissolution is exempt."
+    "docs": "Retired (kept for SCALE index stability). Validator basket sales no longer require an inflation-matched sell allowance."
   },
   {
     "palletIndex": 7,

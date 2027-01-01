@@ -126,10 +126,7 @@ impl<T: Config> Pallet<T> {
     ///   headroom);
     /// * the destination holding may not end above [`crate::BasketConcentrationCap`] of
     ///   the fund's guarded NAV;
-    /// * both origin and destination (when not root) must have `SubtokenEnabled`;
-    /// * the origin (when not root) must fit the fund's inflation-matched sell
-    ///   allowance — TAO banked while holding live alpha as subnet inflation accrued
-    ///   (`BasketSellAllowanceExceeded`).
+    /// * both origin and destination (when not root) must have `SubtokenEnabled`.
     ///
     /// AMM fees are charged like any user swap; the block-author fee is settled through the
     /// same helpers `stake_into_subnet` / `unstake_from_subnet` use.
@@ -567,8 +564,6 @@ impl<T: Config> Pallet<T> {
         let holdings_before = state.rows.len() as u64;
 
         // --- 1. Sell leg: origin holding -> free TAO on the origin pot.
-        // Inflation-matched sell allowance is checked inside the sell (estimated) and
-        // recorded from the actual TAO taken out of the pool.
         let tao_mid: u64 =
             Self::sell_basket_leg(hotkey, escrow, origin_netuid, amount.into(), &state.price)?;
         let min_trade_tao = *state
@@ -758,7 +753,6 @@ impl<T: Config> Pallet<T> {
             );
             return Ok(alpha.to_u64());
         }
-        Self::ensure_basket_sell_within_allowance(hotkey, netuid, alpha)?;
         // Settle + shrink live total before the escrow debit so the last accrual uses
         // the pre-sale holding and total_live_alpha stays in sync.
         Self::note_basket_holding_decrease(hotkey, netuid, alpha.to_u64());

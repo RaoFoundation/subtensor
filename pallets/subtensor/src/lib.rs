@@ -2311,10 +2311,9 @@ pub mod pallet {
     #[pallet::storage]
     pub type SubnetBasketLiveAlpha<T: Config> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
-    /// MAP ( validator_hotkey, netuid ) --> banked TAO this fund may still extract by
-    /// `swap_basket`-selling that subnet's basket alpha. Settled from
-    /// [`SubnetBasketSellRate`] before holding changes and before sells; decreased by
-    /// realized extraction (including uncapped staker claims, saturating at 0).
+    /// Allowance balance by validator and subnet. Holdings still accrue
+    /// credit from [`SubnetBasketSellRate`] and sales debit it down to zero.
+    /// This balance no longer limits basket trades.
     #[pallet::storage]
     pub type BasketSellAllowance<T: Config> = StorageDoubleMap<
         _,

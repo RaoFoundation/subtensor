@@ -725,7 +725,7 @@
     },
     "BasketSellAllowanceExceeded": {
       "code": "policy_violation",
-      "description": "`swap_basket` tried to sell more of a subnet's alpha than this fund's remaining inflation-matched sell allowance. Each fund banks unlock while it holds live alpha as pool-side inflation (`SubnetTaoInEmission + SubnetExcessTao`) accrues into the per-subnet sell-rate index; new holdings do not receive past inflation, and sells spend the banked allowance. Sell a smaller amount, or wait for more inflation TAO to accrue. Staker `claim_root` claims are not blocked by this allowance (they still debit realized TAO from it, saturating at 0); subnet dissolution is exempt.",
+      "description": "Older runtimes rejected basket sales above the fund's inflation-matched sell allowance. The error index is retained to decode historical transactions.",
       "docs_url": "/docs/errors/chain/BasketSellAllowanceExceeded",
       "markdown_url": "/llms.mdx/docs/errors/chain/BasketSellAllowanceExceeded/content.md",
       "pallets": [
@@ -735,8 +735,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 529,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L529",
+          "line": 525,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L525",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -1536,8 +1536,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 538,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L538",
+          "line": 534,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L534",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -3791,8 +3791,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 531,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L531",
+          "line": 527,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L527",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -4035,8 +4035,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 533,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L533",
+          "line": 529,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L529",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -7056,8 +7056,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 535,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L535",
+          "line": 531,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L531",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
