@@ -2780,6 +2780,10 @@ pub mod pallet {
     #[pallet::storage]
     pub type FlowPriceLiquidityK<T: Config> = StorageValue<_, u64, ValueQuery>;
 
+    /// Emission the pool-depth ramp cannot cut: `(first rao TAO of the pool, daily basis points)`. Zero = off.
+    #[pallet::storage]
+    pub type EmissionPoolFloor<T: Config> = StorageValue<_, (u64, u16), ValueQuery>;
+
     /// Price-only pending initial pool funding recorded at subnet registration:
     /// `(amount_rao, (decay_clock, maturity_clock))`. Never enters CreditedFlow.
     #[pallet::storage]

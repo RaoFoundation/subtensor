@@ -6571,6 +6571,37 @@ fn sudo_set_flow_price_liquidity_k() {
 }
 
 #[test]
+fn sudo_set_emission_pool_floor() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(100);
+        assert_eq!(pallet_subtensor::EmissionPoolFloor::<Test>::get(), (0, 0));
+        let (tranche, daily_bps) = (500_000_000_000u64, 100u16);
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_set_emission_pool_floor(origin, tranche, daily_bps),
+                DispatchError::BadOrigin
+            );
+        }
+        assert_noop!(
+            AdminUtils::sudo_set_emission_pool_floor(RuntimeOrigin::root(), tranche, 10_001),
+            Error::<Test>::ValueNotInBounds
+        );
+        assert_ok!(AdminUtils::sudo_set_emission_pool_floor(
+            RuntimeOrigin::root(),
+            tranche,
+            daily_bps
+        ));
+        assert_eq!(
+            pallet_subtensor::EmissionPoolFloor::<Test>::get(),
+            (tranche, daily_bps)
+        );
+        System::assert_last_event(RuntimeEvent::AdminUtils(
+            crate::Event::EmissionPoolFloorSet { tranche, daily_bps },
+        ));
+    });
+}
+
+#[test]
 fn sudo_set_price_gate_enabled() {
     new_test_ext().execute_with(|| {
         System::set_block_number(100);

@@ -88,7 +88,16 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         } else {
             2
         };
-        T::DbWeight::get().reads(gate_reads.saturating_add(discount_reads))
+        let floor_reads = if Self::emission_pool_floor_active() {
+            12u64.saturating_add(u64::from(TotalNetworks::<T>::get()).saturating_mul(12))
+        } else {
+            1
+        };
+        T::DbWeight::get().reads(
+            gate_reads
+                .saturating_add(discount_reads)
+                .saturating_add(floor_reads),
+        )
     }
 
     fn try_set_pending_children(all_netuids: &[NetUid], block_number: u64) {

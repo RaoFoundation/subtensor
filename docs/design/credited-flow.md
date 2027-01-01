@@ -106,6 +106,22 @@ is bit-for-bit identical to release 508.
 * If all Stage-3 weighted shares underflow to zero, Stage-2 weights are restored
   (renormalized over enabled subnets) and `flow_gate_mult` is reported as `1`.
 
+## Protected emission for small pools
+
+`EmissionPoolFloor = (tranche, daily_bps)` limits how far the pool-depth ramp
+can cut a subnet. It is off by default and does nothing while
+`FlowPriceLiquidityK == 0`. When on, each enabled subnet receives per block at
+least the lower of:
+
+- its emission from the same pipeline with `K = 0`
+- `daily_bps / 10,000 * min(SubnetTAO, tranche) / 7,200`
+
+The other subnets pay for it in proportion to their emission, and the block
+total does not change. The protected amounts can never add up to more than the
+block total, because the `K = 0` emissions add up to exactly that total. The
+price bar for the `K = 0` pass is computed from that pass and is not stored.
+`EmissionGateInfo.final_weight` reports the share before this step.
+
 ## Why pool size matters
 
 The flow gate rewards subnets that attract and retain TAO. A withdrawal
@@ -249,6 +265,7 @@ All indices are local to `AdminUtils` unless marked `Lending`.
 | PriceGateEnabled | true (508 parity) | bool | 155 | sudo_set_price_gate_enabled |
 | FlowLockBonusBps | 0 | u64 | 156 | sudo_set_flow_lock_bonus_bps |
 | FlowPriceLiquidityK | 0 (dormant) | u64 (rao TAO) | 164 | sudo_set_flow_price_liquidity_k |
+| EmissionPoolFloor | (0, 0) (off) | (u64 rao TAO, u16 basis points, at most 10,000) | 166 | sudo_set_emission_pool_floor |
 | ShortParamsStore.cover_bps, max_short_share_bps, max_short_duration_blocks | 40,000 / 100 / 50,400 | `cover_bps >= 10,000`; `u32` for rest | Lending 11 | set_short_params |
 | LendingParamsStore.min_notional, apr_bps, yield_margin_bps, rate_cap_bps, charge_interval_blocks | 10 billion RAO / 1,800 / 500 / 20,000 / 1,800 | u64 then u32 each | Lending 12 | set_lending_params |
 | LongParamsStore.dump_cover_bps, max_long_share_bps, max_long_duration_blocks, apr_bps, rate_cap_bps | 10,000 / 100 / 50,400 / 1,800 / 20,000 | u32 each | Lending 15 | set_long_params |

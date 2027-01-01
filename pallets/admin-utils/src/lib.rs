@@ -720,6 +720,13 @@ pub mod pallet {
             /// Half-credit pool depth K in rao TAO (0 disables the ramp).
             value: u64,
         },
+        /// Changed the emission that the pool-depth ramp cannot cut.
+        EmissionPoolFloorSet {
+            /// Protected first part of the pool in rao TAO.
+            tranche: u64,
+            /// Daily emission on that part in basis points.
+            daily_bps: u16,
+        },
     }
 
     // Errors inform users that something went wrong.
@@ -3164,6 +3171,21 @@ pub mod pallet {
             ensure_root(origin)?;
             pallet_subtensor::FlowPriceLiquidityK::<T>::put(value);
             Self::deposit_event(Event::FlowPriceLiquidityKSet { value });
+            Ok(())
+        }
+
+        /// Set the emission that the pool-depth ramp cannot cut, in daily basis points of the first `tranche` rao TAO of a pool (0 disables it).
+        #[pallet::call_index(166)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_emission_pool_floor())]
+        pub fn sudo_set_emission_pool_floor(
+            origin: OriginFor<T>,
+            tranche: u64,
+            daily_bps: u16,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(daily_bps <= 10_000, Error::<T>::ValueNotInBounds);
+            pallet_subtensor::EmissionPoolFloor::<T>::put((tranche, daily_bps));
+            Self::deposit_event(Event::EmissionPoolFloorSet { tranche, daily_bps });
             Ok(())
         }
 

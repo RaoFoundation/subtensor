@@ -18,6 +18,7 @@ mod destroy_alpha_tests;
 mod dissolution;
 mod dividend_price_gate;
 mod emission;
+mod emission_pool_floor;
 mod emission_weights;
 mod ensure;
 mod epoch;
