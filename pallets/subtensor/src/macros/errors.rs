@@ -520,12 +520,8 @@ mod errors {
         /// A lending swap leg was filled only in part: the pool hit its price limit before it
         /// took the whole amount.
         LendingSwapNotFilled,
-        /// A validator `swap_basket` sale of this subnet's alpha would extract more TAO
-        /// than the fund's remaining inflation-matched sell allowance (banked while the
-        /// fund held live alpha as subnet inflation accrued; see `SubnetBasketSellRate`).
-        /// Wait for more inflation TAO to accrue on the subnet, or sell a smaller amount.
-        /// Staker `claim_root` claims are not blocked by this allowance (they still debit
-        /// realized TAO from it, saturating at 0); dissolution is exempt.
+        /// Retired (kept for SCALE index stability). Validator basket sales no longer
+        /// require an inflation-matched sell allowance.
         BasketSellAllowanceExceeded,
         /// Pool liquidity tax bps exceeds 10_000 (100%/yr).
         InvalidPoolLiquidityTaxBps,

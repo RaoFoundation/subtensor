@@ -1,9 +1,7 @@
 //! Per-fund inflation-matched basket sell allowance (live-holdings accumulator).
 //!
-//! Validator `swap_basket` sells of a subnet's alpha may not extract more TAO than the
-//! sell allowance the fund has banked while holding that subnet's alpha. Allowance
-//! accrues from pool-side inflation (`SubnetTaoInEmission` + `SubnetExcessTao`) each
-//! coinbase block.
+//! The sell allowance still accrues from pool-side inflation and is
+//! debited on extraction. It no longer limits validator trades.
 //!
 //! ## Accumulator (same pattern as [`crate::BasketRate`])
 //!
@@ -22,31 +20,21 @@
 //!   pending). Mutated only via [`Self::note_basket_holding_increase`] /
 //!   [`Self::note_basket_holding_decrease`] in lockstep with the subnet total.
 //!   Settle reads this watermark; it never re-derives from escrow+pending.
-//! * [`crate::BasketSellAllowance`] — banked TAO the fund may still extract via
-//!   `swap_basket`
+//! * [`crate::BasketSellAllowance`] — banked TAO for this fund
 //! * [`crate::BasketSellRateLast`] (`R_last`) — last settled `R`
 //!
 //! Before any change to a fund's live holding on `netuid`, and before reading or
 //! consuming allowance on a sell: settle
 //! `allowance += BasketLiveAlpha × (R − R_last)` and set `R_last = R`. Live holding
 //! is the tracked watermark (escrow alpha plus queued [`crate::PendingBasketDeposits`]
-//! when those notes ran), so deferred dividends keep earning unlock. Sales (including
-//! uncapped staker claims) subtract realized TAO from the banked allowance
-//! (saturating at 0) so the validator cannot double-dip on a later `swap_basket`.
-//! New holdings never receive past inflation; sold-out funds stop absorbing future
-//! bumps.
-//!
-//! Staker `claim_root` / deferred-dividend claims always pay their full share and
-//! are never clamped by this allowance. Only validator `swap_basket` sells are
-//! refused with [`Error::BasketSellAllowanceExceeded`]. Dissolution is exempt from
-//! the swap-basket cap.
+//! when those notes ran). Trades and claims subtract realized TAO, saturating at zero.
+//! New holdings never receive past inflation. Sold-out funds stop accruing credit.
 
 use super::*;
-use frame_support::{dispatch::DispatchResult, ensure};
 use safe_math::*;
 use sp_runtime::traits::Zero;
 use substrate_fixed::types::U64F64;
-use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
+use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 
 impl<T: Config> Pallet<T> {
     /// Escrow alpha this fund holds on `netuid`.
@@ -96,8 +84,7 @@ impl<T: Config> Pallet<T> {
         BasketSellRateLast::<T>::insert(hotkey, netuid, r);
     }
 
-    /// TAO this fund may still extract by `swap_basket`-selling `netuid` alpha
-    /// (settles first).
+    /// Current allowance after settlement. This balance does not limit trades.
     pub fn remaining_basket_sell_allowance_tao(
         hotkey: &T::AccountId,
         netuid: NetUid,
@@ -244,8 +231,7 @@ impl<T: Config> Pallet<T> {
 
     /// Subtract realized TAO from the fund's banked sell allowance (after settle).
     ///
-    /// Used for both `swap_basket` sells and uncapped staker claims so a claim cannot
-    /// leave the validator free to sell the same unlock again.
+    /// Both trades and staker claims debit this balance.
     pub fn record_basket_extraction(hotkey: &T::AccountId, netuid: NetUid, tao: TaoBalance) {
         if netuid.is_root() || tao.is_zero() {
             return;
@@ -254,28 +240,5 @@ impl<T: Config> Pallet<T> {
         BasketSellAllowance::<T>::mutate(hotkey, netuid, |allowance| {
             *allowance = allowance.saturating_sub(tao);
         });
-    }
-
-    /// Refuse a `swap_basket` sell when the requested alpha's estimated TAO exceeds the
-    /// fund's remaining allowance on that subnet.
-    pub fn ensure_basket_sell_within_allowance(
-        hotkey: &T::AccountId,
-        netuid: NetUid,
-        alpha: AlphaBalance,
-    ) -> DispatchResult {
-        if netuid.is_root() || alpha.is_zero() {
-            return Ok(());
-        }
-        let allowance = Self::remaining_basket_sell_allowance_tao(hotkey, netuid);
-        // No realizable quote (zero spot / terminal pool): do not map that to an
-        // allowance error — the sell path raises SlippageTooHigh / liquidity errors.
-        let Some(estimated) = Self::try_realizable_tao_for_alpha(netuid, alpha.to_u64())? else {
-            return Ok(());
-        };
-        ensure!(
-            estimated <= allowance.to_u64(),
-            Error::<T>::BasketSellAllowanceExceeded
-        );
-        Ok(())
     }
 }

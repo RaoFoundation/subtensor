@@ -254,7 +254,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (7, 211): ErrorInfo('SubtensorModule', 'NewColdKeyIsSameWithOld', 'The new coldkey is the same as the old one.'),
     (7, 212): ErrorInfo('SubtensorModule', 'ColdkeySwapDestinationHasLendingPositions', 'The destination coldkey of a coldkey swap holds an open lending position. The swap is refused when it is requested with its destination in clear and when it is carried out; nothing moves.'),
     (7, 213): ErrorInfo('SubtensorModule', 'LendingSwapNotFilled', 'A lending swap leg was filled only in part: the pool hit its price limit before it took the whole amount.'),
-    (7, 214): ErrorInfo('SubtensorModule', 'BasketSellAllowanceExceeded', "A validator `swap_basket` sale of this subnet's alpha would extract more TAO than the fund's remaining inflation-matched sell allowance (banked while the fund held live alpha as subnet inflation accrued; see `SubnetBasketSellRate`). Wait for more inflation TAO to accrue on the subnet, or sell a smaller amount. Staker `claim_root` claims are not blocked by this allowance (they still debit realized TAO from it, saturating at 0); dissolution is exempt."),
+    (7, 214): ErrorInfo('SubtensorModule', 'BasketSellAllowanceExceeded', 'Retired (kept for SCALE index stability). Validator basket sales no longer require an inflation-matched sell allowance.'),
     (7, 215): ErrorInfo('SubtensorModule', 'InvalidPoolLiquidityTaxBps', 'Pool liquidity tax bps exceeds 10_000 (100%/yr).'),
     (7, 216): ErrorInfo('SubtensorModule', 'InvalidStakerYieldHalfLife', 'Staker-yield EMA half-life must be at least one block.'),
     (7, 217): ErrorInfo('SubtensorModule', 'SubnetOwnerRemarkTooLong', 'The subnet owner remark exceeds the maximum allowed byte length (256 bytes).'),

@@ -895,11 +895,9 @@ fn test_root_claim_pays_full_share_and_debits_sell_allowance() {
     });
 }
 
-/// When `BasketSellAllowance` is 0, `claim_root` still pays the staker's full share of
-/// cash and alpha, debits allowance (saturating at 0), and the validator cannot then
-/// sell remaining alpha via `swap_basket`.
+/// A zero allowance does not limit a claim or replace the minimum trade check.
 #[test]
-fn test_claim_with_zero_allowance_pays_full_and_blocks_swap_basket() {
+fn test_claim_with_zero_allowance_pays_full_and_preserves_trade_minimum() {
     new_test_ext(1).execute_with(|| {
         let owner = U256::from(2001);
         let hotkey = U256::from(2002);
@@ -986,7 +984,7 @@ fn test_claim_with_zero_allowance_pays_full_and_blocks_swap_basket() {
             "A's shares burn after the uncapped claim"
         );
 
-        // Remaining alpha belongs to B; the validator still cannot sell it via swap_basket.
+        // Selling a sub-minimum slice of B's remaining alpha still fails.
         let trade = held_after.min(1_000_000);
         assert!(trade > 0, "fund must retain B's alpha after A's claim");
         crate::assert_noop_ignore_postinfo!(
@@ -998,7 +996,7 @@ fn test_claim_with_zero_allowance_pays_full_and_blocks_swap_basket() {
                 trade.into(),
                 0
             ),
-            Error::<Test>::BasketSellAllowanceExceeded
+            Error::<Test>::AmountTooLow
         );
     });
 }

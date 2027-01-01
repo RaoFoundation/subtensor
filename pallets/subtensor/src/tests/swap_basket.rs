@@ -137,9 +137,7 @@ fn setup_fund() -> Fund {
     BasketTradingEnabled::<Test>::put(true);
     BasketDailyTurnoverCap::<Test>::put(u16::MAX);
 
-    // Happy-path trades need banked sell allowance. `flush_baskets` already accrued a large
-    // unlock on A while the fund held live alpha; pre-grant B so A→B→sell-B fixtures work
-    // without waiting for post-buy inflation (production still requires that for new buys).
+    // Seed the allowance balances for accounting tests.
     let unlock = SubnetTAO::<Test>::get(netuid_a)
         .to_u64()
         .max(1_000_000_000_000);
@@ -734,38 +732,33 @@ fn test_swap_basket_rejects_subtoken_disabled_destination() {
 }
 
 #[test]
-fn test_swap_basket_rejects_when_sell_allowance_exhausted() {
+fn test_swap_basket_sells_without_inflation_allowance() {
     new_test_ext(1).execute_with(|| {
         let fund = setup_fund();
-        let before = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
-            &fund.hotkey,
-            &SubtensorModule::get_beta_escrow_account_id(),
-            fund.netuid_a,
+        let origin = fund.netuid_a;
+        // No new pool emissions to replenish the empty allowance.
+        reset_subnet_sell_rate(origin);
+        clear_fund_sell_unlock(&fund.hotkey, origin);
+        crate::SubnetEmissionEnabled::<Test>::insert(origin, false);
+        SubtensorModule::run_coinbase(SubtensorModule::mint_tao(TRADE.into()));
+        let before = escrow_alpha(&fund.hotkey, origin);
+        assert_eq!(
+            SubtensorModule::remaining_basket_sell_allowance_tao(&fund.hotkey, origin).to_u64(),
+            0
         );
-        // No banked unlock: clear the flush helper's accrual.
-        reset_subnet_sell_rate(fund.netuid_a);
-        clear_fund_sell_unlock(&fund.hotkey, fund.netuid_a);
-        crate::assert_noop_ignore_postinfo!(
-            swap(&fund, fund.netuid_a, fund.netuid_b, TRADE),
-            Error::<Test>::BasketSellAllowanceExceeded
+
+        assert_ok!(swap(&fund, origin, fund.netuid_b, TRADE));
+        assert_ok!(swap_many(
+            &fund,
+            vec![(origin, NetUid::ROOT, TRADE.into(), 0)]
+        ));
+        let remaining = before - 2 * TRADE;
+        assert_eq!(escrow_alpha(&fund.hotkey, origin), remaining);
+        assert_eq!(BasketLiveAlpha::<Test>::get(fund.hotkey, origin), remaining);
+        assert_eq!(
+            SubtensorModule::remaining_basket_sell_allowance_tao(&fund.hotkey, origin).to_u64(),
+            0
         );
-        // Selling into root cash is also refused; the holding stays in the fund.
-        crate::assert_noop_ignore_postinfo!(
-            swap(&fund, fund.netuid_a, NetUid::ROOT, TRADE),
-            Error::<Test>::BasketSellAllowanceExceeded
-        );
-        let after = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
-            &fund.hotkey,
-            &SubtensorModule::get_beta_escrow_account_id(),
-            fund.netuid_a,
-        );
-        assert_eq!(after, before);
-        // Accruing inflation TAO opens the allowance gradually.
-        accrue_sell_unlock(fund.netuid_a, TRADE * 2);
-        assert_ok!(swap(&fund, fund.netuid_a, fund.netuid_b, TRADE));
-        // Destination unlock does not gate a buy into that subnet.
-        reset_subnet_sell_rate(fund.netuid_b);
-        assert_ok!(swap(&fund, fund.netuid_a, fund.netuid_b, TRADE));
     });
 }
 

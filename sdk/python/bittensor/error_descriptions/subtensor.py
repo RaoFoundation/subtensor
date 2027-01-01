@@ -158,14 +158,8 @@ DESCRIPTIONS: dict[str, str] = {
         "the fund's TAO cash slot)."
     ),
     "BasketSellAllowanceExceeded": (
-        "`swap_basket` tried to sell more of a subnet's alpha than this fund's remaining "
-        "inflation-matched sell allowance. Each fund banks unlock while it holds live "
-        "alpha as pool-side inflation (`SubnetTaoInEmission + SubnetExcessTao`) accrues "
-        "into the per-subnet sell-rate index; new holdings do not receive past inflation, "
-        "and sells spend the banked allowance. Sell a smaller amount, or wait for more "
-        "inflation TAO to accrue. Staker `claim_root` claims are not blocked by this "
-        "allowance (they still debit realized TAO from it, saturating at 0); subnet "
-        "dissolution is exempt."
+        "Older runtimes rejected basket sales above the fund's inflation-matched sell "
+        "allowance. The error index is retained to decode historical transactions."
     ),
     "BasketTradingDisabled": (
         "`swap_basket` is switched off network-wide (`BasketTradingEnabled` is false). "
