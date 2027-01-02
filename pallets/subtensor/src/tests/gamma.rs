@@ -4108,7 +4108,10 @@ fn subnet_creation_burns_matching_alpha_into_gamma_without_flow_credit() {
         let registered =
             SubtensorModule::do_register_network(RuntimeOrigin::signed(coldkey), &hotkey, 1, None)
                 .unwrap();
-        assert!(registered.is_some(), "immediate registration must return netuid");
+        assert!(
+            registered.is_some(),
+            "immediate registration must return netuid"
+        );
         let netuid = registered.unwrap();
 
         // Pool reserves are unchanged: all registration TAO in SubnetTAO, matching alpha in SubnetAlphaIn.
