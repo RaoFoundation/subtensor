@@ -1,0 +1,13 @@
+{
+  "kind": "runtime",
+  "spec_version": 609,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v609-upgrade/page.tsx",
+  "public_path": "/releases/v609-upgrade",
+  "audiences": [
+    "miners and validators",
+    "subnet owners",
+    "wallets and indexers",
+    "SDK developers"
+  ],
+  "summary": "V609 raises the runtime spec version from 608 to 609 (transaction version stays 3). It restores the release 605 changes that were never deployed on mainnet (mining gamma burns for neuron registrations and commitments, plus the root-only MaxSubnetEmissionShare cap at AdminUtils call index 165), adds subnet-creation gamma burn accounting credited to the new subnet without affecting credited flow or SubnetAlphaOut, and introduces on-chain global, per-subnet, and trailing 365-day gamma revenue accumulators broken down by burn category and exposed via GammaRuntimeApi v4."
+}

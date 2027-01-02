@@ -12,7 +12,7 @@ use pallet_subtensor::rpc_info::{
     delegate_info::DelegateInfo,
     dynamic_info::DynamicInfo,
     flow_info::{EmissionGateInfo, FlowParams},
-    gamma_info::GammaDepositInfo,
+    gamma_info::{GammaDepositInfo, GammaRevenueSummary, SubnetGammaRevenueInfo},
     metagraph::{Metagraph, SelectiveMetagraph},
     neuron_info::{NeuronInfo, NeuronInfoLite},
     show_subnet::SubnetState,
@@ -222,5 +222,14 @@ sp_api::decl_runtime_apis! {
         /// The gamma a coldkey holds on no hotkey, on every subnet where it holds some.
         #[api_version(3)]
         fn get_gamma_balances(coldkey: AccountId32) -> Vec<(NetUid, GammaBalance)>;
+        /// Network-wide lifetime and trailing 365-day gamma revenue summary.
+        #[api_version(4)]
+        fn get_gamma_revenue_summary() -> GammaRevenueSummary;
+        /// Lifetime gamma revenue for a single subnet.
+        #[api_version(4)]
+        fn get_subnet_gamma_revenue(netuid: NetUid) -> SubnetGammaRevenueInfo;
+        /// Lifetime gamma revenue for every subnet with recorded revenue.
+        #[api_version(4)]
+        fn get_all_subnet_gamma_revenues() -> Vec<SubnetGammaRevenueInfo>;
     }
 }

@@ -26,6 +26,13 @@ impl<T: Config> Pallet<T> {
             .ok_or(Error::<T>::TaoUsdPriceUnavailable)
     }
 
+    /// The TAO/USD price used for revenue accounting at `now`: returns the accepted price
+    /// when fresh and falls back to the last known price (`tao_usd_price_at`) when stale,
+    /// returning `None` only if the oracle has never been fed.
+    pub fn revenue_tao_usd_price(now: u64) -> Option<u64> {
+        TaoUsdPrice::<T>::get().map(|state| Self::tao_usd_price_at(&state, now))
+    }
+
     /// Stores the oracle's feed, at most one per block. The accepted price settles at the
     /// current block, never above the feed; the first feed is accepted as it is.
     pub fn do_feed_tao_usd_price(origin: OriginFor<T>, price: u64) -> DispatchResult {
