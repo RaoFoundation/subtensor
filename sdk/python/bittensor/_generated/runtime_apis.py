@@ -100,6 +100,9 @@ class GammaRuntimeApi:
     sim_mint_gamma = Method('GammaRuntimeApi', 'sim_mint_gamma')
     sim_mint_gamma_with_stake = Method('GammaRuntimeApi', 'sim_mint_gamma_with_stake')
     get_gamma_balances = Method('GammaRuntimeApi', 'get_gamma_balances')
+    get_gamma_revenue_summary = Method('GammaRuntimeApi', 'get_gamma_revenue_summary')
+    get_subnet_gamma_revenue = Method('GammaRuntimeApi', 'get_subnet_gamma_revenue')
+    get_all_subnet_gamma_revenues = Method('GammaRuntimeApi', 'get_all_subnet_gamma_revenues')
 
 class GenesisBuilder:
     build_state = Method('GenesisBuilder', 'build_state')
