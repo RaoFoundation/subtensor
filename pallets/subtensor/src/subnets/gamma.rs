@@ -348,15 +348,12 @@ impl<T: Config> Pallet<T> {
         if total_pool_tao.is_zero() || total_pool_alpha.is_zero() {
             return;
         }
-        // Create matching alpha outstanding and immediately burn it so net SubnetAlphaOut
-        // stays zero while AlphaAssets::AlphaBurned records the burned alpha.
-        SubnetAlphaOut::<T>::mutate(netuid, |out| {
-            *out = out.saturating_add(total_pool_alpha);
-        });
-        SubnetAlphaOut::<T>::mutate(netuid, |out| {
-            *out = out.saturating_sub(total_pool_alpha);
-        });
-        Self::burn_subnet_alpha(netuid, total_pool_alpha);
+        // The matching alpha is created and burned in this same step, so net
+        // SubnetAlphaOut stays zero. Do not add it to AlphaAssets::AlphaBurned:
+        // burned alpha is defined to stay counted in SubnetAlphaOut
+        // (SubnetAlphaOut == live claims + AlphaBurned), and owner-takeover
+        // eligibility subtracts AlphaBurned from SubnetAlphaOut. Recording this
+        // creation burn there would break both.
 
         let now = Self::get_current_block_as_u64();
         let gamma_u64 = Self::revenue_tao_usd_price(now)

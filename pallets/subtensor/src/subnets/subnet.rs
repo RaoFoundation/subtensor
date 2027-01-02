@@ -512,11 +512,10 @@ impl<T: Config> Pallet<T> {
             total_pool_tao,
             total_pool_alpha,
         );
-        // AlphaBurned (r:1 w:1), TaoUsdPrice (r:1), GammaSpent (r:1 w:1),
-        // GammaRevenueTotal (r:1 w:1), SubnetGammaRevenueTotal (r:1 w:1),
-        // GammaRevenueDailyBuckets (r:1 w:1).
-        weight.saturating_accrue(db_weight.reads(6));
-        weight.saturating_accrue(db_weight.writes(5));
+        // TaoUsdPrice (r:1), GammaSpent (r:1 w:1), GammaRevenueTotal (r:1 w:1),
+        // SubnetGammaRevenueTotal (r:1 w:1), GammaRevenueDailyBuckets (r:1 w:1).
+        weight.saturating_accrue(db_weight.reads(5));
+        weight.saturating_accrue(db_weight.writes(4));
 
         // --- 8. Add the identity if it exists
         if let Some(identity_value) = identity {

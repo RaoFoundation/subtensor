@@ -4105,10 +4105,11 @@ fn subnet_creation_burns_matching_alpha_into_gamma_without_flow_credit() {
         SubtensorModule::start_flow();
         System::reset_events();
 
-        let netuid =
+        let registered =
             SubtensorModule::do_register_network(RuntimeOrigin::signed(coldkey), &hotkey, 1, None)
-                .unwrap()
-                .expect("immediate registration must return netuid");
+                .unwrap();
+        assert!(registered.is_some(), "immediate registration must return netuid");
+        let netuid = registered.unwrap();
 
         // Pool reserves are unchanged: all registration TAO in SubnetTAO, matching alpha in SubnetAlphaIn.
         let pool_tao = SubnetTAO::<Test>::get(netuid);
@@ -4116,9 +4117,10 @@ fn subnet_creation_burns_matching_alpha_into_gamma_without_flow_credit() {
         assert_eq!(pool_tao, lock_cost);
         assert!(pool_alpha > AlphaBalance::ZERO);
 
-        // Net SubnetAlphaOut must still be zero, while AlphaBurned records the burned matching alpha.
+        // Net SubnetAlphaOut stays zero, and AlphaBurned is not increased: burned alpha
+        // must stay counted in SubnetAlphaOut.
         assert_eq!(SubnetAlphaOut::<Test>::get(netuid), AlphaBalance::ZERO);
-        assert_eq!(AlphaAssets::alpha_burned(netuid), pool_alpha);
+        assert_eq!(AlphaAssets::alpha_burned(netuid), AlphaBalance::ZERO);
 
         // Gamma is valued at total_pool_tao * PRICE / 1e9 and credited to the new subnet.
         let expected_gamma = GammaBalance::from(SubtensorModule::mul_div_u64(
@@ -4233,10 +4235,7 @@ fn queued_subnet_creation_records_gamma_burn_on_activation() {
             AlphaBalance::from(5 * TAO)
         );
         assert_eq!(SubnetAlphaOut::<Test>::get(netuid), AlphaBalance::ZERO);
-        assert_eq!(
-            AlphaAssets::alpha_burned(netuid),
-            AlphaBalance::from(5 * TAO)
-        );
+        assert_eq!(AlphaAssets::alpha_burned(netuid), AlphaBalance::ZERO);
 
         let expected_gamma = GammaBalance::from(SubtensorModule::mul_div_u64(
             lock_amount.to_u64(),
@@ -4391,10 +4390,12 @@ fn gamma_revenue_accumulators_track_all_four_types_and_exclude_spend_and_circula
         // Per-subnet revenues cover both subnets and sum to network-wide lifetime.
         let all_subnets = SubtensorModule::get_all_subnet_gamma_revenues();
         assert_eq!(all_subnets.len(), 2);
-        assert_eq!(all_subnets[0].netuid, netuid);
-        assert_eq!(all_subnets[1].netuid, new_netuid);
+        let first = all_subnets.first().unwrap();
+        let second = all_subnets.get(1).unwrap();
+        assert_eq!(first.netuid, netuid);
+        assert_eq!(second.netuid, new_netuid);
         assert_eq!(
-            all_subnets[0].total.usd + all_subnets[1].total.usd,
+            first.total.usd + second.total.usd,
             after_create.lifetime_total.usd
         );
 

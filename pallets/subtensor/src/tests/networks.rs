@@ -3600,19 +3600,13 @@ fn alpha_asset_counters_do_not_cross_subnet_generations() {
         let owner_cold = U256::from(200);
         let owner_hot = U256::from(201);
         let netuid = add_dynamic_network(&owner_hot, &owner_cold);
-        // Subnet creation burns matching pool alpha into gamma.
-        let creation_burned = SubnetAlphaIn::<Test>::get(netuid);
-        assert_eq!(
-            pallet_alpha_assets::AlphaBurned::<Test>::get(netuid),
-            creation_burned
-        );
 
         AlphaAssets::mint_alpha(netuid, AlphaBalance::from(100));
         AlphaAssets::burn_alpha(netuid, AlphaBalance::from(30));
         AlphaAssets::recycle_alpha(netuid, AlphaBalance::from(20));
         assert_eq!(
             pallet_alpha_assets::AlphaBurned::<Test>::get(netuid),
-            creation_burned.saturating_add(AlphaBalance::from(30))
+            AlphaBalance::from(30)
         );
 
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
@@ -3638,11 +3632,9 @@ fn alpha_asset_counters_do_not_cross_subnet_generations() {
             pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(netuid),
             AlphaBalance::ZERO
         );
-        // Legacy AlphaBurned (900) was cleared before reuse; only the new generation's
-        // subnet-creation burn (SubnetAlphaIn) is recorded.
         assert_eq!(
             pallet_alpha_assets::AlphaBurned::<Test>::get(netuid),
-            SubnetAlphaIn::<Test>::get(netuid)
+            AlphaBalance::ZERO
         );
         assert_eq!(
             pallet_alpha_assets::AlphaRecycled::<Test>::get(netuid),
