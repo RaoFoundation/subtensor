@@ -23,6 +23,14 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v609',
+    date: 'Proposed',
+    title: 'Gamma revenue accounting, subnet-creation burns, mining gamma burns, and max subnet emission cap',
+    summary:
+      'Raises the runtime spec from 608 to 609 (transaction_version stays 3), restores mining gamma burns for registrations and commitments and the root-only MaxSubnetEmissionShare cap, records subnet creation as a gamma burn credited to the new subnet (excluded from credited flow), and adds on-chain global, per-subnet, and trailing 365-day gamma revenue accumulators via GammaRuntimeApi v4.',
+    href: '/releases/v609-upgrade',
+  },
+  {
     tag: 'v608',
     date: 'Proposed',
     title: 'Restrict contract upload and instantiation to root',

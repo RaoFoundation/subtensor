@@ -19,6 +19,35 @@ pub struct GammaDepositInfo<AccountId: TypeInfo + Encode + Decode> {
     pub spendable: GammaBalance,
 }
 
+/// Network-wide gamma revenue summary: lifetime and trailing 365-day totals,
+/// each with total USD (gamma units, 10^-9 USD), total TAO (rao), and category breakdown.
+#[freeze_struct("9c8c9855f85f5ba3")]
+#[derive(Decode, Encode, PartialEq, Eq, Clone, Debug, TypeInfo)]
+pub struct GammaRevenueSummary {
+    /// Network-wide lifetime total across all burn categories.
+    pub lifetime_total: GammaRevenueTotals,
+    /// Network-wide lifetime breakdown by burn category.
+    pub lifetime: GammaRevenueBreakdown,
+    /// Trailing 365-day total across all burn categories.
+    pub trailing_year_total: GammaRevenueTotals,
+    /// Trailing 365-day breakdown by burn category.
+    pub trailing_year: GammaRevenueBreakdown,
+    /// Current day index (`block_number / GAMMA_REVENUE_DAY_BLOCKS`).
+    pub current_day: u64,
+}
+
+/// Per-subnet lifetime gamma revenue with total and category breakdown.
+#[freeze_struct("3a22058b0ef748c0")]
+#[derive(Decode, Encode, PartialEq, Eq, Clone, Debug, TypeInfo)]
+pub struct SubnetGammaRevenueInfo {
+    /// Subnet identifier.
+    pub netuid: NetUid,
+    /// Lifetime total for this subnet across all burn categories.
+    pub total: GammaRevenueTotals,
+    /// Lifetime breakdown for this subnet by burn category.
+    pub breakdown: GammaRevenueBreakdown,
+}
+
 impl<T: Config> Pallet<T> {
     fn gamma_deposit_info(
         netuid: NetUid,
@@ -106,5 +135,56 @@ impl<T: Config> Pallet<T> {
         let mark = Self::gamma_mark(netuid);
         let (value, gamma) = Self::gamma_for_alpha(alpha_amount, mark)?;
         Ok((alpha_amount, value, gamma))
+    }
+
+    /// Computes the trailing 365-day gamma revenue breakdown across all non-stale daily buckets.
+    pub fn get_gamma_revenue_trailing_year() -> GammaRevenueBreakdown {
+        let today = Self::get_current_block_as_u64() / crate::GAMMA_REVENUE_DAY_BLOCKS;
+        let cutoff = today.saturating_sub(crate::GAMMA_REVENUE_WINDOW_DAYS.saturating_sub(1));
+        let mut sum = GammaRevenueBreakdown::default();
+        for (_, bucket) in GammaRevenueDailyBuckets::<T>::iter() {
+            if bucket.day >= cutoff && bucket.day <= today {
+                sum = sum.saturating_add(&bucket.totals);
+            }
+        }
+        sum
+    }
+
+    /// Returns the network-wide lifetime and trailing 365-day gamma revenue summary.
+    pub fn get_gamma_revenue_summary() -> GammaRevenueSummary {
+        let lifetime = GammaRevenueTotal::<T>::get();
+        let trailing_year = Self::get_gamma_revenue_trailing_year();
+        let current_day = Self::get_current_block_as_u64() / crate::GAMMA_REVENUE_DAY_BLOCKS;
+        GammaRevenueSummary {
+            lifetime_total: lifetime.total(),
+            lifetime,
+            trailing_year_total: trailing_year.total(),
+            trailing_year,
+            current_day,
+        }
+    }
+
+    /// Returns lifetime gamma revenue for a single subnet.
+    pub fn get_subnet_gamma_revenue(netuid: NetUid) -> SubnetGammaRevenueInfo {
+        let breakdown = SubnetGammaRevenueTotal::<T>::get(netuid);
+        SubnetGammaRevenueInfo {
+            netuid,
+            total: breakdown.total(),
+            breakdown,
+        }
+    }
+
+    /// Returns lifetime gamma revenue for every subnet with recorded revenue, sorted by netuid.
+    pub fn get_all_subnet_gamma_revenues() -> Vec<SubnetGammaRevenueInfo> {
+        let mut revenues: Vec<SubnetGammaRevenueInfo> = SubnetGammaRevenueTotal::<T>::iter()
+            .filter(|(_, breakdown)| !breakdown.is_zero())
+            .map(|(netuid, breakdown)| SubnetGammaRevenueInfo {
+                netuid,
+                total: breakdown.total(),
+                breakdown,
+            })
+            .collect();
+        revenues.sort_by_key(|info| info.netuid);
+        revenues
     }
 }

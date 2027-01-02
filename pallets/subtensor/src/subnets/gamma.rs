@@ -8,7 +8,7 @@
 
 use frame_support::storage::with_storage_layer;
 use safe_math::*;
-use sp_runtime::ArithmeticError;
+use sp_runtime::{ArithmeticError, traits::AccountIdConversion};
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AlphaBalance, GammaBalance, NetUid, TaoBalance};
 use subtensor_swap_interface::SwapHandler;
@@ -210,6 +210,184 @@ impl<T: Config> Pallet<T> {
         let gamma = Self::mul_div_u64(value, price, 1_000_000_000);
         ensure!(gamma >= crate::MIN_GAMMA_AMOUNT, Error::<T>::AmountTooLow);
         Ok((value.into(), gamma.into()))
+    }
+
+    /// Deterministic protocol service account for mining charges (neuron registration burns
+    /// and commitment burns). Derived from `SubtensorPalletId` with sub-account tag `b"mining"`,
+    /// so it carries the `modl*` prefix and is treated as a protocol system account.
+    pub fn get_mining_gamma_service_account_id() -> T::AccountId {
+        T::SubtensorPalletId::get().into_sub_account_truncating(b"mining")
+    }
+
+    /// Deterministic protocol service account for subnet creation gamma burns. Derived from
+    /// `SubtensorPalletId` with sub-account tag `b"sncreate"`, so it carries the `modl*`
+    /// prefix and is treated as a protocol system account.
+    pub fn get_subnet_creation_gamma_service_account_id() -> T::AccountId {
+        T::SubtensorPalletId::get().into_sub_account_truncating(b"sncreate")
+    }
+
+    /// Updates the network-wide lifetime, per-subnet lifetime, and 365-day rolling daily
+    /// gamma revenue accumulators.
+    ///
+    /// Called once per real external gamma burn (never on `spend_gamma` and never on
+    /// cross-subnet `mint_gamma_emission_share`, so spending or circular subnet-to-subnet
+    /// gamma emission cannot inflate totals).
+    pub(crate) fn record_gamma_revenue(
+        netuid: NetUid,
+        kind: GammaBurnKind,
+        usd: GammaBalance,
+        tao: TaoBalance,
+    ) {
+        let usd_u128 = usd.to_u64() as u128;
+        let tao_u128 = tao.to_u64() as u128;
+        if usd_u128 == 0 && tao_u128 == 0 {
+            return;
+        }
+        GammaRevenueTotal::<T>::mutate(|total| {
+            total.add(kind, usd_u128, tao_u128);
+        });
+        SubnetGammaRevenueTotal::<T>::mutate(netuid, |total| {
+            total.add(kind, usd_u128, tao_u128);
+        });
+        let now = Self::get_current_block_as_u64();
+        let day = now / crate::GAMMA_REVENUE_DAY_BLOCKS;
+        let slot = (day % crate::GAMMA_REVENUE_WINDOW_DAYS) as u16;
+        GammaRevenueDailyBuckets::<T>::mutate(slot, |maybe_bucket| match maybe_bucket {
+            Some(bucket) if bucket.day == day => {
+                bucket.totals.add(kind, usd_u128, tao_u128);
+            }
+            _ => {
+                let mut totals = GammaRevenueBreakdown::default();
+                totals.add(kind, usd_u128, tao_u128);
+                *maybe_bucket = Some(GammaRevenueDailyBucket { day, totals });
+            }
+        });
+    }
+
+    /// Best-effort gamma accounting for mining charges (`burn_alpha` already burned via
+    /// [`Self::burn_subnet_alpha`]).
+    ///
+    /// Never fails and never blocks registration or commitments: ignores `GammaEnabled` /
+    /// `SubnetGammaEnabled` and `MIN_GAMMA_AMOUNT`. When the TAO/USD oracle is fresh and the
+    /// computed gamma is positive, credits [`GammaSpent`] on the protocol mining service account
+    /// and emits `GammaMinted` + `GammaSpent`. For global revenue totals, falls back to the
+    /// last known TAO/USD price when the oracle is stale so no burn goes missing from revenue.
+    pub(crate) fn record_mining_gamma_burn(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        burn_tao: TaoBalance,
+        burn_alpha: AlphaBalance,
+        mark: U64F64,
+        kind: GammaBurnKind,
+    ) {
+        if burn_alpha.is_zero() {
+            return;
+        }
+        let now = Self::get_current_block_as_u64();
+        let value_u64 = mark
+            .saturating_mul(U64F64::saturating_from_num(burn_alpha.to_u64()))
+            .saturating_to_num::<u64>();
+        let fresh_price = Self::mint_tao_usd_price(now).ok();
+        let revenue_price = fresh_price.or_else(|| Self::revenue_tao_usd_price(now));
+        let revenue_gamma_u64 = revenue_price
+            .map(|price| Self::mul_div_u64(value_u64, price, 1_000_000_000))
+            .unwrap_or(0);
+        Self::record_gamma_revenue(
+            netuid,
+            kind,
+            GammaBalance::from(revenue_gamma_u64),
+            burn_tao,
+        );
+
+        let Some(price) = fresh_price else {
+            return;
+        };
+        let gamma_u64 = Self::mul_div_u64(value_u64, price, 1_000_000_000);
+        if gamma_u64 == 0 {
+            return;
+        }
+        let value = TaoBalance::from(value_u64);
+        let gamma = GammaBalance::from(gamma_u64);
+        let service = Self::get_mining_gamma_service_account_id();
+        GammaSpent::<T>::mutate((netuid, &service, hotkey), |spent| {
+            *spent = spent.saturating_add(gamma);
+        });
+        Self::deposit_event(Event::GammaMinted {
+            netuid,
+            coldkey: coldkey.clone(),
+            hotkey: hotkey.clone(),
+            daily_spend_cap: None,
+            tao: burn_tao,
+            alpha: burn_alpha,
+            value,
+            gamma,
+        });
+        Self::deposit_event(Event::GammaSpent {
+            netuid,
+            hotkey: hotkey.clone(),
+            service,
+            amount: gamma,
+        });
+    }
+
+    /// Records a subnet creation cost as a gamma burn credited to the new subnet.
+    ///
+    /// Creates `total_pool_alpha` as outstanding alpha and immediately burns it into gamma
+    /// (leaving net `SubnetAlphaOut` unchanged at zero while recording the burn in
+    /// `AlphaAssets::AlphaBurned`), valued at `total_pool_tao` times the TAO/USD price
+    /// (falling back to the last known price when stale). Excluded from `flow_gamma` /
+    /// credited flow so creating a subnet does not buy emissions.
+    pub(crate) fn record_subnet_creation_gamma_burn(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        total_pool_tao: TaoBalance,
+        total_pool_alpha: AlphaBalance,
+    ) {
+        if total_pool_tao.is_zero() || total_pool_alpha.is_zero() {
+            return;
+        }
+        // Create matching alpha outstanding and immediately burn it so net SubnetAlphaOut
+        // stays zero while AlphaAssets::AlphaBurned records the burned alpha.
+        SubnetAlphaOut::<T>::mutate(netuid, |out| {
+            *out = out.saturating_add(total_pool_alpha);
+        });
+        SubnetAlphaOut::<T>::mutate(netuid, |out| {
+            *out = out.saturating_sub(total_pool_alpha);
+        });
+        Self::burn_subnet_alpha(netuid, total_pool_alpha);
+
+        let now = Self::get_current_block_as_u64();
+        let gamma_u64 = Self::revenue_tao_usd_price(now)
+            .map(|price| Self::mul_div_u64(total_pool_tao.to_u64(), price, 1_000_000_000))
+            .unwrap_or(0);
+        let gamma = GammaBalance::from(gamma_u64);
+        Self::record_gamma_revenue(netuid, GammaBurnKind::SubnetCreation, gamma, total_pool_tao);
+
+        if gamma_u64 == 0 {
+            return;
+        }
+        let service = Self::get_subnet_creation_gamma_service_account_id();
+        GammaSpent::<T>::mutate((netuid, &service, hotkey), |spent| {
+            *spent = spent.saturating_add(gamma);
+        });
+        Self::deposit_event(Event::GammaMinted {
+            netuid,
+            coldkey: coldkey.clone(),
+            hotkey: hotkey.clone(),
+            daily_spend_cap: None,
+            tao: total_pool_tao,
+            alpha: total_pool_alpha,
+            value: total_pool_tao,
+            gamma,
+        });
+        Self::deposit_event(Event::GammaSpent {
+            netuid,
+            hotkey: hotkey.clone(),
+            service,
+            amount: gamma,
+        });
     }
 
     /// Buys alpha with `amount` of the coldkey's TAO, as staking does without a stake
@@ -418,6 +596,7 @@ impl<T: Config> Pallet<T> {
         ensure!(gamma >= min_amount_out, Error::<T>::SlippageTooHigh);
         let daily_spend_cap =
             Self::credit_gamma(netuid, &coldkey, &hotkey, gamma, daily_spend_cap)?;
+        Self::record_gamma_revenue(netuid, GammaBurnKind::Service, gamma, tao);
         Self::deposit_event(Event::GammaMinted {
             netuid,
             coldkey,
@@ -456,6 +635,7 @@ impl<T: Config> Pallet<T> {
             gamma,
             daily_spend_cap,
         )?;
+        Self::record_gamma_revenue(netuid, GammaBurnKind::Service, gamma, value);
         Self::deposit_event(Event::GammaMinted {
             netuid,
             coldkey,

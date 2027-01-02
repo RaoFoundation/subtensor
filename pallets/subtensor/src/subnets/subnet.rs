@@ -503,6 +503,21 @@ impl<T: Config> Pallet<T> {
             weight.saturating_accrue(db_weight.writes(1));
         }
 
+        // Record the subnet creation cost as a gamma burn credited to the new subnet
+        // (excluded from credited flow / flow_gamma).
+        Self::record_subnet_creation_gamma_burn(
+            netuid_to_register,
+            coldkey,
+            hotkey,
+            total_pool_tao,
+            total_pool_alpha,
+        );
+        // AlphaBurned (r:1 w:1), TaoUsdPrice (r:1), GammaSpent (r:1 w:1),
+        // GammaRevenueTotal (r:1 w:1), SubnetGammaRevenueTotal (r:1 w:1),
+        // GammaRevenueDailyBuckets (r:1 w:1).
+        weight.saturating_accrue(db_weight.reads(6));
+        weight.saturating_accrue(db_weight.writes(5));
+
         // --- 8. Add the identity if it exists
         if let Some(identity_value) = identity {
             SubnetIdentitiesV3::<T>::insert(netuid_to_register, identity_value);

@@ -347,7 +347,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 608,
+    spec_version: 609,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -3623,7 +3623,7 @@ impl_runtime_apis! {
         }
     }
 
-    #[api_version(3)]
+    #[api_version(4)]
     impl subtensor_custom_rpc_runtime_api::GammaRuntimeApi<Block> for Runtime {
         fn get_gamma_deposit(netuid: NetUid, hotkey: AccountId32) -> Option<pallet_subtensor::rpc_info::gamma_info::GammaDepositInfo<AccountId32>> {
             SubtensorModule::get_gamma_deposit(netuid, hotkey)
@@ -3639,6 +3639,15 @@ impl_runtime_apis! {
         }
         fn get_gamma_balances(coldkey: AccountId32) -> Vec<(NetUid, GammaBalance)> {
             SubtensorModule::get_gamma_balances(&coldkey)
+        }
+        fn get_gamma_revenue_summary() -> pallet_subtensor::rpc_info::gamma_info::GammaRevenueSummary {
+            SubtensorModule::get_gamma_revenue_summary()
+        }
+        fn get_subnet_gamma_revenue(netuid: NetUid) -> pallet_subtensor::rpc_info::gamma_info::SubnetGammaRevenueInfo {
+            SubtensorModule::get_subnet_gamma_revenue(netuid)
+        }
+        fn get_all_subnet_gamma_revenues() -> Vec<pallet_subtensor::rpc_info::gamma_info::SubnetGammaRevenueInfo> {
+            SubtensorModule::get_all_subnet_gamma_revenues()
         }
     }
 

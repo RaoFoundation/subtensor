@@ -358,6 +358,12 @@ pub const MAX_COLDKEY_SWAP_GAMMA_DEPOSITS: u32 = 128;
 /// Blocks over which a daily spend cap refills in full: one day.
 pub const GAMMA_REFILL_BLOCKS: u64 = 7200;
 
+/// Blocks in one daily gamma revenue bucket (one day = 7,200 blocks at 12s/block).
+pub const GAMMA_REVENUE_DAY_BLOCKS: u64 = GAMMA_REFILL_BLOCKS;
+
+/// Number of daily buckets retained for the trailing-year gamma revenue window.
+pub const GAMMA_REVENUE_WINDOW_DAYS: u64 = 365;
+
 /// Smallest gamma a mint or transfer credits, and a spend, move, deposit or withdrawal takes, or
 /// a move, deposit, withdrawal or transfer leaves, unless it empties its source: 0.1 gamma.
 pub const MIN_GAMMA_AMOUNT: u64 = 100_000_000;
@@ -860,6 +866,158 @@ pub mod pallet {
         pub feed: u64,
         /// The block of the latest feed.
         pub fed_at: u64,
+    }
+
+    /// Category of a gamma burn recorded in the global revenue accumulators.
+    #[derive(
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        Debug,
+        TypeInfo,
+        MaxEncodedLen,
+    )]
+    pub enum GammaBurnKind {
+        /// Normal service gamma minting (`mint_gamma`, `mint_gamma_with_stake`).
+        Service,
+        /// Subnet neuron registration burn (`burned_register`).
+        NeuronRegistration,
+        /// Commitment burn (`pallet_commitments`).
+        Commitment,
+        /// Subnet creation burn (`register_network` / queued subnet registration).
+        SubnetCreation,
+    }
+
+    /// Accumulated gamma revenue in USD (gamma units, 10^-9 USD) and underlying TAO (rao).
+    #[crate::freeze_struct("7e028a5b03f612df")]
+    #[derive(
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        Clone,
+        Copy,
+        Default,
+        PartialEq,
+        Eq,
+        Debug,
+        TypeInfo,
+        MaxEncodedLen,
+    )]
+    pub struct GammaRevenueTotals {
+        /// Total USD value in gamma units (9 decimals, 1_000_000_000 = $1.00).
+        pub usd: u128,
+        /// Total TAO behind the burns in rao (9 decimals, 1_000_000_000 = 1 TAO).
+        pub tao: u128,
+    }
+
+    impl GammaRevenueTotals {
+        /// Adds `usd` and `tao` with saturating arithmetic.
+        pub fn saturating_add_amounts(&mut self, usd: u128, tao: u128) {
+            self.usd = self.usd.saturating_add(usd);
+            self.tao = self.tao.saturating_add(tao);
+        }
+
+        /// Returns the component-wise saturating sum of `self` and `other`.
+        pub fn saturating_add(&self, other: &Self) -> Self {
+            Self {
+                usd: self.usd.saturating_add(other.usd),
+                tao: self.tao.saturating_add(other.tao),
+            }
+        }
+    }
+
+    /// Gamma revenue broken down by burn category.
+    #[crate::freeze_struct("c60f44f2fcc8372e")]
+    #[derive(
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        Clone,
+        Copy,
+        Default,
+        PartialEq,
+        Eq,
+        Debug,
+        TypeInfo,
+        MaxEncodedLen,
+    )]
+    pub struct GammaRevenueBreakdown {
+        /// Normal service gamma minting (`mint_gamma`, `mint_gamma_with_stake`).
+        pub service: GammaRevenueTotals,
+        /// Subnet neuron registration burns.
+        pub neuron_registration: GammaRevenueTotals,
+        /// Commitment burns.
+        pub commitment: GammaRevenueTotals,
+        /// Subnet creation burns.
+        pub subnet_creation: GammaRevenueTotals,
+    }
+
+    impl GammaRevenueBreakdown {
+        /// Adds `usd` and `tao` to the bucket matching `kind`.
+        pub fn add(&mut self, kind: GammaBurnKind, usd: u128, tao: u128) {
+            match kind {
+                GammaBurnKind::Service => self.service.saturating_add_amounts(usd, tao),
+                GammaBurnKind::NeuronRegistration => {
+                    self.neuron_registration.saturating_add_amounts(usd, tao)
+                }
+                GammaBurnKind::Commitment => self.commitment.saturating_add_amounts(usd, tao),
+                GammaBurnKind::SubnetCreation => {
+                    self.subnet_creation.saturating_add_amounts(usd, tao)
+                }
+            }
+        }
+
+        /// Returns the combined USD and TAO totals across all burn categories.
+        pub fn total(&self) -> GammaRevenueTotals {
+            self.service
+                .saturating_add(&self.neuron_registration)
+                .saturating_add(&self.commitment)
+                .saturating_add(&self.subnet_creation)
+        }
+
+        /// Returns the component-wise saturating sum of `self` and `other`.
+        pub fn saturating_add(&self, other: &Self) -> Self {
+            Self {
+                service: self.service.saturating_add(&other.service),
+                neuron_registration: self
+                    .neuron_registration
+                    .saturating_add(&other.neuron_registration),
+                commitment: self.commitment.saturating_add(&other.commitment),
+                subnet_creation: self.subnet_creation.saturating_add(&other.subnet_creation),
+            }
+        }
+
+        /// Returns true when every category has zero USD and zero TAO.
+        pub fn is_zero(&self) -> bool {
+            let t = self.total();
+            t.usd == 0 && t.tao == 0
+        }
+    }
+
+    /// One daily bucket in the 365-day rolling gamma revenue window.
+    #[crate::freeze_struct("8753d2483e456bb9")]
+    #[derive(
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        Clone,
+        Copy,
+        Default,
+        PartialEq,
+        Eq,
+        Debug,
+        TypeInfo,
+        MaxEncodedLen,
+    )]
+    pub struct GammaRevenueDailyBucket {
+        /// Day index (`block_number / GAMMA_REVENUE_DAY_BLOCKS`) this bucket belongs to.
+        pub day: u64,
+        /// Revenue recorded on `day`, broken down by burn category.
+        pub totals: GammaRevenueBreakdown,
     }
 
     /// A beta-basket fund's frozen display baseline, stamped once at the fund's first
@@ -2779,6 +2937,19 @@ pub mod pallet {
     /// When nonzero, scales each subnet's effective price by `SubnetTAO / (SubnetTAO + K)`.
     #[pallet::storage]
     pub type FlowPriceLiquidityK<T: Config> = StorageValue<_, u64, ValueQuery>;
+
+    /// Initial value of MaxSubnetEmissionShare (10_000 bps = 100% = no cap).
+    #[pallet::type_value]
+    pub fn DefaultMaxSubnetEmissionShare<T: Config>() -> u16 {
+        10_000
+    }
+
+    /// Maximum emission share any single subnet may receive, in basis points
+    /// (10_000 = 100% = no cap). Excess share above the cap is redistributed
+    /// proportionally to uncapped positive-share subnets via water-filling.
+    #[pallet::storage]
+    pub type MaxSubnetEmissionShare<T: Config> =
+        StorageValue<_, u16, ValueQuery, DefaultMaxSubnetEmissionShare<T>>;
 
     /// Price-only pending initial pool funding recorded at subnet registration:
     /// `(amount_rao, (decay_clock, maturity_clock))`. Never enters CreditedFlow.
@@ -4741,6 +4912,23 @@ pub mod pallet {
     /// ITEM ( state ) | The TAO/USD price, once fed.
     #[pallet::storage]
     pub type TaoUsdPrice<T: Config> = StorageValue<_, TaoUsdPriceState, OptionQuery>;
+
+    /// ITEM ( breakdown ) | Network-wide lifetime gamma revenue (USD + TAO) by burn category.
+    #[pallet::storage]
+    pub type GammaRevenueTotal<T: Config> = StorageValue<_, GammaRevenueBreakdown, ValueQuery>;
+
+    /// MAP ( netuid ) --> breakdown | Per-subnet lifetime gamma revenue (USD + TAO) by burn category.
+    #[pallet::storage]
+    pub type SubnetGammaRevenueTotal<T: Config> =
+        StorageMap<_, Identity, NetUid, GammaRevenueBreakdown, ValueQuery>;
+
+    /// MAP ( day_slot ) --> bucket | 365-day ring buffer of daily gamma revenue buckets,
+    /// indexed by `(day % GAMMA_REVENUE_WINDOW_DAYS) as u16` where `day = block / 7200`.
+    /// Rolled lazily on write; readers ignore buckets whose `day` falls outside the trailing
+    /// 365-day window.
+    #[pallet::storage]
+    pub type GammaRevenueDailyBuckets<T: Config> =
+        StorageMap<_, Twox64Concat, u16, GammaRevenueDailyBucket, OptionQuery>;
 
     /// MAP ( hotkey ) --> parent_delegation_enabled
     ///
